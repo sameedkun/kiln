@@ -7,7 +7,7 @@ import { Page } from "../components/Page";
 import { Row, Section } from "../components/Rows";
 import { SettingRow } from "../components/SettingRow";
 import { Switch } from "../components/Switch";
-import { loginItem, onEvent, setStartIn, setToasts, settingsGet, type AppSettings, type Footprint, type EditorInfo, type KilnSettings, type SnapshotSettings, type SetupStatus, type Updates, openReleases } from "./api";
+import { loginItem, onEvent, pickFolder, setStartIn, setToasts, settingsGet, type AppSettings, type Footprint, type EditorInfo, type KilnSettings, type SnapshotSettings, type SetupStatus, type Updates, openReleases } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 
@@ -101,6 +101,7 @@ export function Settings({ setUp }: { setUp: () => void }) {
       <KilnSection />
       <NamesSection />
       <EditorSection />
+      <ServicesSection />
       <SnapshotsSection />
       <AssistantsSection />
       <UpdatesSection />
@@ -314,6 +315,41 @@ function UpdatesSection() {
         }
       >
         Kiln asks GitHub for its newest release, sending nothing about you or this PC. {status}
+      </SettingRow>
+    </Section>
+  );
+}
+
+/** Where new services keep their data (ADR 0092 §5); existing ones stay where they are. */
+function ServicesSection() {
+  const settings = useRead<KilnSettings>("settings.get");
+  const { run } = useChanges();
+  const s = settings.data;
+  if (!s?.services_data_default) return null;
+  const chosen = s.services_data_folder ?? null;
+  const choose = async () => {
+    const folder = await pickFolder("Where new services keep their data");
+    if (folder) await run(["service", "data-folder", folder], `New services keep their data in ${folder}.`);
+  };
+  return (
+    <Section title="Services">
+      <SettingRow
+        title="Data folder"
+        control={
+          <span className="flex items-center gap-2">
+            {chosen && (
+              <Button variant="quiet" size="sm" onClick={() => run(["service", "data-folder", "--default"], "New services keep their data in Kiln's folder.")}>
+                Use Kiln's folder
+              </Button>
+            )}
+            <Button size="sm" onClick={() => void choose()}>
+              Choose…
+            </Button>
+          </span>
+        }
+      >
+        <span className="block break-all font-mono text-[12px] text-text">{chosen ?? s.services_data_default}</span>
+        Where a new service, such as a database, keeps its data and log. Services you already have stay where they are.
       </SettingRow>
     </Section>
   );

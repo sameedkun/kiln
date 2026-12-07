@@ -492,6 +492,7 @@ mod tests {
             ports: [(role.to_owned(), port)].into(),
             enabled: true,
             project: None,
+            data_root: None,
         };
         let mysql = record("mysql", "mysql", 3307);
         let provider = kiln_services::provider("mysql").unwrap();
@@ -525,6 +526,7 @@ mod tests {
             ports: [("mysql".to_owned(), 3307)].into(),
             enabled: true,
             project: None,
+            data_root: None,
         };
         let keys = keys_for(mysql, &record, dir.path(), Some("shop"), &[]);
         let names: Vec<&str> = keys.iter().map(|(k, _)| k.as_str()).collect();

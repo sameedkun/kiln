@@ -37,6 +37,11 @@ pub struct Plan {
     ///
     /// [ADR 0036]: ../../../docs/adr/0036-service-framework.md
     pub service_data: Vec<(PathBuf, u64)>,
+    /// Instance folders in a data folder the user chose, outside Kiln's folders ([ADR 0092]
+    /// §5): deleted with them. Only `<folder>/<name>`, never the chosen folder itself.
+    ///
+    /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+    pub elsewhere: Vec<PathBuf>,
     /// (operation, description): projects' `.env` files Kiln pointed at its services. They
     /// are the projects' own, so uninstall leaves them ([ADR 0045] §6).
     ///
@@ -134,6 +139,7 @@ fn build_plan() -> Result<Plan, String> {
             .push(format!("Kiln's services (supervisor PID {pid})"));
     }
     plan.service_data = crate::service::data_folders();
+    plan.elsewhere = crate::service::instance_folders_elsewhere();
 
     let mut projects = Vec::new();
     if let Ok(store) = crate::web::open_store() {
@@ -252,6 +258,12 @@ fn print_plan(plan: &Plan, keep_files: bool) {
         );
         for (path, bytes) in &plan.service_data {
             say!("       {}  ({})", path.display(), mb(*bytes));
+        }
+    }
+    if !plan.elsewhere.is_empty() && !keep_files {
+        say!("     and each service's own folder in the data folder you chose:");
+        for folder in &plan.elsewhere {
+            say!("       {}", folder.display());
         }
     }
     say!(
@@ -490,6 +502,12 @@ pub fn uninstall(options: Options) -> Result<(), String> {
         match std::fs::remove_dir_all(&folder.path) {
             Ok(()) => say!("Deleted {}.", folder.path.display()),
             Err(e) => say!("Couldn't delete {}: {e}", folder.path.display()),
+        }
+    }
+    for folder in &plan.elsewhere {
+        match std::fs::remove_dir_all(folder) {
+            Ok(()) => say!("Deleted {}.", folder.display()),
+            Err(e) => say!("Couldn't delete {}: {e}", folder.display()),
         }
     }
     let exe_dir = std::env::current_exe()

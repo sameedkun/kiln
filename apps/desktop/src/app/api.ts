@@ -170,6 +170,10 @@ export interface KilnSettings {
   check_kiln_updates?: boolean;
   /** Kiln answers every name under its TLD; the hosts file isn't needed (ADR 0078). */
   wildcard_dns?: boolean;
+  /** The folder new services keep their data in, if the user chose one (ADR 0092 §5). */
+  services_data_folder?: string | null;
+  /** Kiln's own services folder, used when none is chosen. */
+  services_data_default?: string;
 }
 
 export interface LogSource {

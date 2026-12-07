@@ -69,10 +69,15 @@ handle can't be switched to append mode either.
      they are.
    - The folder must be a local, absolute path that Kiln can write to. It is checked when
      set.
-   - Settings → Services shows the folder, with a button to choose it.
+   - Settings → Services shows the folder, with a button to choose it and one to go back to
+     Kiln's.
    - `service remove --delete-data` and `uninstall --keep-data`/`--delete-data` act on each
      instance's own folder, wherever it is. Kiln never deletes the chosen folder itself,
      only `<folder>\<name>`.
+   - An update or a rollback keeps the instance in its own folder: every instance folder is
+     decided in one place (`dirs_at` in `kiln-cli`), from the record.
+   - A removed instance whose data was kept in a chosen folder is no longer known to Kiln, so
+     uninstall doesn't list it; its folder stays the user's.
 6. **Proposed, not built: moving an existing instance's data**
    (`kiln service move <name> <folder>`).
    - The instance is stopped, its data copied, and the copy checked file by file.

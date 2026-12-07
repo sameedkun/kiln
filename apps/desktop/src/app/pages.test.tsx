@@ -186,6 +186,26 @@ describe("Settings", () => {
     expect(screen.getByText("Not the same as HTTP")).toBeTruthy();
     expect((screen.getByRole("button", { name: "Restart on these ports" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  it("shows where new services keep their data and sets a folder chosen (ADR 0092 §5)", async () => {
+    answers.settings_get = () => ({ start_in: "window", close_notice_shown: true, onboarding_dismissed: false, window: null });
+    answers.login_item = () => "none";
+    answers["settings.get"] = () => ({
+      tld: "test",
+      http: { port: 80, auto: true },
+      https: { port: 443, auto: true },
+      php_workers: 4,
+      services_data_folder: "E:\\KilnData",
+      services_data_default: "C:\\k\\services",
+    });
+    answers.pick_folder = () => "F:\\Databases";
+    answers["jobs.start"] = () => ({ job: 1 });
+    shell(<Settings setUp={() => {}} />);
+    expect(await screen.findByText("E:\\KilnData")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Use Kiln's folder" })).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Choose…" }));
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["service", "data-folder", "F:\\Databases"] }));
+  });
 });
 
 describe("a site's dev processes (ADR 0060)", () => {

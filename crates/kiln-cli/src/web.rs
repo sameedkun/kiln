@@ -1010,6 +1010,9 @@ pub fn settings() -> Result<(), String> {
             "check_kiln_updates": crate::updates::check_kiln(&store),
             // Names without the hosts file (ADR 0078).
             "wildcard_dns": wildcard_dns(&store),
+            // Where new services keep their data (ADR 0092 §5): the chosen folder, or null.
+            "services_data_folder": crate::service::data_folder(&store)?,
+            "services_data_default": crate::service::services_dir()?,
         }));
         return Ok(());
     }

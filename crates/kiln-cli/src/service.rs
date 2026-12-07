@@ -70,6 +70,15 @@ pub(crate) fn dirs_of(record: &ServiceRecord) -> Result<InstanceDirs, String> {
     {
         return crate::external::dirs(&record.name, &e);
     }
+    dirs_at(record, &record.version)
+}
+
+/// An instance's folders with the binaries of `version`: its own when updating it or going
+/// back. Every instance folder is decided here ([ADR 0092] §3, §5): a dev process's in
+/// `processes`, a service's in the data folder it was made in, or else in `services`.
+///
+/// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+pub(crate) fn dirs_at(record: &ServiceRecord, version: &str) -> Result<InstanceDirs, String> {
     let services = services_dir()?;
     let folder = if record.project.is_some() {
         let folder = processes_dir()?.join(&record.name);
@@ -82,19 +91,103 @@ pub(crate) fn dirs_of(record: &ServiceRecord) -> Result<InstanceDirs, String> {
             folder
         }
     } else {
-        services.join(&record.name)
+        record
+            .data_root
+            .as_deref()
+            .unwrap_or(&services)
+            .join(&record.name)
     };
     Ok(InstanceDirs::in_folder(
         &services,
         &folder,
         &record.kind,
-        &record.version,
+        version,
         &record.name,
     ))
 }
 
-/// Moves a dev process made before [ADR 0092] from `services<name>` to
-/// `processes<name>`: its log, and a tunnel's or Stripe's config. Only while it isn't
+/// The setting: the folder new service instances are made in ([ADR 0092] §5).
+///
+/// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+const DATA_FOLDER_KEY: &str = "services.data_folder";
+
+/// The folder the user chose for new services' data, if any.
+pub(crate) fn data_folder(store: &StateStore) -> Result<Option<PathBuf>, String> {
+    Ok(store
+        .setting(DATA_FOLDER_KEY)
+        .map_err(|e| e.to_string())?
+        .map(PathBuf::from))
+}
+
+/// Whether Kiln can keep services' data in `folder`: an absolute path on a local drive, which
+/// it can create and write to. Returns the folder as it will be kept.
+fn check_data_folder(folder: &Path) -> Result<PathBuf, String> {
+    if !folder.is_absolute() {
+        return Err(format!(
+            "{} isn't a full path, such as D:\\KilnData",
+            folder.display()
+        ));
+    }
+    let text = folder.to_string_lossy();
+    if text.starts_with("\\\\") || text.starts_with("//") {
+        return Err(
+            "a network folder can't hold a database's files safely: choose one on this PC"
+                .to_owned(),
+        );
+    }
+    std::fs::create_dir_all(folder)
+        .map_err(|e| format!("cannot create {}: {e}", folder.display()))?;
+    let probe = folder.join(".kiln-write-test");
+    std::fs::write(&probe, b"")
+        .map_err(|e| format!("Kiln can't write in {}: {e}", folder.display()))?;
+    let _ = std::fs::remove_file(&probe);
+    Ok(folder.to_path_buf())
+}
+
+/// `kiln service data-folder [<folder>|--default]`: where new services keep their data
+/// ([ADR 0092] §5). Existing instances stay where they are.
+///
+/// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+pub fn set_data_folder(folder: Option<&Path>, default: bool) -> Result<(), String> {
+    let mut store = crate::web::open_store()?;
+    let services = services_dir()?;
+    if default {
+        store
+            .remove_setting(DATA_FOLDER_KEY)
+            .map_err(|e| e.to_string())?;
+        say!("New services keep their data in {}.", services.display());
+    } else if let Some(folder) = folder {
+        let folder = check_data_folder(folder)?;
+        store
+            .set_setting(DATA_FOLDER_KEY, &folder.to_string_lossy())
+            .map_err(|e| e.to_string())?;
+        say!("New services keep their data in {}.", folder.display());
+    } else {
+        let chosen = data_folder(&store)?;
+        if crate::out::json() {
+            crate::out::data(serde_json::json!({ "folder": chosen, "default": services }));
+            return Ok(());
+        }
+        say!(
+            "New services keep their data in {}.",
+            chosen.as_deref().unwrap_or(&services).display()
+        );
+        return Ok(());
+    }
+    let elsewhere = store
+        .services()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|r| r.project.is_none() && r.version != crate::external::VERSION)
+        .count();
+    if elsewhere > 0 {
+        say!("The {elsewhere} existing one(s) stay where they are.");
+    }
+    Ok(())
+}
+
+/// Moves a dev process made before [ADR 0092] from `services/<name>` to
+/// `processes/<name>`: its log, and a tunnel's or Stripe's config. Only while it isn't
 /// running: a running one's log is open, and a new log path would restart it.
 ///
 /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
@@ -1005,10 +1098,19 @@ pub fn add(
         ));
     }
     let services = services_dir()?;
+    // A service in the folder the user chose, if any (ADR 0092 §5); a dev process in Kiln's.
+    let data_root = if project.is_some() {
+        None
+    } else {
+        data_folder(&store)?
+    };
+    if let Some(root) = &data_root {
+        check_data_folder(root)?;
+    }
     let folder = if project.is_some() {
         processes_dir()?.join(&name)
     } else {
-        services.join(&name)
+        data_root.as_deref().unwrap_or(&services).join(&name)
     };
     let dirs = InstanceDirs::in_folder(&services, &folder, kind, &version, &name);
     if dirs.data.exists() {
@@ -1047,6 +1149,7 @@ pub fn add(
         ports: chosen,
         enabled: true,
         project: project.clone(),
+        data_root,
     };
     store.put_service(&record).map_err(|e| e.to_string())?;
     // Its web UI as a site, before the start: a first start that fails still leaves it its page
@@ -1635,12 +1738,17 @@ pub(crate) fn data_folders() -> Vec<(PathBuf, u64)> {
     let Ok(services) = services_dir() else {
         return Vec::new();
     };
-    let Ok(entries) = std::fs::read_dir(&services) else {
-        return Vec::new();
-    };
-    let mut found: Vec<(PathBuf, u64)> = entries
+    let in_services = std::fs::read_dir(&services)
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
-        .map(|e| e.path().join("data"))
+        .map(|e| e.path().join("data"));
+    // And each instance's in the folder the user chose for it (ADR 0092 §5).
+    let elsewhere = instance_folders_elsewhere()
+        .into_iter()
+        .map(|folder| folder.join("data"));
+    let mut found: Vec<(PathBuf, u64)> = in_services
+        .chain(elsewhere)
         .filter(|data| has_files(data))
         .map(|data| {
             let size = crate::uninstall::dir_size(&data);
@@ -1649,6 +1757,21 @@ pub(crate) fn data_folders() -> Vec<(PathBuf, u64)> {
         .collect();
     found.sort();
     found
+}
+
+/// The folders of instances made in a data folder the user chose (ADR 0092 §5), outside
+/// Kiln's own: uninstall deletes them with the rest, unless their data is kept.
+pub(crate) fn instance_folders_elsewhere() -> Vec<PathBuf> {
+    let Ok(store) = crate::web::open_store() else {
+        return Vec::new();
+    };
+    store
+        .services()
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|r| Some(r.data_root?.join(&r.name)))
+        .filter(|folder| folder.is_dir())
+        .collect()
 }
 
 fn has_files(dir: &Path) -> bool {
@@ -1715,6 +1838,31 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_data_folder_must_be_a_full_local_path_kiln_can_write_to() {
+        assert!(check_data_folder(Path::new("data")).is_err());
+        if cfg!(windows) {
+            let network = check_data_folder(Path::new(r"\\server\share\kiln")).unwrap_err();
+            assert!(network.contains("network"), "{network}");
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let chosen = dir.path().join("Kiln data");
+        assert_eq!(check_data_folder(&chosen).unwrap(), chosen);
+        assert!(chosen.is_dir());
+        // The probe file is gone again.
+        assert_eq!(std::fs::read_dir(&chosen).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn a_log_rotated_as_the_supervisor_started_is_read_from_its_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("supervisor.log");
+        std::fs::write(&log, "1700000000 queue-shop :0 started\n").unwrap();
+        // The offset taken before the start is past the end of the new file.
+        let missing = wait_logged(&log, 10_000, &["queue-shop :0 started".to_owned()]);
+        assert!(missing.is_empty(), "{missing:?}");
+    }
 
     #[test]
     fn port_less_processes_are_waited_for_by_their_log_lines() {

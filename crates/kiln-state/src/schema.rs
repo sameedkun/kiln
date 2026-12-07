@@ -77,6 +77,9 @@ const MIGRATIONS: &[&str] = &[
      ) STRICT;",
     // v8: a service that runs in a project, such as Reverb (ADR 0047): its folder.
     "ALTER TABLE services ADD COLUMN project TEXT;",
+    // v9: the folder a service instance was made in, when the user chose one (ADR 0092 §5);
+    // NULL for Kiln's own services folder.
+    "ALTER TABLE services ADD COLUMN data_root TEXT;",
 ];
 
 /// Schema version this build creates and understands.

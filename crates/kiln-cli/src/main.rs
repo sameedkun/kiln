@@ -706,6 +706,15 @@ enum ServiceAction {
     },
     /// Forget an attached server; nothing on it changes.
     Detach { name: String },
+    /// Where new services keep their data and logs (default: Kiln's own folder). Existing
+    /// ones stay where they are (ADR 0092 §5).
+    DataFolder {
+        /// A folder on this PC; Kiln makes `<folder>/<name>` for each new service.
+        folder: Option<PathBuf>,
+        /// Back to Kiln's own folder.
+        #[arg(long, conflicts_with = "folder")]
+        default: bool,
+    },
     /// Update services to the patch Kiln pins: data stays, a database is snapshotted first,
     /// the previous version is kept for `kiln service rollback` (ADR 0090).
     Update {
@@ -1540,6 +1549,9 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             bin,
         ),
         ServiceAction::Detach { name } => external::detach(&name),
+        ServiceAction::DataFolder { folder, default } => {
+            service::set_data_folder(folder.as_deref(), default)
+        }
         ServiceAction::Update { names, all, yes } => service_update::update(&names, all, yes),
         ServiceAction::Rollback { name, yes } => service_update::rollback(&name, yes),
         ServiceAction::Port { name, ports } => service::port(&name, &ports),

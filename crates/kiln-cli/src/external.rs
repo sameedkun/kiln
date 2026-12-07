@@ -83,6 +83,7 @@ pub fn record(name: &str, e: &External) -> ServiceRecord {
         ports: [(role.to_owned(), e.port)].into(),
         enabled: true,
         project: None,
+        data_root: None,
     }
 }
 

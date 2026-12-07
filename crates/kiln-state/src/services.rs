@@ -27,6 +27,12 @@ pub struct ServiceRecord {
     ///
     /// [ADR 0047]: ../../../docs/adr/0047-reverb.md
     pub project: Option<std::path::PathBuf>,
+    /// The folder it was made in, `<data_root>/<name>`, when the user chose one for services
+    /// ([ADR 0092] §5); `None` for Kiln's own `services` folder. Kept per instance, so
+    /// changing the setting never moves or loses one.
+    ///
+    /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+    pub data_root: Option<std::path::PathBuf>,
 }
 
 fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServiceRecord> {
@@ -42,10 +48,13 @@ fn record(row: &rusqlite::Row<'_>) -> rusqlite::Result<ServiceRecord> {
         project: row
             .get::<_, Option<String>>(5)?
             .map(std::path::PathBuf::from),
+        data_root: row
+            .get::<_, Option<String>>(6)?
+            .map(std::path::PathBuf::from),
     })
 }
 
-const COLUMNS: &str = "name, kind, version, ports, enabled, project";
+const COLUMNS: &str = "name, kind, version, ports, enabled, project, data_root";
 
 impl StateStore {
     /// All instances, ordered by name.
@@ -74,10 +83,12 @@ impl StateStore {
             StateError::Sqlite(rusqlite::Error::ToSqlConversionFailure(Box::new(e)))
         })?;
         self.conn.execute(
-            "INSERT INTO services (name, kind, version, ports, enabled, created_ms, project)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+            "INSERT INTO services (name, kind, version, ports, enabled, created_ms, project,
+                 data_root)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
              ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, version = excluded.version,
-                 ports = excluded.ports, enabled = excluded.enabled, project = excluded.project",
+                 ports = excluded.ports, enabled = excluded.enabled, project = excluded.project,
+                 data_root = excluded.data_root",
             params![
                 service.name,
                 service.kind,
@@ -87,6 +98,10 @@ impl StateStore {
                 now_ms(),
                 service
                     .project
+                    .as_ref()
+                    .map(|p| p.to_string_lossy().into_owned()),
+                service
+                    .data_root
                     .as_ref()
                     .map(|p| p.to_string_lossy().into_owned())
             ],
@@ -126,6 +141,7 @@ mod tests {
             ports: BTreeMap::from([("smtp".into(), 1025), ("http".into(), 8025)]),
             enabled: true,
             project: None,
+            data_root: None,
         };
         store.put_service(&mail).unwrap();
         assert_eq!(store.service("mailpit-1").unwrap(), Some(mail.clone()));
@@ -155,6 +171,17 @@ mod tests {
         store.put_service(&reverb).unwrap();
         assert_eq!(store.service("reverb-shop").unwrap(), Some(reverb));
         assert!(store.remove_service("reverb-shop").unwrap());
+
+        // One made in a folder the user chose keeps it (ADR 0092 §5).
+        let mysql = ServiceRecord {
+            name: "mysql-9.7".into(),
+            kind: "mysql".into(),
+            data_root: Some(std::path::PathBuf::from("/data/kiln")),
+            ..mail.clone()
+        };
+        store.put_service(&mysql).unwrap();
+        assert_eq!(store.service("mysql-9.7").unwrap(), Some(mysql));
+        assert!(store.remove_service("mysql-9.7").unwrap());
 
         assert!(store.remove_service("mailpit-1").unwrap());
         assert!(!store.remove_service("mailpit-1").unwrap());

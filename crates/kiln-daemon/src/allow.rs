@@ -90,6 +90,8 @@ const COMMANDS: &[(&[&str], bool)] = &[
     // Servers Kiln doesn't run (ADR 0091): kept or forgotten, never changed.
     (&["service", "attach"], false),
     (&["service", "detach"], false),
+    // Where new services keep their data (ADR 0092 §5): checked by kiln, nothing moved.
+    (&["service", "data-folder"], false),
     (&["service", "rollback"], true),
     (&["services", "up"], false),
     (&["services", "down"], false),

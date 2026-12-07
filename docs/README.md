@@ -107,7 +107,7 @@ working name). Start here.
 | [0089](adr/0089-editing-config-files.md) | Editing php.ini, a site's `.env` and a service's own settings (`custom.cnf`, `postgresql.conf`) whole: `kiln config`; checked first (PHP starts, `.env` lines, the service restarts or goes back), 10 backups, restore; the app stages text with kilnd | accepted (Phase 4e) |
 | [0090](adr/0090-service-updates.md) | Service updates: the patch Kiln pins for an instance's series when newer; `kiln service update` (data stays, a database snapshotted first, back to the old version if it won't start), `kiln service rollback`; the Services page's Update all | accepted (Phase 4e) |
 | [0091](adr/0091-database-servers-kiln-doesnt-run.md) | Database servers Kiln doesn't run (Herd's, XAMPP's, a Windows service): `kiln service attach/detach` by port and login; wiring, database operations, dumps and snapshots on request, the password only in the environment; never started, stopped, changed or snapshotted on its own | accepted (Phase 4e) |
-| [0092](adr/0092-process-logs-and-folders.md) | Process logs bounded (the supervisor reads programs' output from pipes and rotates it at 10 MB), dev processes in their own folder and apart from services in the app, a data folder for new services; moving an existing instance's data proposed | accepted §1–5 (Phase 4f) |
+| [0092](adr/0092-process-logs-and-folders.md) | Process logs bounded (the supervisor reads programs' output from pipes and rotates it at 10 MB), dev processes in their own folder and apart from services in the app, a data folder for new services; moving an existing instance's data proposed | accepted §1–5, §6 proposed (Phase 4f) |
 
 ## Conventions
 

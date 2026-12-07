@@ -71,6 +71,19 @@ Check 'a second instance moves off the first one''s ports and says whose they ar
     Kiln service remove mail-two --delete-data | Out-Null
     if ((Kiln sites) -notmatch 'mailpit.test') { throw 'removing mail-two took mailpit-1''s site' }
 }
+Check 'service data-folder: a new service is made in the folder chosen, the others stay (ADR 0092 §5)' {
+    $chosen = Join-Path $dir 'Kiln data'
+    Expect 'New services keep their data in' (Kiln service data-folder $chosen)
+    Kiln service add mailpit --name mail-three | Out-Null
+    if (-not (Test-Path (Join-Path $chosen 'mail-three\mail-three.log'))) { throw "mail-three isn't in $chosen" }
+    if (Test-Path "$env:LOCALAPPDATA\Kiln\services\mail-three") { throw 'mail-three has a folder in services too' }
+    if (-not (Test-Path "$env:LOCALAPPDATA\Kiln\services\mailpit-1\data")) { throw 'mailpit-1 moved' }
+    Kiln service remove mail-three --delete-data | Out-Null
+    if (Test-Path (Join-Path $chosen 'mail-three')) { throw 'remove --delete-data left mail-three''s folder' }
+    if (-not (Test-Path $chosen)) { throw 'remove deleted the chosen folder itself' }
+    Kiln service data-folder --default | Out-Null
+    Expect 'Kiln\services' (Kiln service data-folder)
+}
 Kiln service stop mailpit-1 | Out-Null
 $squatter = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command',
     "`$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, $($script:smtp)); `$l.Start(); Start-Sleep 300"

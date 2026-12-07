@@ -121,8 +121,7 @@ fn update_one(record: &ServiceRecord, to: &str) -> Result<(), String> {
     let provider = crate::service::provider_of(&record.kind)?;
     let release = kiln_services::release_for_this_platform(provider, Some(to))
         .ok_or_else(|| format!("Kiln has no {} {to} for this PC", provider.display_name()))?;
-    let services = crate::service::services_dir()?;
-    let new = kiln_services::InstanceDirs::new(&services, &record.kind, to, &record.name);
+    let new = crate::service::dirs_at(record, to)?;
     crate::service::install_binaries(provider, release, &new.bin)?;
     crate::out::step("Checking it runs on this PC");
     provider.check(&new.bin)?;
@@ -240,8 +239,7 @@ pub fn rollback(name: &str, yes: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?
         .ok_or_else(|| format!("{name} has no earlier version to go back to"))?;
     let provider = crate::service::provider_of(&record.kind)?;
-    let services = crate::service::services_dir()?;
-    let old = kiln_services::InstanceDirs::new(&services, &record.kind, &previous, name);
+    let old = crate::service::dirs_at(&record, &previous)?;
     if !provider.installed(&old.bin) {
         return Err(format!(
             "{} {previous} isn't on this PC any more ({}), so {name} can't go back",
@@ -304,6 +302,7 @@ mod tests {
             ports: [("mysql".to_owned(), 3306)].into(),
             enabled: true,
             project: None,
+            data_root: None,
         };
         assert_eq!(newer(mysql, &record("8.4.0")), Some(pin.version));
         assert_eq!(newer(mysql, &record(pin.version)), None);
