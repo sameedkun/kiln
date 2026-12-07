@@ -120,8 +120,12 @@ impl SupervisorHandle {
     }
 
     /// Each worker's state as the supervisor last wrote it; `None` from a supervisor too old
-    /// to write it (or not started yet).
+    /// to write it (or not started yet). None of them when the supervisor isn't running: a
+    /// status left by one that died (a reboot, a kill) says nothing about now.
     pub fn workers(&self) -> io::Result<Option<Vec<crate::WorkerState>>> {
+        if !matches!(self.status()?, ProcStatus::Running { .. }) {
+            return Ok(Some(Vec::new()));
+        }
         match std::fs::read(self.status_path()) {
             Ok(bytes) => serde_json::from_slice(&bytes)
                 .map(Some)

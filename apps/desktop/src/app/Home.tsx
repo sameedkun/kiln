@@ -6,7 +6,7 @@ import { Page } from "../components/Page";
 import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Status, type StatusState } from "../components/Status";
 import { Tag } from "../components/Tag";
-import { type HistoryList, type Instance, type ServicesList, type SitesList } from "./api";
+import { isDevProcess, type HistoryList, type Instance, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 
@@ -31,8 +31,11 @@ export function Home({ go }: { go: (page: string) => void }) {
   const services = useRead<ServicesList>("services.list");
   const history = useRead<HistoryList>("history.list");
   const { run, confirm, open } = useChanges();
-  const instances = services.data?.instances ?? [];
-  const down = instances.filter((i) => i.enabled && !i.running);
+  const all = services.data?.instances ?? [];
+  // Any that should run and doesn't is news; the list and its count are services only, a
+  // site's processes being on its page (ADR 0092 §4).
+  const down = all.filter((i) => i.enabled && !i.running);
+  const instances = all.filter((i) => !isDevProcess(i));
   const listed = sites.data?.sites.filter((s) => s.source !== "alias") ?? [];
 
   return (

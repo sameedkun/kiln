@@ -186,23 +186,19 @@ pub fn set_data_folder(folder: Option<&Path>, default: bool) -> Result<(), Strin
     Ok(())
 }
 
-/// Moves a dev process made before [ADR 0092] from `services/<name>` to
-/// `processes/<name>`: its log, and a tunnel's or Stripe's config. Only while it isn't
-/// running: a running one's log is open, and a new log path would restart it.
+/// Moves dev process `name`, made before [ADR 0092], from `services/<name>` to
+/// `processes/<name>`: its log, and a tunnel's or Stripe's config. Called only while it isn't
+/// running: a running one's log is open, and a new log path would restart it. Returns whether
+/// it moved.
 ///
 /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
-fn move_to_processes(record: &ServiceRecord, running: &[kiln_supervisor::WorkerState]) {
-    if record.project.is_none() || running.iter().any(|w| w.pool == record.name) {
-        return;
-    }
-    let (Ok(services), Ok(processes)) = (services_dir(), processes_dir()) else {
-        return;
-    };
-    let (old, new) = (services.join(&record.name), processes.join(&record.name));
-    if old.is_dir() && !new.exists() && std::fs::create_dir_all(&processes).is_ok() {
-        // A failure (a file still open) leaves it where it is, used there, for next time.
-        let _ = kiln_sys::rename_replace(&old, &new);
-    }
+fn move_to_processes(services: &Path, processes: &Path, name: &str) -> bool {
+    let (old, new) = (services.join(name), processes.join(name));
+    // A failure (a file still open) leaves it where it is, used there, for next time.
+    old.is_dir()
+        && !new.exists()
+        && std::fs::create_dir_all(processes).is_ok()
+        && kiln_sys::rename_replace(&old, &new).is_ok()
 }
 
 pub(crate) fn record_of(store: &StateStore, name: &str) -> Result<ServiceRecord, String> {
@@ -385,14 +381,16 @@ fn share_args(
 /// What the supervisor should run: every enabled instance.
 fn desired(store: &StateStore) -> Result<Pools, String> {
     let mut pools = Vec::new();
-    // What runs now; unknown (a status that can't be read) counts as all of it.
-    let running = supervisor()
-        .ok()
-        .and_then(|s| s.workers().ok())
-        .map(Option::unwrap_or_default);
+    // What runs now; unknown (a supervisor too old to say, a status that can't be read)
+    // counts as all of it.
+    let running = supervisor().ok().and_then(|s| s.workers().ok().flatten());
+    let folders = services_dir().and_then(|s| Ok((s, processes_dir()?)));
     for record in store.services().map_err(|e| e.to_string())? {
-        if let Some(running) = &running {
-            move_to_processes(&record, running);
+        if let (Some(running), Ok((services, processes))) = (&running, &folders)
+            && record.project.is_some()
+            && !running.iter().any(|w| w.pool == record.name)
+        {
+            move_to_processes(services, processes, &record.name);
         }
         if !record.enabled {
             continue;
@@ -424,8 +422,13 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
                 );
                 continue;
             }
-            // Rewritten before every start, so a changed port takes effect.
-            write_config(provider, &dirs, &record.ports)?;
+            // Rewritten before every start, so a changed port takes effect. One whose folder
+            // can't be written (a chosen data folder's drive gone, ADR 0092 §5) is skipped,
+            // not fatal to the others.
+            if let Err(why) = write_config(provider, &dirs, &record.ports) {
+                say!("Note: {} isn't started: {why}.", record.name);
+                continue;
+            }
             if record.kind == "pgadmin" {
                 write_pgadmin_servers(store, &dirs)?;
             }
@@ -1838,6 +1841,26 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dev_process_made_before_adr_0092_moves_to_processes_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (services, processes) = (dir.path().join("services"), dir.path().join("processes"));
+        std::fs::create_dir_all(services.join("queue-shop")).unwrap();
+        std::fs::write(services.join("queue-shop").join("queue-shop.log"), "old").unwrap();
+        assert!(move_to_processes(&services, &processes, "queue-shop"));
+        assert_eq!(
+            std::fs::read_to_string(processes.join("queue-shop").join("queue-shop.log")).unwrap(),
+            "old"
+        );
+        assert!(!services.join("queue-shop").exists());
+        // Nothing to move, or already there: left alone.
+        assert!(!move_to_processes(&services, &processes, "queue-shop"));
+        std::fs::create_dir_all(services.join("vite-shop")).unwrap();
+        std::fs::create_dir_all(processes.join("vite-shop")).unwrap();
+        assert!(!move_to_processes(&services, &processes, "vite-shop"));
+        assert!(services.join("vite-shop").exists());
+    }
 
     #[test]
     fn a_data_folder_must_be_a_full_local_path_kiln_can_write_to() {

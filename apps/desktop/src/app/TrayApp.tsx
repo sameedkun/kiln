@@ -2,7 +2,7 @@ import { listen } from "@tauri-apps/api/event";
 import { useEffect, useRef } from "react";
 import { useToast } from "../components/Toast";
 import { TrayPopup, type TrayService, type TraySite } from "../components/TrayPopup";
-import { fitPopup, hidePopup, quit, runJob, showMain, type ServicesList, type SitesList } from "./api";
+import { fitPopup, hidePopup, isDevProcess, quit, runJob, showMain, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { mainPort, serviceState } from "./Home";
 import { useDaemon, useRead } from "./hooks";
@@ -40,8 +40,10 @@ export function TrayApp() {
     return () => observer.disconnect();
   }, []);
 
-  const instances = services.data?.instances ?? [];
-  const down = instances.filter((i) => i.enabled && !i.running);
+  const all = services.data?.instances ?? [];
+  const down = all.filter((i) => i.enabled && !i.running);
+  // The services; a site's processes are on its page (ADR 0092 §4).
+  const instances = all.filter((i) => !isDevProcess(i));
   const shownSites: TraySite[] = [
     ...(sites.data?.sites.filter((s) => s.source !== "alias") ?? []).slice(0, 6).map((s) => ({
       name: s.host,

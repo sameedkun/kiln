@@ -71,7 +71,7 @@ export function trayState(daemon: DaemonState, services?: ServicesList): { state
   if (down.length > 0) {
     return { state: "attention", tooltip: `Kiln: ${down.map((d) => d.name).join(", ")} not running` };
   }
-  const running = services?.instances.filter((i) => i.running).length ?? 0;
+  const running = services?.instances.filter((i) => i.running && !isDevProcess(i)).length ?? 0;
   return { state: "running", tooltip: running ? `Kiln: ${running} service${running === 1 ? "" : "s"} running` : "Kiln" };
 }
 
