@@ -356,9 +356,10 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
         ))}
       </div>
       {kind && !kind.runs_in_project && (
-        <div className="mt-4 flex items-center gap-4">
+        // The licence level with the select box, not with its label (the third run's point 10).
+        <div className="mt-4 flex items-end gap-4">
           <Select label="Version" value={version} onChange={(e) => setVersion(e.target.value)} options={kind.versions.map((v) => ({ value: v, label: v }))} />
-          <span className="text-xs text-text-3">{kind.license}</span>
+          <span className="flex h-8 items-center text-xs text-text-3">{kind.license}</span>
         </div>
       )}
       {kind?.runs_in_project && (

@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { ArrowLeft16Regular, Code16Regular, Folder16Regular, Open16Regular } from "@fluentui/react-icons";
+import { ArrowLeft16Regular, Code16Regular, Folder16Regular, MoreHorizontal16Regular, Open16Regular } from "@fluentui/react-icons";
 import { BarChart } from "../components/BarChart";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Chips } from "../components/Chips";
+import { Menu } from "../components/Menu";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
 import { Row, RowName, Section } from "../components/Rows";
@@ -378,24 +379,30 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
         return (
           <Row
             key={p.kind}
-            columns="minmax(130px,1fr) minmax(200px,2.2fr) 190px"
+            // The row's own menu, in a column of its own (the third run's point 14).
+            columns="minmax(130px,1fr) minmax(200px,2.2fr) 190px 32px"
             actions={
-              instance && (
-                <>
-                  <Button variant="quiet" size="sm" onClick={() => onLog(`service:${instance.name}`)}>
-                    Log
-                  </Button>
-                  {/* With several workers, "−" takes them away one at a time first. */}
-                  {all.length === 1 && (
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      onClick={() => ask(`Remove ${instance.name}?`, `Kiln stops running the ${lower} for ${site.host}. The project stays as it is.`, "Remove", ["service", "remove", instance.name], `Removed ${instance.name}.`)}
-                    >
-                      Remove
-                    </Button>
-                  )}
-                </>
+              instance ? (
+                <Menu
+                  label={`More for the ${lower}`}
+                  trigger={(props) => <Button variant="quiet" size="sm" aria-label={`More for the ${lower}`} icon={<MoreHorizontal16Regular />} {...props} />}
+                  items={[
+                    { label: "Show its log", onSelect: () => onLog(`service:${instance.name}`) },
+                    // With several workers, "−" takes them away one at a time first.
+                    ...(all.length === 1
+                      ? [
+                          {
+                            label: "Remove…",
+                            danger: true,
+                            groupStart: true,
+                            onSelect: () => ask(`Remove ${instance.name}?`, `Kiln stops running the ${lower} for ${site.host}. The project stays as it is.`, "Remove", ["service", "remove", instance.name], `Removed ${instance.name}.`),
+                          },
+                        ]
+                      : []),
+                  ]}
+                />
+              ) : (
+                <span />
               )
             }
           >
@@ -467,10 +474,13 @@ function SiteGlance({ site }: { site: Site }) {
   const used = (services.data?.instances ?? []).filter((i) => i.used_by.includes(site.host));
   const procs = siteInstances(services.data?.instances ?? [], site.project);
   const running = procs.filter((p) => p.instance.running).length;
-  const figure = (label: string, value: string, bad = false) => (
+  // Which ones should run but don't (the third run's point 17).
+  const down = procs.filter((p) => p.instance.enabled && !p.instance.running).map((p) => p.label);
+  const figure = (label: string, value: string, bad = false, note?: string) => (
     <div className="min-w-[110px]">
       <div className="text-xs text-text-3">{label}</div>
       <div className={`figures mt-1 text-xl font-semibold ${bad ? "text-bad" : ""}`}>{value}</div>
+      {note && <div className="mt-0.5 max-w-[220px] text-xs text-text-2">{note}</div>}
     </div>
   );
   const day = r?.hours?.reduce((n, h) => n + h, 0) ?? 0;
@@ -485,7 +495,7 @@ function SiteGlance({ site }: { site: Site }) {
         {figure("Failed (5xx)", r ? String(r.failures) : "—", (r?.failures ?? 0) > 0)}
         {figure("Branch", site.git_branch ?? "—")}
         {figure("Services", used.length ? String(used.length) : "none")}
-        {figure("Processes", procs.length ? `${running} of ${procs.length} running` : "none")}
+        {figure("Processes", procs.length ? `${running} of ${procs.length} running` : "none", false, down.length ? `Not running: ${down.join(", ")}` : undefined)}
       </li>
       {r?.hours && day > 0 && (
         <li className="border-b border-line px-1 py-4">

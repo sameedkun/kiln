@@ -1010,10 +1010,14 @@ fn answers(record: &ServiceRecord, listeners: &crate::coexist::Listeners) -> boo
     let Some(provider) = kiln_services::provider(&record.kind) else {
         return false;
     };
-    // A process that listens on nothing (a queue worker, ADR 0060) runs while the
-    // supervisor does, which keeps it up.
+    // A process that listens on nothing (a queue worker, ADR 0060) runs when the supervisor
+    // says its worker is up and not crash-looping (the third run's point 17: "1 of 3
+    // running" while none was). A supervisor too old to say keeps it up while it runs.
     if provider.ports().is_empty() {
-        return true;
+        return supervisor()
+            .ok()
+            .and_then(|s| s.workers().ok().flatten())
+            .is_none_or(|workers| workers.iter().any(|w| w.pool == record.name && w.running()));
     }
     provider
         .ports()

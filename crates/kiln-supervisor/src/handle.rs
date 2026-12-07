@@ -17,6 +17,8 @@ use crate::pools::Pools;
 pub const POOLS_FILE: &str = "pools.json";
 pub const PID_FILE: &str = "supervisor.pid";
 pub const LOG_FILE: &str = "supervisor.log";
+/// Each worker's state, written by the supervisor when it changes.
+pub const STATUS_FILE: &str = "status.json";
 pub const ERRORS_FILE: &str = "php-errors.log";
 pub const EXE_NAME: &str = if cfg!(windows) {
     "kiln-supervisor.exe"
@@ -110,6 +112,23 @@ impl SupervisorHandle {
     #[must_use]
     pub fn pools_path(&self) -> PathBuf {
         self.dir.join(POOLS_FILE)
+    }
+
+    #[must_use]
+    pub fn status_path(&self) -> PathBuf {
+        self.dir.join(STATUS_FILE)
+    }
+
+    /// Each worker's state as the supervisor last wrote it; `None` from a supervisor too old
+    /// to write it (or not started yet).
+    pub fn workers(&self) -> io::Result<Option<Vec<crate::WorkerState>>> {
+        match std::fs::read(self.status_path()) {
+            Ok(bytes) => serde_json::from_slice(&bytes)
+                .map(Some)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
     #[must_use]

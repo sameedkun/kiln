@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::pools::Pools;
-use crate::reconcile::{Event, Launcher, Supervisor};
+use crate::reconcile::{Event, Launcher, Supervisor, WorkerState};
 
 /// How often the supervisor checks its workers and `pools.json`.
 pub const TICK: Duration = Duration::from_millis(100);
@@ -26,6 +26,8 @@ pub fn run<L: Launcher>(
         .create(true)
         .append(true)
         .open(log_file)?;
+    let status_file = pools_file.with_file_name(crate::handle::STATUS_FILE);
+    let mut written: Option<Vec<(String, u16, bool, bool)>> = None;
     let mut supervisor = Supervisor::new(launcher);
     let mut desired = Pools::default();
     let mut seen: Option<SystemTime> = None;
@@ -70,16 +72,52 @@ pub fn run<L: Launcher>(
                 Ok(_) => {}
             }
         }
-        for event in supervisor.reconcile(&desired, Instant::now()) {
+        let now = Instant::now();
+        for event in supervisor.reconcile(&desired, now) {
             log_event(&mut log, &event);
         }
+        write_status(
+            &status_file,
+            &supervisor.states(now),
+            &mut written,
+            &mut log,
+        );
         std::thread::sleep(TICK);
     }
     for event in supervisor.stop_all() {
         log_event(&mut log, &event);
     }
+    let _ = std::fs::remove_file(&status_file);
     write_line(&mut log, "supervisor stopped");
     Ok(())
+}
+
+/// Writes `status.json` when a worker's state changed (not merely its time up): written
+/// aside and renamed, so a reader never sees half a file.
+fn write_status(
+    path: &Path,
+    states: &[WorkerState],
+    written: &mut Option<Vec<(String, u16, bool, bool)>>,
+    log: &mut impl Write,
+) {
+    let shape: Vec<_> = states
+        .iter()
+        .map(|s| (s.pool.clone(), s.port, s.up, s.failing))
+        .collect();
+    if written.as_ref() == Some(&shape) {
+        return;
+    }
+    let aside = path.with_extension("json.new");
+    let result = serde_json::to_vec(states)
+        .map_err(io::Error::other)
+        .and_then(|bytes| std::fs::write(&aside, bytes))
+        .and_then(|()| kiln_sys::rename_replace(&aside, path));
+    if let Err(e) = result {
+        // Said once per change; without the file, Kiln reads states as an older supervisor's.
+        write_line(log, &format!("cannot write status.json: {e}"));
+        let _ = std::fs::remove_file(path);
+    }
+    *written = Some(shape);
 }
 
 fn log_event(log: &mut impl Write, event: &Event) {

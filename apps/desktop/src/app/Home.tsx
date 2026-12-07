@@ -80,7 +80,7 @@ export function Home({ go }: { go: (page: string) => void }) {
             <Detail>
               <Tag>proxy</Tag>
             </Detail>
-            <Detail>{p.in_hosts ? "" : "not in the hosts file yet"}</Detail>
+            <Detail>{p.in_hosts ? "" : "not found by name yet"}</Detail>
           </Row>
         ))}
       </Section>

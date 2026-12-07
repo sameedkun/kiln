@@ -28,7 +28,7 @@ import { NodePage, PhpPage } from "./RuntimePages";
 import { ServicePage } from "./ServicePage";
 import { SitePage } from "./SitePage";
 import { ServicesPage } from "./ServicesPage";
-import { SitesPage } from "./SitesPage";
+import { mainSites, SitesPage } from "./SitesPage";
 import { NotificationsPage, useUnread } from "./Notifications";
 
 function Screen({ page, go, setUp }: { page: string; go: (page: string) => void; setUp: () => void }) {
@@ -124,7 +124,7 @@ export function MainApp() {
   const unreadCount = useUnread(page === "notifications");
   const pages: NavItem[] = [
     { id: "home", label: "Home", icon: <Home20Regular /> },
-    { id: "sites", label: "Sites", icon: <Globe20Regular />, detail: sites.data ? String(sites.data.sites.length + sites.data.proxies.length) : undefined },
+    { id: "sites", label: "Sites", icon: <Globe20Regular />, detail: sites.data ? String(mainSites(sites.data.sites).length + sites.data.proxies.length) : undefined },
     { id: "services", label: "Services", icon: <Database20Regular />, attention: down },
     { id: "php", label: "PHP", icon: <Code20Regular /> },
     { id: "node", label: "Node", icon: <Cube20Regular /> },

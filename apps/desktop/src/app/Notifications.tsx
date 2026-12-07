@@ -103,7 +103,7 @@ export function NotificationsPage() {
       {error && <p className="m-0 px-1 text-[13px] text-text-2">{error}</p>}
       <Section title="Newest first" meta={notices.length ? String(notices.length) : "none yet"}>
         {notices.map((n) => (
-          <Row key={n.id} columns="80px 1fr 90px">
+          <Row key={n.id} columns="64px 1fr 90px">
             <Tag>{kindWord[n.kind] ?? n.kind}</Tag>
             <span>
               <span className="block text-[13px]">{n.title}</span>

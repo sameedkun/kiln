@@ -337,8 +337,8 @@ the dev harness (`dev.html`, [dev-setup](dev-setup.md#the-desktop-app-appsdeskto
 |---|---|---|---|
 | P4F-01 | The dev harness: the real app's pages in a browser with a fake kilnd, hot reload | — | **built** 2026-12-07 |
 | P4F-02 | Site names automatic: Kiln answering every name offered first, in onboarding and after a change; no hosts question that changes nothing; dev processes add no name | 11, 13 | **built** 2026-12-07, [ADR 0078](adr/0078-names-without-the-hosts-file.md) amended |
-| P4F-03 | Progress in one place, no toasts over dialogs, previews as lists of what changes, "Include Composer" | 1–6, 9 | |
-| P4F-04 | Layout: Notifications rows, the licence beside Version, Add beside a field with a hint, a dev process's Log and Remove in its row, aliases under their project, processes that really run | 7, 10, 12, 14, 15, 17 | |
+| P4F-03 | Progress in one place, no toasts over dialogs, previews as lists of what changes, "Include Composer" | 1–6, 9 | **built** 2026-12-07 |
+| P4F-04 | Layout: Notifications rows, the licence beside Version, Add beside a field with a hint, a dev process's Log and Remove in its row, aliases under their project, processes that really run | 7, 10, 12, 14, 15, 17 | **built** 2026-12-07; the services supervisor writes `status.json` (each worker up, and whether it crash-loops) |
 | P4F-05 | Dev process logs bounded (rotated) and a better viewer | 16 | ADR first |
 | P4F-06 | Dev processes apart from services, on disk and in the app; a data folder for services | 18 | ADR first |
 

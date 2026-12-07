@@ -17,6 +17,13 @@ import { NewSiteDialog } from "./NewSiteDialog";
 
 const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(140px,1fr) 112px";
 
+/** Every site but another name of one: an alias shows under its main site's row (the third
+ * run's point 15), unless its main site isn't in the list. */
+export function mainSites(sites: Site[]): Site[] {
+  const named = new Set(sites.flatMap((s) => (s.aliases ?? []).map((a) => a.host)));
+  return sites.filter((s) => s.source !== "alias" || !(named.has(s.host) || sites.some((m) => m.host === s.alias_of)));
+}
+
 /** The framework's id: the CLI's own name for it, or the driver's for an older `kiln`. */
 export const frameworkId = (site: Site) => site.framework ?? site.driver;
 
@@ -53,12 +60,15 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
   const [adding, setAdding] = useState<null | { kind: "link"; folder: string } | { kind: "init"; folder: string } | { kind: "proxy" } | { kind: "new" }>(null);
 
   const match = (text: string) => text.toLowerCase().includes(filter.trim().toLowerCase());
-  const matching = (sites.data?.sites ?? []).filter((s) => match(s.host) || match(framework(s)) || (s.group ? match(s.group) : false));
+  // A site's other names find it too.
+  const matching = mainSites(sites.data?.sites ?? []).filter(
+    (s) => match(s.host) || match(framework(s)) || (s.group ? match(s.group) : false) || (s.aliases ?? []).some((a) => match(a.host)),
+  );
   // Sites in a group are shown in its section, above the parked and linked ones (ADR 0074).
   const groupNames = [...new Set(matching.flatMap((s) => (s.group ? [s.group] : [])))].sort((a, b) => a.localeCompare(b));
   const shown = matching.filter((s) => !s.group);
   const proxies = (sites.data?.proxies ?? []).filter((p) => match(p.host));
-  const total = (sites.data?.sites.length ?? 0) + (sites.data?.proxies.length ?? 0);
+  const total = mainSites(sites.data?.sites ?? []).length + (sites.data?.proxies.length ?? 0);
 
   const link = async () => {
     const folder = await pickFolder("Choose a project folder to serve");
@@ -115,7 +125,12 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
             <FrameworkMark framework={frameworkId(s)} label={framework(s)} />
           </>
         }
-        sub={s.project}
+        sub={
+          <>
+            {s.project}
+            {(s.aliases ?? []).length > 0 && <span className="block truncate font-sans">also {s.aliases!.map((a) => a.host).join(", ")}</span>}
+          </>
+        }
         mono
       >
         <button type="button" className="hover:underline" onClick={() => go(`site:${s.host}`)}>
@@ -132,7 +147,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       </Detail>
       <Detail>{s.php?.version ? `PHP ${s.php.version.split(".").slice(0, 2).join(".")}` : s.php ? "no PHP" : "—"}</Detail>
       <Detail>{s.node.version ? `Node ${s.node.version.split(".")[0]}` : "—"}</Detail>
-      <Detail>{s.in_hosts ? "" : "not in the hosts file"}</Detail>
+      <Detail>{s.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
 
@@ -160,7 +175,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       </Detail>
       <Detail>—</Detail>
       <Detail>—</Detail>
-      <Detail>{p.in_hosts ? "" : "not in the hosts file"}</Detail>
+      <Detail>{p.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
 

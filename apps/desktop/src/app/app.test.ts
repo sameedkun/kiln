@@ -516,3 +516,16 @@ describe("attaching a server Kiln doesn't run (ADR 0091)", async () => {
     expect(full.join(" ")).not.toMatch(/--password /);
   });
 });
+
+describe("aliases under their project (the third run's point 15)", async () => {
+  const { mainSites } = await import("./SitesPage");
+  const site = (host: string, extra: Record<string, unknown> = {}) =>
+    ({ host, source: "link", aliases: [], ...extra }) as unknown as import("./api").Site;
+  it("lists a main site once, its other names under it", () => {
+    const all = [site("shop.test", { aliases: [{ host: "admin.shop.test", from: "kiln" }] }), site("admin.shop.test", { source: "alias", alias_of: "shop.test" })];
+    expect(mainSites(all).map((s) => s.host)).toEqual(["shop.test"]);
+  });
+  it("keeps an alias whose main site isn't listed", () => {
+    expect(mainSites([site("lost.test", { source: "alias", alias_of: "gone.test" })]).map((s) => s.host)).toEqual(["lost.test"]);
+  });
+});

@@ -157,9 +157,8 @@ export function SiteCommands({ site }: { site: Site }) {
         </Notice>
       )}
       {has.error && <p className="m-0 text-[13px] text-text-2">{has.error}</p>}
-      <div className="flex flex-wrap items-start gap-3">
+      <div>
         <TextField
-          className="min-w-[280px] flex-1"
           label="Command"
           mono
           placeholder="artisan migrate:status"
@@ -170,17 +169,19 @@ export function SiteCommands({ site }: { site: Site }) {
           }}
           hint={`With ${site.host}'s PHP${site.php?.version ? ` (${site.php.version})` : ""}, in its folder. It runs your project's code; it can't ask questions here.`}
           error={problem ?? undefined}
+          addon={
+            <>
+              <Button variant="ink" disabled={running || words.length === 0 || problem !== null} onClick={() => start(words)}>
+                {running ? "Running…" : "Run"}
+              </Button>
+              {running && (
+                <Button disabled={job === null} onClick={() => job !== null && call("jobs.stop", { job }).catch(() => {})}>
+                  Stop
+                </Button>
+              )}
+            </>
+          }
         />
-        <div className="flex gap-2 pt-[22px]">
-          <Button variant="ink" disabled={running || words.length === 0 || problem !== null} onClick={() => start(words)}>
-            {running ? "Running…" : "Run"}
-          </Button>
-          {running && (
-            <Button disabled={job === null} onClick={() => job !== null && call("jobs.stop", { job }).catch(() => {})}>
-              Stop
-            </Button>
-          )}
-        </div>
       </div>
       {shown !== null && (
         <section aria-label="Output">

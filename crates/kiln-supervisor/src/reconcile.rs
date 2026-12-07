@@ -16,6 +16,8 @@ use crate::pools::{PoolSpec, Pools, WorkerSpec};
 /// A failed exit sooner than this after starting backs off before the restart; later failures
 /// restart at once.
 pub const CRASH_WINDOW: Duration = Duration::from_secs(1);
+/// After a crash loop, a worker up this long counts as running again.
+pub const STABLE_AFTER: Duration = Duration::from_secs(10);
 pub const MIN_BACKOFF: Duration = Duration::from_millis(250);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
@@ -58,6 +60,29 @@ pub enum Event {
         pool: String,
         port: u16,
     },
+}
+
+/// One worker as `status.json` tells it (the third run's point 17): Kiln counts a process on
+/// no port as running only when its worker is up, not merely wanted.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct WorkerState {
+    pub pool: String,
+    pub port: u16,
+    /// Its process is running now.
+    pub up: bool,
+    /// How long it has been up, when the file was written.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up_for_ms: Option<u64>,
+    /// Its last runs crashed quickly: it is restarted after a pause, again and again.
+    pub failing: bool,
+}
+
+impl WorkerState {
+    /// Whether it is really running: up, and not a crash loop's short-lived try.
+    #[must_use]
+    pub fn running(&self) -> bool {
+        self.up && !self.failing
+    }
 }
 
 /// Everything that determines how a worker is started; a change means a restart.
@@ -105,6 +130,25 @@ impl<L: Launcher> Supervisor<L> {
     #[must_use]
     pub fn running(&self) -> usize {
         self.slots.values().filter(|s| s.worker.is_some()).count()
+    }
+
+    /// What each worker is doing at `now`, for `status.json`: whether its process runs, since
+    /// when, and whether it is failing (its last runs ended quickly in a crash).
+    #[must_use]
+    pub fn states(&self, now: Instant) -> Vec<WorkerState> {
+        self.slots
+            .iter()
+            .map(|((pool, port), slot)| WorkerState {
+                pool: pool.clone(),
+                port: *port,
+                up: slot.worker.is_some(),
+                up_for_ms: slot.worker.as_ref().map(|_| {
+                    u64::try_from(now.duration_since(slot.started).as_millis()).unwrap_or(u64::MAX)
+                }),
+                failing: slot.backoff > Duration::ZERO
+                    && !(slot.worker.is_some() && now.duration_since(slot.started) >= STABLE_AFTER),
+            })
+            .collect()
     }
 
     /// Brings the running workers in line with `desired` at time `now`.
@@ -349,6 +393,30 @@ mod tests {
         assert_eq!(waits[0], MIN_BACKOFF);
         assert_eq!(waits[1], MIN_BACKOFF * 2);
         assert_eq!(*waits.last().unwrap(), MAX_BACKOFF);
+    }
+
+    #[test]
+    fn a_crash_looping_worker_isnt_counted_as_running_until_it_stays_up() {
+        let (world, mut sup) = setup();
+        let desired = pools("queue-shop", &[0]);
+        let mut now = Instant::now();
+        sup.reconcile(&desired, now);
+        assert!(sup.states(now)[0].running());
+        // It fails right after starting: down, then up again for a moment, failing.
+        world.borrow_mut().exits.insert(0, Some(false));
+        now += Duration::from_millis(10);
+        sup.reconcile(&desired, now);
+        let down = &sup.states(now)[0];
+        assert!(!down.up && down.failing && !down.running());
+        now += MIN_BACKOFF;
+        sup.reconcile(&desired, now);
+        let retried = &sup.states(now)[0];
+        assert!(retried.up && retried.failing && !retried.running());
+        // Up long enough, it runs again.
+        now += STABLE_AFTER;
+        sup.reconcile(&desired, now);
+        assert!(sup.states(now)[0].running());
+        assert_eq!(sup.states(now)[0].up_for_ms, Some(10_000));
     }
 
     #[test]

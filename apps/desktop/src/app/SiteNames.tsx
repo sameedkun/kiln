@@ -52,9 +52,9 @@ export function SiteNames({ site }: { site: Site }) {
           )}
         </li>
       ))}
-      <li className="flex flex-wrap items-end gap-3 px-1 py-4">
+      <li className="px-1 py-4">
         <TextField
-          className="min-w-[220px] flex-1"
+          className="max-w-[560px]"
           label="Add a name"
           placeholder={`admin, or admin.${tld}`}
           value={name}
@@ -62,10 +62,12 @@ export function SiteNames({ site }: { site: Site }) {
           onKeyDown={(e) => e.key === "Enter" && add()}
           hint={typed && ok ? `Serves ${site.host} at ${fullName(typed, tld)} too. Kept by Kiln, not in the project.` : "Kept by Kiln on this PC, not in the project."}
           error={typed && !validName(typed) ? "Letters, digits, hyphens and dots." : undefined}
+          addon={
+            <Button disabled={!ok || busy} onClick={add}>
+              {busy ? "Adding…" : "Add"}
+            </Button>
+          }
         />
-        <Button disabled={!ok || busy} onClick={add}>
-          {busy ? "Adding…" : "Add"}
-        </Button>
       </li>
     </Section>
   );

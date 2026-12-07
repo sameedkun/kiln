@@ -16,3 +16,4 @@ pub mod run;
 
 pub use handle::{SupervisorError, SupervisorHandle};
 pub use pools::{PoolSpec, Pools, WorkerSpec};
+pub use reconcile::WorkerState;
