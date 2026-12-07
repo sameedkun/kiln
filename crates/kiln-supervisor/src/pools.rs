@@ -59,7 +59,9 @@ pub struct ProgramSpec {
     /// Its working folder (default: the program's own folder).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cwd: Option<PathBuf>,
-    /// Where its stdout and stderr go (appended).
+    /// Where its stdout and stderr go: appended, and rotated as it grows ([ADR 0092] §1).
+    ///
+    /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
     pub log: PathBuf,
     /// Run first when it has to stop, e.g. `mysqladmin shutdown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -169,6 +169,10 @@ impl SupervisorHandle {
         }
         background::create_private_dir(&self.dir)
             .map_err(io_err(format!("cannot create {}", self.dir.display())))?;
+        // Its own logs, bounded as it starts, while nothing writes to them (ADR 0092 §1).
+        for log in [self.log_path(), self.errors_path()] {
+            let _ = crate::logfile::rotate_if_over(&log, crate::logfile::LIMIT);
+        }
         let log_start = fs::metadata(self.log_path()).map_or(0, |m| m.len());
         pools
             .write(&self.pools_path())

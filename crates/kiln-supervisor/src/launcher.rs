@@ -9,7 +9,9 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::thread::JoinHandle;
 
+use crate::logfile::{self, RotatingLog};
 use crate::pools::{PoolKind, PoolSpec, WorkerSpec};
 use crate::reconcile::{Launcher, Worker};
 
@@ -66,17 +68,23 @@ impl PhpCgiLauncher {
 
 impl PhpCgiLauncher {
     /// Any other program ([ADR 0036] §1), such as a service instance: its own arguments,
-    /// environment and working folder, its output appended to its own log. It joins the
+    /// environment and working folder, its output read from pipes and appended to its own
+    /// log, which is rotated as it grows ([ADR 0092] §1). It joins the
     /// same kill-on-close job as php-cgi on Windows, and gets SIGTERM if the supervisor dies
     /// on Linux.
     ///
     /// [ADR 0036]: ../../../docs/adr/0036-service-framework.md
+    /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
     #[cfg_attr(not(windows), allow(clippy::unused_self))] // the job exists on Windows only
     fn launch_program(&self, pool: &PoolSpec) -> io::Result<Box<dyn Worker>> {
         let spec = pool.program_spec.clone().ok_or_else(|| {
             io::Error::new(io::ErrorKind::InvalidInput, "a program needs program_spec")
         })?;
-        let log = open_log(&spec.log)?;
+        if let Some(folder) = spec.log.parent() {
+            std::fs::create_dir_all(folder)?;
+        }
+        // Opened for each run, so a log removed with its instance is made afresh.
+        let log = RotatingLog::open(&spec.log)?;
         let cwd = spec
             .cwd
             .clone()
@@ -88,8 +96,8 @@ impl PhpCgiLauncher {
             .envs(&spec.env)
             .current_dir(&cwd)
             .stdin(Stdio::null())
-            .stdout(log.try_clone()?)
-            .stderr(log.try_clone()?);
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
@@ -98,7 +106,8 @@ impl PhpCgiLauncher {
         }
         #[cfg(target_os = "linux")]
         kiln_sys::linux::terminate_with_parent(&mut command);
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let pumps = pump_output(&mut child, &log);
         #[cfg(windows)]
         if let Err(e) = self.job.assign(&child) {
             let mut child = child;
@@ -120,6 +129,7 @@ impl PhpCgiLauncher {
             spec,
             cwd,
             log,
+            pumps,
             #[cfg(windows)]
             tree,
         }))
@@ -246,12 +256,17 @@ struct ProgramWorker {
     child: Child,
     spec: crate::pools::ProgramSpec,
     cwd: std::path::PathBuf,
-    /// Its output file, shared with its stop command (see [`open_log`]).
-    log: File,
+    /// Its log, shared with its stop command.
+    log: RotatingLog,
+    /// The threads copying its output into the log.
+    pumps: Vec<JoinHandle<()>>,
     /// Its process tree: closed after it stops, ending anything it left running.
     #[cfg(windows)]
     tree: Option<kiln_sys::win::KillOnCloseJob>,
 }
+
+/// How long a stopped program's last output gets to reach its log.
+const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long a program gets to exit after each way of asking it to.
 const PROGRAM_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
@@ -271,6 +286,8 @@ impl Worker for ProgramWorker {
         {
             self.tree = None;
         }
+        // Its last lines (a database's shutdown) are still in the pipes.
+        logfile::drain(&mut self.pumps, OUTPUT_DRAIN);
     }
 }
 
@@ -287,19 +304,14 @@ impl ProgramWorker {
             .as_ref()
             .and_then(|c| c.split_first())
         {
-            let log = self.log.try_clone();
             let mut command = Command::new(program);
             command
                 .args(args)
                 .envs(&self.spec.env)
                 .current_dir(&self.cwd)
-                .stdin(Stdio::null());
-            if let Ok(log) = log {
-                if let Ok(out) = log.try_clone() {
-                    command.stdout(out);
-                }
-                command.stderr(log);
-            }
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             #[cfg(windows)]
             {
                 use std::os::windows::process::CommandExt;
@@ -307,10 +319,12 @@ impl ProgramWorker {
                 command.creation_flags(CREATE_NO_WINDOW);
             }
             if let Ok(mut stopper) = command.spawn() {
+                let mut pumps = pump_output(&mut stopper, &self.log);
                 if !exits_within(&mut stopper, PROGRAM_STOP_TIMEOUT) {
                     let _ = stopper.kill();
                     let _ = stopper.wait();
                 }
+                logfile::drain(&mut pumps, OUTPUT_DRAIN);
                 if exits_within(&mut self.child, PROGRAM_STOP_TIMEOUT) {
                     return;
                 }
@@ -324,19 +338,117 @@ impl ProgramWorker {
     }
 }
 
-/// A program's output file, opened for writing at its end rather than in append mode. On
-/// Windows an append-mode handle has no plain write access, and programs built on the
-/// MSYS2 or Cygwin runtime (Redis, [ADR 0041]) write nothing through it. Every writer gets
-/// a clone of this one handle, so they share one position and don't overwrite each other.
-///
-/// [ADR 0041]: ../../../docs/adr/0041-redis.md
-fn open_log(path: &Path) -> io::Result<File> {
-    use std::io::{Seek, SeekFrom};
-    let mut file = OpenOptions::new()
-        .create(true)
-        .write(true)
-        .truncate(false)
-        .open(path)?;
-    file.seek(SeekFrom::End(0))?;
-    Ok(file)
+/// Copies a child's stdout and stderr into its log, each on a thread of its own, until the
+/// child (and anything it started that kept them) closes them.
+fn pump_output(child: &mut Child, log: &RotatingLog) -> Vec<JoinHandle<()>> {
+    let out = child.stdout.take().and_then(|out| log.pump(out));
+    let err = child.stderr.take().and_then(|err| log.pump(err));
+    out.into_iter().chain(err).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    use crate::pools::ProgramSpec;
+
+    /// A shell that runs `script`: `cmd /c` on Windows, `sh -c` elsewhere.
+    fn shell(script: &str) -> (PathBuf, Vec<String>) {
+        if cfg!(windows) {
+            (
+                "cmd.exe".into(),
+                vec!["/d".into(), "/c".into(), script.into()],
+            )
+        } else {
+            ("/bin/sh".into(), vec!["-c".into(), script.into()])
+        }
+    }
+
+    fn wait_for(path: &Path, text: &str) -> String {
+        for _ in 0..100 {
+            let got = std::fs::read_to_string(path).unwrap_or_default();
+            if got.contains(text) {
+                return got;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        std::fs::read_to_string(path).unwrap_or_default()
+    }
+
+    #[test]
+    fn a_programs_stdout_and_stderr_reach_its_log_through_pipes() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("queue-shop").join("queue-shop.log");
+        let mut launcher = PhpCgiLauncher::new(&dir.path().join("php-errors.log")).unwrap();
+        let (program, args) = shell("echo processed && echo failed 1>&2");
+        let pool = PoolSpec {
+            id: "queue-shop".into(),
+            kind: PoolKind::Program,
+            program,
+            ini: PathBuf::new(),
+            fpm_config: None,
+            program_spec: Some(ProgramSpec {
+                args,
+                cwd: Some(dir.path().to_path_buf()),
+                log: log.clone(),
+                ..ProgramSpec::default()
+            }),
+            workers: vec![WorkerSpec {
+                port: 0,
+                max_requests: 0,
+            }],
+        };
+        let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
+        let text = wait_for(&log, "failed");
+        assert!(text.contains("processed"), "{text}");
+        assert!(text.contains("failed"), "{text}");
+        worker.stop();
+
+        // Removed with its instance and added again: the new run writes a new log.
+        std::fs::remove_dir_all(log.parent().unwrap()).unwrap();
+        let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
+        let text = wait_for(&log, "failed");
+        assert!(text.contains("processed"), "{text}");
+        worker.stop();
+    }
+
+    #[test]
+    fn a_stopped_programs_last_lines_are_in_its_log_when_stop_returns() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("mysql.log");
+        let launcher = PhpCgiLauncher::new(&dir.path().join("php-errors.log")).unwrap();
+        let (program, args) = shell(if cfg!(windows) {
+            "ping -n 3 127.0.0.1 >nul"
+        } else {
+            "sleep 2"
+        });
+        let (stopper, stop_args) = shell("echo shutdown complete");
+        let pool = PoolSpec {
+            id: "mysql".into(),
+            kind: PoolKind::Program,
+            program,
+            ini: PathBuf::new(),
+            fpm_config: None,
+            program_spec: Some(ProgramSpec {
+                args,
+                cwd: Some(dir.path().to_path_buf()),
+                log: log.clone(),
+                stop_command: Some(
+                    std::iter::once(stopper.to_string_lossy().into_owned())
+                        .chain(stop_args)
+                        .collect(),
+                ),
+                ..ProgramSpec::default()
+            }),
+            workers: vec![WorkerSpec {
+                port: 0,
+                max_requests: 0,
+            }],
+        };
+        let mut worker = launcher.launch_program(&pool).unwrap();
+        worker.stop();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("shutdown complete"), "{text:?}");
+    }
 }
