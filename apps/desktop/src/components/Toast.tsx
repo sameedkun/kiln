@@ -17,6 +17,8 @@ export interface ToastOptions {
   sticky?: boolean;
   /** Replaces the toast with this id instead of adding one. */
   replaces?: number;
+  /** Something failed: the one kind of toast shown inside an open dialog. */
+  error?: boolean;
 }
 interface Shown extends ToastOptions {
   id: number;
@@ -43,34 +45,32 @@ const SHOWN_FOR_MS = 6000;
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Shown[]>([]);
   const next = useRef(0);
-  const dismiss = useCallback(
-    (id: number) => setToasts((all) => all.filter((t) => t.id !== id)),
-    [],
-  );
-  const show = useCallback(
-    (toast: ToastOptions) => {
-      const replaced = toast.replaces;
-      const id = replaced ?? next.current++;
-      setToasts((all) =>
-        replaced !== undefined && all.some((t) => t.id === replaced)
-          ? all.map((t) => (t.id === replaced ? { ...toast, id } : t))
-          : [...all.slice(-2), { ...toast, id }],
-      );
-      if (!toast.sticky) setTimeout(() => dismiss(id), SHOWN_FOR_MS);
-      return id;
-    },
-    [dismiss],
-  );
+  // The toasts whose time on screen has started.
+  const timed = useRef(new Set<number>());
+  const dismiss = useCallback((id: number) => {
+    timed.current.delete(id);
+    setToasts((all) => all.filter((t) => t.id !== id));
+  }, []);
+  const show = useCallback((toast: ToastOptions) => {
+    const replaced = toast.replaces;
+    const id = replaced ?? next.current++;
+    setToasts((all) =>
+      replaced !== undefined && all.some((t) => t.id === replaced)
+        ? all.map((t) => (t.id === replaced ? { ...toast, id } : t))
+        : [...all.slice(-2), { ...toast, id }],
+    );
+    return id;
+  }, []);
   const value = useMemo(() => ({ show, dismiss }), [show, dismiss]);
-  // Dialogs are the browser's modal <dialog>, above everything else in the window: while one
-  // is open, the toasts are drawn inside it, under its content, so a job's progress shows in
-  // the dialog that started it rather than under its backdrop (P4D-03).
+
+  // Dialogs are the browser's modal <dialog>, above everything else in the window. No toast
+  // is drawn over one (the user's third run, points 4 and 5): the pressed button shows the
+  // work and the dialog its outcome. Only a failure shows inside it, under its content;
+  // anything else waits until the dialog has closed.
   const [host, setHost] = useState<HTMLDialogElement | null>(null);
   useEffect(() => {
     const find = () => {
-      const open = [
-        ...document.querySelectorAll<HTMLDialogElement>("dialog[open]"),
-      ];
+      const open = [...document.querySelectorAll<HTMLDialogElement>("dialog[open]")];
       setHost(open.at(-1) ?? null);
     };
     find();
@@ -83,42 +83,46 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     });
     return () => watch.disconnect();
   }, []);
+  const visible = toasts.filter((t) => !host || t.error);
+
+  // A toast's six seconds start once it can be seen.
+  useEffect(() => {
+    for (const t of visible) {
+      if (t.sticky || timed.current.has(t.id)) continue;
+      timed.current.add(t.id);
+      setTimeout(() => dismiss(t.id), SHOWN_FOR_MS);
+    }
+  });
+
+  const items = visible.map((t) => (
+    <div
+      key={t.id}
+      className={`backdrop pop-frame pointer-events-auto flex min-h-11 animate-[rise_.16s_var(--ease-out)] items-center gap-3 rounded-full py-1.5 pl-[18px] text-[13px] ${t.action ? "pr-1.5" : "pr-[18px]"}`}
+    >
+      {t.sticky && <span aria-hidden className="size-3 shrink-0 animate-spin rounded-full border-2 border-text-3 border-t-ember" />}
+      <span>{t.message}</span>
+      {t.action && (
+        <button
+          type="button"
+          onClick={() => {
+            t.action?.onClick();
+            dismiss(t.id);
+          }}
+          className="h-[30px] rounded-full px-3 font-medium text-text hover:bg-hover"
+        >
+          {t.action.label}
+        </button>
+      )}
+    </div>
+  ));
+
   return (
     <Context.Provider value={value}>
       {children}
       {host ? (
         createPortal(
-          <div
-            role="status"
-            aria-live="polite"
-            className="flex flex-col items-center gap-2 px-6 pb-4"
-          >
-            {toasts.map((t) => (
-              <div
-                key={t.id}
-                className={`backdrop pop-frame pointer-events-auto flex min-h-11 animate-[rise_.16s_var(--ease-out)] items-center gap-3 rounded-full py-1.5 pl-[18px] text-[13px] ${t.action ? "pr-1.5" : "pr-[18px]"}`}
-              >
-                {t.sticky && (
-                  <span
-                    aria-hidden
-                    className="size-3 shrink-0 animate-spin rounded-full border-2 border-text-3 border-t-ember"
-                  />
-                )}
-                <span>{t.message}</span>
-                {t.action && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      t.action?.onClick();
-                      dismiss(t.id);
-                    }}
-                    className="h-[30px] rounded-full px-3 font-medium text-text hover:bg-hover"
-                  >
-                    {t.action.label}
-                  </button>
-                )}
-              </div>
-            ))}
+          <div role="status" aria-live="polite" className="flex flex-col items-center gap-2 px-6 pb-4">
+            {items}
           </div>,
           host,
         )
@@ -128,32 +132,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           aria-live="polite"
           className="pointer-events-none fixed bottom-[18px] left-1/2 z-[60] flex w-[min(520px,calc(100%-32px))] -translate-x-1/2 flex-col items-center gap-2"
         >
-          {toasts.map((t) => (
-            <div
-              key={t.id}
-              className={`backdrop pop-frame pointer-events-auto flex min-h-11 animate-[rise_.16s_var(--ease-out)] items-center gap-3 rounded-full py-1.5 pl-[18px] text-[13px] ${t.action ? "pr-1.5" : "pr-[18px]"}`}
-            >
-              {t.sticky && (
-                <span
-                  aria-hidden
-                  className="size-3 shrink-0 animate-spin rounded-full border-2 border-text-3 border-t-ember"
-                />
-              )}
-              <span>{t.message}</span>
-              {t.action && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    t.action?.onClick();
-                    dismiss(t.id);
-                  }}
-                  className="h-[30px] rounded-full px-3 font-medium text-text hover:bg-hover"
-                >
-                  {t.action.label}
-                </button>
-              )}
-            </div>
-          ))}
+          {items}
         </div>
       )}
     </Context.Provider>

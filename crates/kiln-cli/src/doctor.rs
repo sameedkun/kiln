@@ -135,6 +135,8 @@ pub fn setup() -> Result<(), String> {
             "node": node,
             "ca": {"exists": ca.root_present, "trusted": ca.trusted},
             "hosts": {"sites": hosts.len(), "missing": missing},
+            // Kiln answers every name under its TLD (ADR 0078): no hosts file needed.
+            "wildcard_dns": wildcard,
             "shims_on_path": shims_on_path,
             "login_item": login_item,
         }));

@@ -55,7 +55,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
   // Without Kiln's certificate authority, HTTPS needs setting up first.
   const ca = useRead<{ intermediate_days_left: number | null }>("ca.status");
   const caReady = ca.data ? ca.data.intermediate_days_left !== null : true;
-  const { run, ask, confirm, open } = useChanges();
+  const { run, ask, confirm, open, names } = useChanges();
   const [tab, setTab] = useState("overview");
   // The log the Logs tab shows: a file of the app's or one of its processes' (ADR 0069).
   const [logSource, setLogSource] = useState<string | null>(null);
@@ -109,8 +109,16 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       }
     >
       {!site.in_hosts && (
-        <Notice tone="attention" title={`${site.host} isn't in the hosts file`} actions={<Button variant="ink" onClick={() => confirm("Update the hosts file?", ["hosts", "sync"], "The hosts file has every site now.")}>Add it</Button>}>
-          Browsers can't find it by name until it is. Windows asks for administrator approval.
+        <Notice
+          tone="attention"
+          title={`Browsers can't find ${site.host} by name yet`}
+          actions={
+            <Button variant="ink" onClick={names}>
+              Set it up…
+            </Button>
+          }
+        >
+          Its name has to reach this PC. Kiln can answer every site's name itself, with one administrator approval, after which new sites work at once; or write this name to the hosts file.
         </Notice>
       )}
 

@@ -27,6 +27,48 @@ pub struct Preview {
     pub changes: Vec<Change>,
 }
 
+impl Preview {
+    /// Whether applying it would leave everything as it is: each change's before is its
+    /// after. Such a change isn't worth a question (a hosts block that already holds every
+    /// name), and an app never shows it.
+    #[must_use]
+    pub fn changes_nothing(&self) -> bool {
+        self.changes.iter().all(|c| c.before == c.after)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn change(before: Option<&str>, after: Option<&str>) -> Change {
+        Change {
+            target: "hosts".into(),
+            before: before.map(Into::into),
+            after: after.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_preview_whose_befores_are_its_afters_changes_nothing() {
+        let same = Preview {
+            summary: "s".into(),
+            changes: vec![change(None, None), change(Some("a"), Some("a"))],
+        };
+        assert!(same.changes_nothing());
+        let added = Preview {
+            summary: "s".into(),
+            changes: vec![change(Some("a"), Some("a")), change(None, Some("b"))],
+        };
+        assert!(!added.changes_nothing());
+        let removed = Preview {
+            summary: "s".into(),
+            changes: vec![change(Some("a"), None)],
+        };
+        assert!(!removed.changes_nothing());
+    }
+}
+
 /// The prior state an operation needs to undo itself. Stored in the journal verbatim.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(transparent)]

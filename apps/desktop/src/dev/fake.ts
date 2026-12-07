@@ -164,6 +164,7 @@ function setup(w: World): SetupStatus {
     node: 1,
     ca: w.ca,
     hosts: { sites: all.length, missing: all.filter((n) => !resolves(w, n)) },
+    wildcard_dns: w.settings.wildcard_dns,
     shims_on_path: w.shims,
     login_item: w.login,
   };
@@ -209,7 +210,8 @@ export function fakeDaemon({ scenario, dns }: { scenario: Scenario; dns: boolean
 
   const hostsSync = (): Script => {
     const want = names(w);
-    // Today's kiln: it always asks, even when nothing would change (point 13 of the third run).
+    // As kiln does since the third run: no question when nothing would change.
+    if (block(w.hosts) === block(want)) return { lines: [{ type: "note", text: "The hosts file already has every name Kiln serves: nothing to change." }] };
     return {
       preview: {
         summary: want.length ? `Point ${want.length} name(s) under .test at this computer in C:\\Windows\\System32\\drivers\\etc\\hosts` : "Remove Kiln's block from C:\\Windows\\System32\\drivers\\etc\\hosts",

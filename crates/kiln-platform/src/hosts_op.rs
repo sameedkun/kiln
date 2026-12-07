@@ -366,6 +366,30 @@ mod tests {
     }
 
     #[test]
+    fn a_block_that_already_holds_the_names_previews_as_no_change() {
+        let (_d, path, writer) = setup(Some(ORIGINAL));
+        // No block and no names: "before (none), after (none)".
+        assert!(op(&path, &writer, &[]).preview().unwrap().changes_nothing());
+        let mut engine = engine(&path, &writer);
+        engine
+            .apply(&[op(&path, &writer, &["blog.test", "shop.test"])])
+            .unwrap();
+        // The same names in another order.
+        assert!(
+            op(&path, &writer, &["shop.test", "blog.test"])
+                .preview()
+                .unwrap()
+                .changes_nothing()
+        );
+        assert!(
+            !op(&path, &writer, &["shop.test"])
+                .preview()
+                .unwrap()
+                .changes_nothing()
+        );
+    }
+
+    #[test]
     fn apply_then_undo_restores_the_exact_bytes() {
         let (_d, path, writer) = setup(Some(ORIGINAL));
         let mut engine = engine(&path, &writer);

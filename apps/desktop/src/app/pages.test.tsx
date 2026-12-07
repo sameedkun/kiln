@@ -187,6 +187,9 @@ describe("a site's dev processes (ADR 0060)", () => {
     expect(await screen.findByRole("button", { name: "Stop the queue worker" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Start the scheduler" }));
     await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["service", "add", "scheduler", "--project", site.project] }));
+    // A dev process adds no name: no hosts-file offer follows (the third run's point 13).
+    await new Promise((r) => setTimeout(r, 50));
+    expect(asked.filter((a) => a.key === "jobs.start").map((a) => (a.args.args as string[])[0])).not.toContain("hosts");
 
     // The Requests tab: the site's figures and its slowest requests (ADR 0065).
     answers["requests.get"] = ({ host }) => ({

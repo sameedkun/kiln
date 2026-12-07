@@ -245,6 +245,8 @@ export interface SetupStatus {
   node: number;
   ca: { exists: boolean; trusted: boolean | null };
   hosts: { sites: number; missing: string[] };
+  /** Kiln answers every name under its TLD (ADR 0078); absent from an older kiln. */
+  wildcard_dns?: boolean;
   shims_on_path: boolean;
   login_item: "app" | "daemon" | "other" | "none";
 }

@@ -167,8 +167,10 @@ describe("first-run onboarding (ADR 0057)", async () => {
 
   it("skips what's already done", () => {
     const halfway = { ...fresh, web: { installed: true, running: true }, php: { versions: ["8.4.27"], default: "8.4.27" }, ca: { exists: true, trusted: true } };
-    expect(nextStep(halfway, at("welcome"))).toBe(at("projects"));
-    const finished = { ...halfway, hosts: { sites: 2, missing: [] }, shims_on_path: true, login_item: "app" as const };
+    // Site names come next: Kiln answering every name, offered before any project (point 11).
+    expect(nextStep(halfway, at("welcome"))).toBe(at("names"));
+    expect(nextStep({ ...halfway, wildcard_dns: true }, at("welcome"))).toBe(at("projects"));
+    const finished = { ...halfway, wildcard_dns: true, hosts: { sites: 2, missing: [] }, shims_on_path: true, login_item: "app" as const };
     expect(nextStep(finished, at("welcome"))).toBe(at("done"));
   });
 
@@ -279,6 +281,27 @@ describe("fixes from the user's run (P4C-01)", async () => {
     expect(addsNames(["tool", "add", "adminer"])).toBe(true);
     expect(addsNames(["tool", "remove", "adminer"])).toBe(false);
     expect(addsNames(["service", "stop", "mysql-9.7"])).toBe(false);
+    // A dev process has no name of its own (the third run's point 13); a service may.
+    expect(addsNames(["service", "add", "queue", "--project", "D:\\shop", "--name", "queue-shop-2"])).toBe(false);
+    expect(addsNames(["service", "add", "mailpit", "--version", "1.27"])).toBe(true);
+  });
+
+  it("never asks about a preview that changes nothing", async () => {
+    const { changesNothing } = await import("./Change");
+    const preview = (before: string | null, after: string | null) => [{ type: "preview" as const, summary: "s", changes: [{ target: "hosts", before, after }] }];
+    expect(changesNothing(preview(null, null))).toBe(true);
+    expect(changesNothing(preview("127.0.0.1 a.test", "127.0.0.1 a.test"))).toBe(true);
+    expect(changesNothing(preview("127.0.0.1 a.test", "127.0.0.1 a.test\n127.0.0.1 b.test"))).toBe(false);
+  });
+
+  it("shows a list's change as what it adds and removes", async () => {
+    const { listChange } = await import("./Change");
+    const path = listChange({ target: "HKCU\\Environment\\Path (your user PATH)", before: "C:\\a;C:\\b", after: "C:\\kiln\\shims;C:\\a;C:\\b" });
+    expect(path).toEqual({ added: ["C:\\kiln\\shims"], removed: [], moved: false, after: ["C:\\kiln\\shims", "C:\\a", "C:\\b"] });
+    const hosts = listChange({ target: "C:\\Windows\\System32\\drivers\\etc\\hosts", before: "127.0.0.1 a.test\n127.0.0.1 old.test", after: "127.0.0.1 a.test\n127.0.0.1 b.test" });
+    expect(hosts).toMatchObject({ added: ["127.0.0.1 b.test"], removed: ["127.0.0.1 old.test"] });
+    expect(listChange({ target: "C:\\shop\\.env", before: "APP_URL=http://shop.test", after: "APP_URL=https://shop.test" })).toBeNull();
+    expect(listChange({ target: "PATH", before: "C:\\a;C:\\b", after: "C:\\b;C:\\a" })?.moved).toBe(true);
   });
 
   it("says a download's progress in a few words", () => {

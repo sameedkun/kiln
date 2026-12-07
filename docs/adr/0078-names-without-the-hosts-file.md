@@ -83,3 +83,22 @@ back to the hosts file.
 the hosts file is offered again; uninstall turns it off with the rest. `kiln ca init --tld`
 won't change the TLD while the rule is on, as the rule names the old one (`kiln dns off`
 first).
+
+## Amended after the user's third run (2026-12-07)
+
+The user was asked to update the hosts file again and again, and asked for site names to be
+automatic (the run's points 11 and 13). The rule above stays one approval with consent: it
+is a machine-wide change, so Kiln never turns it on by itself. What changes is that it is
+the way the app offers first:
+
+- **Onboarding** has a step of its own, *Site names*, before *Projects*: "Answer every .test
+  name", one preview and one administrator prompt. `kiln setup --json` says whether it is on
+  (`wildcard_dns`). Skipped, the hosts file stays the way.
+- **After a change that adds a name**, and when a site's name doesn't resolve, the app
+  offers the rule first ("Find every site by name from now on?"), with the hosts file as
+  the other button. Once the rule is on, no hosts dialog is shown again.
+- **No question that changes nothing.** `kiln hosts sync` (and `hosts set`/`remove`) says
+  "nothing to change" and doesn't ask when the block already holds every name; the app never
+  shows a preview whose befores are its afters (`Preview::changes_nothing`).
+- **Only names cause an offer.** A dev process (`service add … --project`: queue,
+  scheduler, Vite) adds no name, so starting, stopping or resizing one offers nothing.

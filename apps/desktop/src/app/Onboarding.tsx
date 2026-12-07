@@ -26,6 +26,8 @@ export const steps: Step[] = [
   { id: "web", title: "Web server", done: (s) => s.web.installed && s.web.running, required: true },
   { id: "php", title: "PHP", done: (s) => s.php.versions.length > 0, required: true },
   { id: "https", title: "HTTPS", done: (s) => s.ca.exists && s.ca.trusted !== false },
+  // Kiln answers every name itself (ADR 0078): one approval, then no hosts-file prompts.
+  { id: "names", title: "Site names", done: (s) => s.wildcard_dns === true },
   { id: "projects", title: "Projects", done: (s) => s.hosts.sites > 0 && s.hosts.missing.length === 0 },
   { id: "terminal", title: "Terminal", done: (s) => s.shims_on_path },
   { id: "signin", title: "Sign-in", done: (s) => s.login_item === "app" },
@@ -144,7 +146,7 @@ function Done({ children }: { children: ReactNode }) {
 }
 
 function StepBody({ id, status, done, reload }: { id: string; status?: SetupStatus; done: boolean; reload: () => void }) {
-  const { run, confirm } = useChanges();
+  const { run, confirm, names } = useChanges();
   const { progress, onLine, clear } = useProgress();
   const [busy, setBusy] = useState(false);
   const work = async (fn: () => Promise<unknown>) => {
@@ -168,7 +170,7 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
           <ul className="my-3 list-disc pl-5 marker:text-text-3">
             <li>a web server and PHP, downloaded and checked against pinned hashes;</li>
             <li>its own certificate authority, so HTTPS works without warnings;</li>
-            <li>your projects' names in the hosts file;</li>
+            <li>names for your sites, with one administrator approval;</li>
             <li>the php, composer and node commands in your terminals;</li>
             <li>starting in the tray when you sign in.</li>
           </ul>
@@ -187,8 +189,8 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
               disabled={busy}
               onClick={() =>
                 work(async () => {
-                  if (!status?.web.installed && !(await run(["web", "install"], "The web server is installed.", onLine))) return;
-                  await run(["web", "start"], "The web server is running.");
+                  if (!status?.web.installed && !(await run(["web", "install"], null, onLine))) return;
+                  await run(["web", "start"], null, onLine);
                 })
               }
             >
@@ -215,7 +217,7 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
               disabled={busy}
               onClick={() =>
                 work(async () => {
-                  if (!status?.ca.exists && !(await run(["ca", "init"], "Kiln's certificate authority is made."))) return;
+                  if (!status?.ca.exists && !(await run(["ca", "init"], null, onLine))) return;
                   confirm("Trust Kiln's certificate authority?", ["ca", "trust"], "Windows trusts Kiln's certificates now.");
                 })
               }
@@ -225,19 +227,32 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
           )}
         </>
       );
+    case "names":
+      return (
+        <>
+          <Heading title="Site names">
+            Browsers find names like shop.test through Windows. Kiln can answer every .test name on this PC itself: Windows asks for administrator approval once, to add one rule
+            to its name resolution policy, and every site you add later works at once. Without it, each new name goes in the hosts file, with an administrator prompt each time.
+          </Heading>
+          {done ? (
+            <Done>Kiln answers every .test name: new sites work as soon as they're added.</Done>
+          ) : (
+            <Button variant="ink" onClick={() => confirm("Answer every .test name?", ["dns", "on"], "Kiln answers every .test name now: new sites work at once.")}>
+              Show the change…
+            </Button>
+          )}
+        </>
+      );
     case "projects":
       return (
         <>
-          <Heading title="Your projects">
-            Park a folder of projects and each folder in it becomes a site, or link one project. Then their names go in Windows' hosts file, so browsers find them: Windows asks for
-            administrator approval for that.
-          </Heading>
+          <Heading title="Your projects">Park a folder of projects and each folder in it becomes a site, or link one project.</Heading>
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={busy}
               onClick={async () => {
                 const folder = await pickFolder("Choose a folder of projects: each folder in it becomes a site");
-                if (folder) work(() => run(["park", folder], `Parked ${folder}.`));
+                if (folder) work(() => run(["park", folder], null));
               }}
             >
               Park a folder…
@@ -248,7 +263,7 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
                 const folder = await pickFolder("Choose a project folder");
                 // The same check as the Sites page: nothing a command line could misread.
                 const name = siteName(folder?.split(/[\\/]/).filter(Boolean).pop()?.replace(/[^A-Za-z0-9-]/g, "-") ?? "");
-                if (folder && name) work(() => run(["link", name, "--path", folder], `Linked ${name}.test.`));
+                if (folder && name) work(() => run(["link", name, "--path", folder], null));
               }}
             >
               Link one project…
@@ -257,15 +272,17 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
           {status && status.hosts.sites > 0 && (
             <div className="mt-6">
               {status.hosts.missing.length === 0 ? (
-                <Done>All {status.hosts.sites} sites are in the hosts file.</Done>
+                <Done>
+                  {status.hosts.sites} site{status.hosts.sites === 1 ? "" : "s"}, each found by name.
+                </Done>
               ) : (
                 <>
                   <p className="m-0 mb-2 text-sm">
-                    {status.hosts.missing.length} site{status.hosts.missing.length === 1 ? " isn't" : "s aren't"} in the hosts file yet: {status.hosts.missing.slice(0, 4).join(", ")}
+                    Browsers can't find {status.hosts.missing.length === 1 ? "this site" : `${status.hosts.missing.length} sites`} by name yet: {status.hosts.missing.slice(0, 4).join(", ")}
                     {status.hosts.missing.length > 4 ? "…" : ""}
                   </p>
-                  <Button variant="ink" onClick={() => confirm("Update the hosts file?", ["hosts", "sync"], "The hosts file has every site now.")}>
-                    Add them…
+                  <Button variant="ink" onClick={names}>
+                    Set up their names…
                   </Button>
                 </>
               )}
@@ -296,6 +313,7 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
             <li>Web server: {status?.web.running ? "running" : "not running"}</li>
             <li>PHP: {status?.php.versions.join(", ") || "none yet"}</li>
             <li>HTTPS: {status?.ca.exists && status.ca.trusted !== false ? "on" : "not set up"}</li>
+            <li>Site names: {status?.wildcard_dns ? "Kiln answers every .test name" : "the hosts file"}</li>
             <li>Sites: {status?.hosts.sites ?? 0}</li>
             <li>Commands on PATH: {status?.shims_on_path ? "yes" : "no"}</li>
             <li>Starts at sign-in: {status?.login_item === "app" ? "yes" : "no"}</li>
@@ -350,7 +368,7 @@ function PhpStep({
             <div className="flex flex-col gap-4">
               <Select label="Version" value={line} onChange={(e) => setLine(e.target.value)} options={lines.map((l) => ({ value: l, label: `PHP ${l}` }))} />
               <div className="max-w-[360px]">
-                <Switch checked={composer} onChange={setComposer} label="Composer too" description="Downloaded from getcomposer.org and checked" />
+                <Switch checked={composer} onChange={setComposer} label="Include Composer" description="Downloaded from getcomposer.org and checked" />
               </div>
               <div>
                 <Button
@@ -358,8 +376,8 @@ function PhpStep({
                   disabled={busy || !line}
                   onClick={() =>
                     work(async () => {
-                      if (!(await run(["php", "install", line], `PHP ${line} is installed.`, onLine))) return;
-                      if (composer && !status?.composer) await run(["composer", "install"], "Composer is installed.", onLine);
+                      if (!(await run(["php", "install", line], null, onLine))) return;
+                      if (composer && !status?.composer) await run(["composer", "install"], null, onLine);
                     })
                   }
                 >

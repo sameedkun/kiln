@@ -181,7 +181,13 @@ mod system {
             tld,
             entries,
         ));
-        print_preview(&op.preview().map_err(|e| e.to_string())?, "(no Kiln block)");
+        let preview = op.preview().map_err(|e| e.to_string())?;
+        // Nothing to ask about (the third run's point 13): no question, no journal entry.
+        if preview.changes_nothing() {
+            say!("The hosts file already has every name Kiln serves: nothing to change.");
+            return Ok(());
+        }
+        print_preview(&preview, "(no Kiln block)");
         if !yes && !confirm(&format!("Apply this change? {APPROVAL}")) {
             say!("Nothing was changed.");
             return Ok(());
