@@ -47,7 +47,7 @@ pub fn share(name: &str) -> Result<(), String> {
     let record = if let Some(record) = tunnel_of(&project)? {
         record
     } else {
-        crate::service::add("tunnel", None, None, &[], Some(project.clone()))?;
+        crate::service::add("tunnel", None, None, &[], Some(project.clone()), None)?;
         tunnel_of(&project)?.ok_or("the tunnel wasn't added")?
     };
     let deadline = Instant::now() + WAIT;

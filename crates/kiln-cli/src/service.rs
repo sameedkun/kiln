@@ -119,6 +119,23 @@ pub(crate) fn data_folder(store: &StateStore) -> Result<Option<PathBuf>, String>
         .map(PathBuf::from))
 }
 
+/// The folder a new instance is made in, if not Kiln's own (ADR 0092 §5): the one chosen
+/// for it, else the one chosen for new services; checked. A dev process has none.
+fn data_root_for(
+    store: &StateStore,
+    in_project: bool,
+    chosen: Option<&Path>,
+) -> Result<Option<PathBuf>, String> {
+    if in_project {
+        return Ok(None);
+    }
+    let root = match chosen {
+        Some(folder) => Some(folder.to_path_buf()),
+        None => data_folder(store)?,
+    };
+    root.map(|r| check_data_folder(&r)).transpose()
+}
+
 /// Whether Kiln can keep services' data in `folder`: an absolute path on a local drive, which
 /// it can create and write to. Returns the folder as it will be kept.
 fn check_data_folder(folder: &Path) -> Result<PathBuf, String> {
@@ -1055,16 +1072,22 @@ fn say_added(
     }
 }
 
-/// `kiln service add <kind> [--version] [--name] [--port role=N] [--project]`. Returns the
-/// instance's name.
+/// `kiln service add <kind> [--version] [--name] [--port role=N] [--project]
+/// [--data-folder]`. Returns the instance's name.
 pub fn add(
     kind: &str,
     version: Option<&str>,
     name: Option<&str>,
     ports: &[String],
     project: Option<PathBuf>,
+    chosen_folder: Option<&Path>,
 ) -> Result<String, String> {
     let provider = provider_of(kind)?;
+    if chosen_folder.is_some() && provider.runs_in_project() {
+        return Err(format!(
+            "{kind} runs in a project and keeps only its log, in Kiln's processes folder; --data-folder is for services"
+        ));
+    }
     let (version, series, project) = if provider.runs_in_project() {
         let (dir, version, label) = in_project(provider, project)?;
         (version, label, Some(dir))
@@ -1101,15 +1124,7 @@ pub fn add(
         ));
     }
     let services = services_dir()?;
-    // A service in the folder the user chose, if any (ADR 0092 §5); a dev process in Kiln's.
-    let data_root = if project.is_some() {
-        None
-    } else {
-        data_folder(&store)?
-    };
-    if let Some(root) = &data_root {
-        check_data_folder(root)?;
-    }
+    let data_root = data_root_for(&store, project.is_some(), chosen_folder)?;
     let folder = if project.is_some() {
         processes_dir()?.join(&name)
     } else {

@@ -27,6 +27,7 @@ const { Settings } = await import("./Pages");
 const { SitePage } = await import("./SitePage");
 const { ServicePage, size } = await import("./ServicePage");
 const { SitesPage, groupName } = await import("./SitesPage");
+const { ServicesPage } = await import("./ServicesPage");
 
 const shell = (page: ReactNode) =>
   render(
@@ -720,5 +721,33 @@ describe("editing a config file (ADR 0089)", () => {
     await userEvent.click(screen.getByRole("button", { name: "Show the changes" }));
     expect((await screen.findAllByText("Save .env of shop.test?")).length).toBeGreaterThan(0);
     expect(asked.find((a) => a.key === "jobs.start")?.args).toEqual({ args: ["config", "save", "env:shop.test", "--staged", "0123456789abcdef0123456789abcdef"], mode: "preview" });
+  });
+});
+
+describe("adding a service (ADR 0092 §5)", () => {
+  it("says where its data goes, and makes it in another folder when changed", async () => {
+    answers["services.list"] = () => ({ instances: [] });
+    answers["sites.list"] = () => ({ sites: [], proxies: [] });
+    answers["services.updates"] = () => ({ instances: [] });
+    answers["services.catalog"] = () => ({
+      kinds: [
+        { kind: "mysql", name: "MySQL", license: "GPL-2.0-only", versions: ["9.7"], ports: [], runs_in_project: false },
+        { kind: "queue", name: "Queue worker", license: "", versions: [], ports: [], runs_in_project: true },
+      ],
+    });
+    answers["settings.get"] = () => ({ tld: "test", http: { port: 80, auto: true }, https: { port: 443, auto: true }, php_workers: 4, services_data_folder: "E:/KilnData", services_data_default: "C:/k/services" });
+    answers.pick_folder = () => "F:/Databases";
+    answers["jobs.start"] = () => ({ job: 1 });
+    shell(<ServicesPage go={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a service" }));
+    // A site's processes are added on its page, not here.
+    expect(await screen.findByRole("radio", { name: /MySQL/ })).toBeTruthy();
+    expect(screen.queryByRole("radio", { name: /Queue worker/ })).toBeNull();
+    await userEvent.click(screen.getByRole("radio", { name: /MySQL/ }));
+    expect(await screen.findByText("E:/KilnData")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Change…" }));
+    expect(await screen.findByText("F:/Databases")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Add MySQL" }));
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["service", "add", "mysql", "--version", "9.7", "--data-folder", "F:/Databases"] }));
   });
 });

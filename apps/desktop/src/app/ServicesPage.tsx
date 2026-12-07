@@ -21,7 +21,7 @@ import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
-import { call, isDevProcess, pickSave, pickSql, type Instance, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
+import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
@@ -314,6 +314,10 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
   const [kind, setKind] = useState<ServiceKind | null>(null);
   const [version, setVersion] = useState("");
   const [project, setProject] = useState("");
+  // Where its data goes (ADR 0092 §5): the folder for new services, unless changed for this one.
+  const settings = useRead<KilnSettings>("settings.get");
+  const [folder, setFolder] = useState<string | null>(null);
+  const usual = settings.data?.services_data_folder ?? settings.data?.services_data_default ?? null;
   // Reverb, the one service here that runs in a project, needs a Laravel one.
   const projects = (sites?.sites ?? []).filter((s) => s.source !== "alias" && s.driver === "laravel");
   const ready = kind !== null && (kind.runs_in_project ? project !== "" : version !== "");
@@ -326,7 +330,9 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
       onClose={onClose}
       work={() =>
         run(
-          kind!.runs_in_project ? ["service", "add", kind!.kind, "--project", project] : ["service", "add", kind!.kind, "--version", version],
+          kind!.runs_in_project
+            ? ["service", "add", kind!.kind, "--project", project]
+            : ["service", "add", kind!.kind, "--version", version, ...(folder ? ["--data-folder", folder] : [])],
           `${kind!.name} is running.`,
           onLine,
         )
@@ -360,6 +366,28 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
         <div className="mt-4 flex items-end gap-4">
           <Select label="Version" value={version} onChange={(e) => setVersion(e.target.value)} options={kind.versions.map((v) => ({ value: v, label: v }))} />
           <span className="flex h-8 items-center text-xs text-text-3">{kind.license}</span>
+        </div>
+      )}
+      {kind && !kind.runs_in_project && usual && (
+        <div className="mt-3 flex items-baseline gap-3 text-[13px]">
+          <span className="min-w-0 text-text-2">
+            Its data and log go in a folder of its own in <span className="break-all font-mono text-[12px] text-text">{folder ?? usual}</span>
+          </span>
+          <button
+            type="button"
+            className="shrink-0 text-text-2 underline decoration-dotted underline-offset-2 hover:text-ember"
+            onClick={async () => {
+              const chosen = await pickFolder(`Where ${kind.name} keeps its data`);
+              if (chosen) setFolder(chosen);
+            }}
+          >
+            Change…
+          </button>
+          {folder && (
+            <button type="button" className="shrink-0 text-text-2 underline decoration-dotted underline-offset-2 hover:text-ember" onClick={() => setFolder(null)}>
+              Use the usual folder
+            </button>
+          )}
         </div>
       )}
       {kind?.runs_in_project && (

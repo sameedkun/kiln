@@ -71,6 +71,9 @@ handle can't be switched to append mode either.
      set.
    - Settings → Services shows the folder, with a button to choose it and one to go back to
      Kiln's.
+   - Add a service says where the new one goes, with "Change…" for that one service only
+     (`kiln service add … --data-folder <folder>`, checked the same way). It doesn't ask
+     every time: most people never change it.
    - `service remove --delete-data` and `uninstall --keep-data`/`--delete-data` act on each
      instance's own folder, wherever it is. Kiln never deletes the chosen folder itself,
      only `<folder>\<name>`.

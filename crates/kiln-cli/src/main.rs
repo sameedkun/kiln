@@ -750,6 +750,10 @@ enum ServiceAction {
         /// For reverb: the Laravel project it runs in (default: the current folder).
         #[arg(long)]
         project: Option<PathBuf>,
+        /// The folder it is made in, as <folder>/<name>, for this one service (default: the
+        /// one `kiln service data-folder` set, or Kiln's own).
+        #[arg(long, conflicts_with = "project")]
+        data_folder: Option<PathBuf>,
     },
     /// List the services, their ports and whether they run.
     List,
@@ -1521,7 +1525,16 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             name,
             ports,
             project,
-        } => service::add(&kind, version.as_deref(), name.as_deref(), &ports, project).map(|_| ()),
+            data_folder,
+        } => service::add(
+            &kind,
+            version.as_deref(),
+            name.as_deref(),
+            &ports,
+            project,
+            data_folder.as_deref(),
+        )
+        .map(|_| ()),
         ServiceAction::List => service::list(),
         ServiceAction::Catalog => {
             service::catalog();

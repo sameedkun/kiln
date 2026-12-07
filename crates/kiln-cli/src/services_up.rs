@@ -88,7 +88,14 @@ fn instance_for(
         (Some(port), Some(main)) => vec![format!("{}={port}", main.role)],
         _ => Vec::new(),
     };
-    crate::service::add(provider.kind(), Some(release.version), None, &ports, None)
+    crate::service::add(
+        provider.kind(),
+        Some(release.version),
+        None,
+        &ports,
+        None,
+        None,
+    )
 }
 
 /// The instance of a service that runs in a project (Reverb): this project's, else a new one.
@@ -113,7 +120,7 @@ fn project_instance(
         (Some(port), Some(main)) => vec![format!("{}={port}", main.role)],
         _ => Vec::new(),
     };
-    crate::service::add(provider.kind(), None, None, &ports, Some(dir))
+    crate::service::add(provider.kind(), None, None, &ports, Some(dir), None)
 }
 
 /// `kiln services up [--project <folder>] [--yes]`. Without a project that lists services,

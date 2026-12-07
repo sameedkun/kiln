@@ -83,6 +83,11 @@ Check 'service data-folder: a new service is made in the folder chosen, the othe
     if (-not (Test-Path $chosen)) { throw 'remove deleted the chosen folder itself' }
     Kiln service data-folder --default | Out-Null
     Expect 'Kiln\services' (Kiln service data-folder)
+    # A folder for one service only, as the Add dialog's Change… gives.
+    $once = Join-Path $dir 'One off'
+    Kiln service add mailpit --name mail-four --data-folder $once | Out-Null
+    if (-not (Test-Path (Join-Path $once 'mail-four\mail-four.log'))) { throw "mail-four isn't in $once" }
+    Kiln service remove mail-four --delete-data | Out-Null
 }
 Kiln service stop mailpit-1 | Out-Null
 $squatter = Start-Process powershell.exe -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-Command',
