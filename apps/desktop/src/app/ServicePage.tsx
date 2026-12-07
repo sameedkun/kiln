@@ -373,7 +373,7 @@ function ServiceLog({ name }: { name: string }) {
           <Select label="File" value={log.id} onChange={(e) => setChosen(e.target.value)} options={mine.map((s) => ({ value: s.id, label: s.label }))} />
         </div>
       )}
-      <LogPanel key={log.id} source={log.id} label={log.label} />
+      <LogPanel key={log.id} source={log.id} label={log.label} older={log.older} />
     </div>
   );
 }

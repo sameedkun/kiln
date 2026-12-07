@@ -112,6 +112,40 @@ describe("Logs", () => {
     expect(screen.queryByText("serving")).toBeNull();
     expect(screen.getByText("listen failed")).toBeTruthy();
   });
+
+  it("shows a queue worker's lines without empty columns, its folder, and where older lines are (ADR 0092 §2)", async () => {
+    answers["logs.sources"] = () => ({
+      sources: [
+        {
+          id: "service:queue-shop",
+          group: "Dev processes",
+          label: "queue-shop",
+          path: "C:\\k\\processes\\queue-shop\\queue-shop.log",
+          exists: true,
+          bytes: 10,
+          modified_ms: 1,
+          older: "C:\\k\\processes\\queue-shop\\queue-shop.log.1",
+        },
+      ],
+    });
+    answers["logs.tail"] = ({ source }) => ({
+      source,
+      path: "C:\\k\\processes\\queue-shop\\queue-shop.log",
+      lines: ["  INFO  Processing jobs from the [default] queue.", "Waiting for jobs"],
+      offset: 100,
+      reset: false,
+    });
+    answers.open_log_folder = () => null;
+    shell(<LogsPage />);
+    const log = await screen.findByRole("log", { name: "queue-shop log" });
+    expect(await screen.findByText("Waiting for jobs")).toBeTruthy();
+    // Text only: no time and no level column, as nothing fills them.
+    expect((log.firstElementChild as HTMLElement).style.gridTemplateColumns).toBe("1fr");
+    expect(screen.getByRole("navigation", { name: "Logs" }).textContent).toContain("Dev processes");
+    expect(screen.getByText("Older lines are in queue-shop.log.1.")).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Open the folder" }));
+    expect(asked.find((a) => a.key === "open_log_folder")?.args).toEqual({ source: "service:queue-shop" });
+  });
 });
 
 describe("Settings", () => {

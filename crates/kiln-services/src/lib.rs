@@ -138,10 +138,26 @@ impl InstanceDirs {
     /// `<local data>/services`).
     #[must_use]
     pub fn new(services: &Path, kind: &str, version: &str, name: &str) -> Self {
+        Self::in_folder(services, &services.join(name), kind, version, name)
+    }
+
+    /// The same, with the instance's own files in `folder` rather than `<services>/<name>`:
+    /// a dev process's in Kiln's `processes` folder, a service's in the data folder the user
+    /// chose ([ADR 0092] §3, §5). The binaries stay under `services`.
+    ///
+    /// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+    #[must_use]
+    pub fn in_folder(
+        services: &Path,
+        folder: &Path,
+        kind: &str,
+        version: &str,
+        name: &str,
+    ) -> Self {
         Self {
             bin: bin_dir(services, kind, version),
-            data: services.join(name).join("data"),
-            log: services.join(name).join(format!("{name}.log")),
+            data: folder.join("data"),
+            log: folder.join(format!("{name}.log")),
             auth: None,
         }
     }

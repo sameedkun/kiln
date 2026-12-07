@@ -17,7 +17,7 @@ import { Dialog } from "../components/Dialog";
 import { Sidebar, type NavItem } from "../components/Sidebar";
 import { Dot } from "../components/Status";
 import { TitleBar } from "../components/TitleBar";
-import { closeNoticeRead, setTray, windowAction, type DaemonState, type ServicesList, type SitesList, call, settingsGet, type SetupStatus } from "./api";
+import { closeNoticeRead, isDevProcess, setTray, windowAction, type DaemonState, type ServicesList, type SitesList, call, settingsGet, type SetupStatus } from "./api";
 import { Home } from "./Home";
 import { Onboarding } from "./Onboarding";
 import { useDaemon, useRead } from "./hooks";
@@ -120,7 +120,8 @@ export function MainApp() {
     return () => stop?.();
   }, []);
 
-  const down = services.data?.instances.some((i) => i.enabled && !i.running) ?? false;
+  // The Services entry flags services; a site's processes show on its page (ADR 0092 §4).
+  const down = services.data?.instances.some((i) => i.enabled && !i.running && !isDevProcess(i)) ?? false;
   const unreadCount = useUnread(page === "notifications");
   const pages: NavItem[] = [
     { id: "home", label: "Home", icon: <Home20Regular /> },

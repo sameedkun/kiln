@@ -920,6 +920,10 @@ Check 'kiln service add scheduler --project shop: php artisan schedule:work' {
     $deadline = (Get-Date).AddSeconds(30)
     do { Start-Sleep -Milliseconds 500; $log = Kiln service logs scheduler-shop } until ($log -match 'scheduled tasks' -or (Get-Date) -gt $deadline)
     Expect 'scheduled tasks' $log
+    # A dev process keeps its log apart from the services (ADR 0092 §3).
+    $own = "$env:LOCALAPPDATA\Kiln\processes\scheduler-shop\scheduler-shop.log"
+    if (-not (Test-Path $own)) { throw "no log at $own" }
+    if (Test-Path "$env:LOCALAPPDATA\Kiln\services\scheduler-shop") { throw 'it has a folder in services too' }
 }
 Check 'kiln service add vite without node_modules: refused, naming npm install' {
     $out = (& $Kiln service add vite --project $shop 2>&1 | Out-String)

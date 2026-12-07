@@ -945,7 +945,7 @@ function SiteLog({ site, first, onChoose }: { site: Site; first: string | null; 
         </div>
       )}
       {log ? (
-        <LogPanel key={log.id} source={log.id} label={log.label} />
+        <LogPanel key={log.id} source={log.id} label={log.label} older={log.older} />
       ) : (
         <p className="m-0 px-1 text-[13px] text-text-2">
           {site.host} has no log yet: Kiln shows the newest file in its storage/logs once the site writes one, and its processes' logs once they run. Kiln's own logs (the web server, PHP's errors, services) are on the Logs page.

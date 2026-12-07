@@ -27,6 +27,16 @@ pub(crate) fn services_dir() -> Result<PathBuf, String> {
         .join("services"))
 }
 
+/// `<local data>/processes`: each dev process's own folder, apart from services ([ADR 0092]
+/// §3).
+///
+/// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+pub(crate) fn processes_dir() -> Result<PathBuf, String> {
+    Ok(kiln_state::default_local_dir()
+        .ok_or("cannot determine Kiln's local data directory")?
+        .join("processes"))
+}
+
 /// The supervisor that runs services, separate from the PHP one ([ADR 0036] §1).
 ///
 /// [ADR 0036]: ../../../docs/adr/0036-service-framework.md
@@ -60,12 +70,46 @@ pub(crate) fn dirs_of(record: &ServiceRecord) -> Result<InstanceDirs, String> {
     {
         return crate::external::dirs(&record.name, &e);
     }
-    Ok(InstanceDirs::new(
-        &services_dir()?,
+    let services = services_dir()?;
+    let folder = if record.project.is_some() {
+        let folder = processes_dir()?.join(&record.name);
+        // One made before ADR 0092 stays in `services` until it is moved there
+        // (`move_to_processes`).
+        let old = services.join(&record.name);
+        if !folder.exists() && old.is_dir() {
+            old
+        } else {
+            folder
+        }
+    } else {
+        services.join(&record.name)
+    };
+    Ok(InstanceDirs::in_folder(
+        &services,
+        &folder,
         &record.kind,
         &record.version,
         &record.name,
     ))
+}
+
+/// Moves a dev process made before [ADR 0092] from `services<name>` to
+/// `processes<name>`: its log, and a tunnel's or Stripe's config. Only while it isn't
+/// running: a running one's log is open, and a new log path would restart it.
+///
+/// [ADR 0092]: ../../../docs/adr/0092-process-logs-and-folders.md
+fn move_to_processes(record: &ServiceRecord, running: &[kiln_supervisor::WorkerState]) {
+    if record.project.is_none() || running.iter().any(|w| w.pool == record.name) {
+        return;
+    }
+    let (Ok(services), Ok(processes)) = (services_dir(), processes_dir()) else {
+        return;
+    };
+    let (old, new) = (services.join(&record.name), processes.join(&record.name));
+    if old.is_dir() && !new.exists() && std::fs::create_dir_all(&processes).is_ok() {
+        // A failure (a file still open) leaves it where it is, used there, for next time.
+        let _ = kiln_sys::rename_replace(&old, &new);
+    }
 }
 
 pub(crate) fn record_of(store: &StateStore, name: &str) -> Result<ServiceRecord, String> {
@@ -248,7 +292,15 @@ fn share_args(
 /// What the supervisor should run: every enabled instance.
 fn desired(store: &StateStore) -> Result<Pools, String> {
     let mut pools = Vec::new();
+    // What runs now; unknown (a status that can't be read) counts as all of it.
+    let running = supervisor()
+        .ok()
+        .and_then(|s| s.workers().ok())
+        .map(Option::unwrap_or_default);
     for record in store.services().map_err(|e| e.to_string())? {
+        if let Some(running) = &running {
+            move_to_processes(&record, running);
+        }
         if !record.enabled {
             continue;
         }
@@ -446,9 +498,14 @@ fn wait_logged(path: &Path, from: u64, lines: &[String]) -> Vec<String> {
         + kiln_supervisor::handle::PROGRAM_STOP_TIMEOUT
         + Duration::from_secs(5);
     loop {
+        // A log shorter than `from` was rotated as the supervisor started (ADR 0092 §1):
+        // everything in it is new.
         let text = std::fs::read(path)
             .ok()
-            .and_then(|b| b.get(usize::try_from(from).ok()?..).map(<[u8]>::to_vec))
+            .map(|b| {
+                let from = usize::try_from(from).unwrap_or(usize::MAX);
+                b.get(from..).map_or_else(|| b.clone(), <[u8]>::to_vec)
+            })
             .map(|b| String::from_utf8_lossy(&b).into_owned())
             .unwrap_or_default();
         let missing: Vec<String> = lines
@@ -948,7 +1005,12 @@ pub fn add(
         ));
     }
     let services = services_dir()?;
-    let dirs = InstanceDirs::new(&services, kind, &version, &name);
+    let folder = if project.is_some() {
+        processes_dir()?.join(&name)
+    } else {
+        services.join(&name)
+    };
+    let dirs = InstanceDirs::in_folder(&services, &folder, kind, &version, &name);
     if dirs.data.exists() {
         return Err(format!(
             "{} already holds data from an earlier {name}; remove that folder or pick another --name",

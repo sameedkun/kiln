@@ -171,6 +171,11 @@ function setup(w: World): SetupStatus {
 }
 
 /** A service or process's log, as the supervisor writes it. */
+/** A dev process's log in Kiln's processes folder, a service's beside its data (ADR 0092 §3). */
+function logPath(i: { name: string; project: string | null }): string {
+  return `${DIR}\\${i.project ? "processes" : "services"}\\${i.name}\\${i.name}.log`;
+}
+
 function logLines(name: string): string[] {
   if (name.startsWith("queue")) {
     return [
@@ -414,10 +419,11 @@ export function fakeDaemon({ scenario, dns }: { scenario: Scenario; dns: boolean
           id: `service:${i.name}`,
           group: i.project ? "Dev processes" : "Services",
           label: i.name,
-          path: `${DIR}\\services\\${i.name}\\${i.name}.log`,
+          path: logPath(i),
           exists: true,
           bytes: 12_000,
           modified_ms: Date.now(),
+          older: i.name === "queue-shopchan" ? `${logPath(i)}.1` : null,
         })),
       ],
     }),
@@ -426,9 +432,10 @@ export function fakeDaemon({ scenario, dns }: { scenario: Scenario; dns: boolean
       const lines = id.startsWith("service:")
         ? logLines(id.slice(8))
         : ['{"level":"info","ts":1796640000.1,"logger":"http","msg":"serving initial configuration"}', '{"level":"warn","ts":1796640003.2,"logger":"tls","msg":"stapling OCSP","error":"no OCSP server"}'];
-      return { source: id, path: `${DIR}\\logs\\${id}.log`, lines, offset: 1000, reset: false };
+      const instance = w.instances.find((i) => `service:${i.name}` === id);
+      return { source: id, path: instance ? logPath(instance) : `${DIR}\\logs\\${id}.log`, lines, offset: 1000, reset: false };
     },
-    "services.logs": ({ name }) => ({ files: [{ path: `${DIR}\\services\\${name}\\${name}.log`, lines: logLines(String(name)) }] }),
+    "services.logs": ({ name }) => ({ files: [{ path: logPath(w.instances.find((i) => i.name === name) ?? { name: String(name), project: null }), lines: logLines(String(name)) }] }),
     "services.catalog": () => ({
       kinds: [
         { kind: "mysql", name: "MySQL", license: "GPL-2.0-only (with the Universal FOSS Exception)", versions: ["9.7", "8.4"], ports: [{ role: "mysql", usual: 3306, what: "SQL" }], runs_in_project: false },

@@ -143,6 +143,11 @@ fn folders(local: &Path, state: Option<&Path>) -> Vec<(&'static str, PathBuf, u6
         ),
         ("Logs", local.join("logs"), size_of(&local.join("logs"))),
         (
+            "Dev processes' logs",
+            local.join("processes"),
+            size_of(&local.join("processes")),
+        ),
+        (
             "Xdebug",
             local.join("xdebug"),
             size_of(&local.join("xdebug")),

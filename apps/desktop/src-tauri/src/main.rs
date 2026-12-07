@@ -131,6 +131,40 @@ async fn open_folder(host: String, app: AppHandle, shell: State<'_, Shell>) -> R
         .map_err(|e| e.to_string())
 }
 
+/// Opens the folder of a log, by its source id, the path `kilnd` gives for it (ADR 0092 §2):
+/// never a path the page gives.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
+async fn open_log_folder(
+    source: String,
+    app: AppHandle,
+    shell: State<'_, Shell>,
+) -> Result<(), String> {
+    let socket = shell.bridge.socket.clone();
+    let sources = tauri::async_runtime::spawn_blocking(move || {
+        bridge::call(&socket, "logs.sources", Value::Null)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let folder = log_folder(&sources, &source).ok_or_else(|| format!("no log called {source}"))?;
+    app.opener()
+        .open_path(folder, None::<&str>)
+        .map_err(|e| e.to_string())
+}
+
+/// The folder of the log `logs.sources` gives for `source`.
+fn log_folder(sources: &Value, source: &str) -> Option<String> {
+    let path = sources["sources"]
+        .as_array()?
+        .iter()
+        .find(|s| s["id"] == source)?["path"]
+        .as_str()?;
+    std::path::Path::new(path)
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(|p| p.to_string_lossy().into_owned())
+}
+
 /// Kiln's releases page, for "a new Kiln is out" (ADR 0064): a fixed address, never one the
 /// page gives.
 const RELEASES_PAGE: &str = "https://github.com/sameedkun/kiln/releases";
@@ -641,6 +675,7 @@ fn main() {
             daemon_state,
             open_site,
             open_folder,
+            open_log_folder,
             open_releases,
             pick_folder,
             pick_sql,
@@ -757,6 +792,18 @@ mod tests {
         assert!(in_hosts(&sites, "shop.test"));
         assert!(!in_hosts(&sites, "new.test"));
         assert!(!in_hosts(&sites, "mailpit.test"));
+    }
+
+    #[test]
+    fn a_logs_folder_is_the_one_kilnd_gives() {
+        let sources = json!({
+            "sources": [{"id": "service:queue-shop", "path": "C:/Kiln/processes/queue-shop/queue-shop.log"}],
+        });
+        assert_eq!(
+            log_folder(&sources, "service:queue-shop").as_deref(),
+            Some("C:/Kiln/processes/queue-shop")
+        );
+        assert_eq!(log_folder(&sources, "C:/Windows"), None);
     }
 
     #[test]

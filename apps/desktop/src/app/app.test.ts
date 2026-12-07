@@ -138,6 +138,13 @@ describe("the Services page's helpers (ADR 0056)", async () => {
     expect(categoryOf("something-new")).toBe("other");
   });
 
+  it("leaves a site's processes to its page, and keeps Reverb a service (ADR 0092 §4)", async () => {
+    const { isDevProcess } = await import("./api");
+    expect(["queue", "scheduler", "vite", "dumps", "stripe", "tunnel"].every((kind) => isDevProcess({ kind }))).toBe(true);
+    expect(isDevProcess({ kind: "reverb" })).toBe(false);
+    expect(isDevProcess({ kind: "mysql" })).toBe(false);
+  });
+
   it("takes database names, never options or paths", () => {
     expect(databaseName(" shop ")).toBe("shop");
     expect(databaseName("shop_test")).toBe("shop_test");

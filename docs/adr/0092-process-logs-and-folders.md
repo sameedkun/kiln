@@ -45,19 +45,23 @@ handle can't be switched to append mode either.
    - The log's folder is a link that opens Explorer there.
    - Lines older than the current file are in `<name>.log.1`, and the viewer says so.
 3. **Dev processes live in `%LOCALAPPDATA%\Kiln\processes\<name>\`.** A process that runs
-   in a project (queue, scheduler, Vite, dumps, Stripe, Reverb) keeps only its log there and
-   has no data folder.
-   - An existing one's log moves there the next time the supervisor's processes are
-     written. Only the log moves, a rename on the same volume, and the old folder is
-     removed once empty.
+   in a project (queue, scheduler, Vite, dumps, Stripe, a tunnel, Reverb) keeps its log there,
+   and the little config Stripe's CLI and a tunnel need. Nothing of the user's is there.
+   - An existing one's folder moves there the next time the supervisor's processes are
+     written, by a rename on the same volume, while that process isn't running: a running
+     one's log is open, and a changed log path would restart it. Until it moves, Kiln uses
+     it where it is.
    - Services keep `services\<name>\` (data and log), and the binaries stay in
      `services\bin\`.
 4. **In the app, dev processes belong to their site.**
-   - The Services page lists services only. Its count, Start all and Update all leave dev
-     processes alone.
-   - Dev processes show on their site's page, as today.
-   - The Logs page groups their logs under "Dev processes".
-   - `services.list` still lists both, since the app tells them apart by `project`.
+   - The Services page lists services only: its count, its sidebar flag and Add a service
+     leave dev processes out.
+   - Dev processes show on their site's page, as today (the tunnel under Sharing).
+   - Reverb runs in its project, so its log is with the processes, but it stays on the
+     Services page: sites connect to it as to any server.
+   - The Logs page groups the logs of every process that runs in a project under "Dev
+     processes".
+   - `services.list` still lists both; the app tells them apart by kind.
 5. **A data folder for new services: `kiln service data-folder [<folder>|--default]`.**
    - A new instance is made in `<folder>\<name>\`: its data and its log.
    - The instance's record keeps that folder (state schema v9, `data_root`), so changing

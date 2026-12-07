@@ -25,11 +25,16 @@ export function linkPaths(text: string): Piece[] {
 }
 
 // Log lines in monospace: the time quiet, warnings and errors named in words as well as colour.
-// While following, it stays at the newest line unless the reader has scrolled up to read.
+// A column nothing fills goes: no times (a queue worker's own lines), no warnings or errors to
+// name (ADR 0092 §2). While following, it stays at the newest line unless the reader has
+// scrolled up to read.
 export function LogView({ lines, label, follow = false, tall = false, onPath }: { lines: LogLine[]; label: string; follow?: boolean; tall?: boolean; onPath?: (path: string, line: number) => void }) {
   const level = { debug: "text-text-3", info: "text-text-3", warn: "text-warn font-medium", error: "text-bad font-semibold" };
   const box = useRef<HTMLDivElement>(null);
   const atEnd = useRef(true);
+  const times = lines.some((l) => l.time);
+  const levels = lines.some((l) => l.level === "warn" || l.level === "error");
+  const columns = [times && "64px", levels && "52px", "1fr"].filter(Boolean).join(" ");
   useLayoutEffect(() => {
     const el = box.current;
     if (el && follow && atEnd.current) el.scrollTop = el.scrollHeight;
@@ -50,9 +55,9 @@ export function LogView({ lines, label, follow = false, tall = false, onPath }: 
       className={`${tall ? "h-[calc(100vh-250px)] min-h-[240px]" : "max-h-[420px]"} overflow-auto rounded-xl border border-line py-1.5 font-mono text-xs leading-[19px]`}
     >
       {lines.map((l, i) => (
-        <div key={i} className="grid grid-cols-[64px_52px_1fr] px-3 hover:bg-hover">
-          <span className="figures text-text-3">{l.time}</span>
-          <span className={level[l.level]}>{l.level.toUpperCase()}</span>
+        <div key={i} className="grid px-3 hover:bg-hover" style={{ gridTemplateColumns: columns }}>
+          {times && <span className="figures text-text-3">{l.time}</span>}
+          {levels && <span className={level[l.level]}>{l.level === "warn" || l.level === "error" ? l.level.toUpperCase() : ""}</span>}
           <span className="whitespace-pre-wrap break-words">
             {onPath
               ? linkPaths(l.text).map((piece, j) =>

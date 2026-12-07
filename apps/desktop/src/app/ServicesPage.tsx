@@ -21,7 +21,7 @@ import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
-import { call, pickSave, pickSql, type Instance, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
+import { call, isDevProcess, pickSave, pickSql, type Instance, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
@@ -37,7 +37,6 @@ const categories: { id: string; label: string; kinds: string[] }[] = [
   { id: "storage", label: "Storage", kinds: ["rustfs"] },
   { id: "tools", label: "Data tools", kinds: ["pgadmin"] },
   { id: "realtime", label: "Realtime", kinds: ["reverb"] },
-  { id: "dev", label: "Dev processes", kinds: ["queue", "scheduler", "vite", "dumps", "stripe"] },
 ];
 export const categoryOf = (kind: string) => categories.find((c) => c.kinds.includes(kind))?.id ?? "other";
 
@@ -65,7 +64,8 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
   const { run, open: visit, confirm } = useChanges();
   const [category, setCategory] = useState("all");
   const [open, setOpen] = useState<Open | null>(null);
-  const instances = services.data?.instances ?? [];
+  // Services only: a site's processes are on its page (ADR 0092 §4).
+  const instances = (services.data?.instances ?? []).filter((i) => !isDevProcess(i));
   const hosts = [...(sites.data?.sites ?? []).map((s) => s.host), ...(sites.data?.proxies ?? []).map((p) => p.host)];
   const tool = (name: string) => hosts.find((h) => h.startsWith(`${name}.`));
 
@@ -314,8 +314,8 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
   const [kind, setKind] = useState<ServiceKind | null>(null);
   const [version, setVersion] = useState("");
   const [project, setProject] = useState("");
-  // Vite runs in any project; the others in a Laravel one.
-  const projects = (sites?.sites ?? []).filter((s) => s.source !== "alias" && (kind?.kind === "vite" || s.driver === "laravel"));
+  // Reverb, the one service here that runs in a project, needs a Laravel one.
+  const projects = (sites?.sites ?? []).filter((s) => s.source !== "alias" && s.driver === "laravel");
   const ready = kind !== null && (kind.runs_in_project ? project !== "" : version !== "");
   return (
     <JobDialog
@@ -335,7 +335,7 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
       <p className="mt-0">Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1).</p>
       {catalog.error && <p className="text-text">{catalog.error}</p>}
       <div role="radiogroup" aria-label="Service" className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
-        {catalog.data?.kinds.map((k) => (
+        {catalog.data?.kinds.filter((k) => !isDevProcess(k)).map((k) => (
           <button
             key={k.kind}
             type="button"
@@ -350,7 +350,7 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
           >
             <div className="text-sm font-medium text-text">{k.name}</div>
             <div className="truncate text-xs text-text-3" title={k.license}>
-              {k.runs_in_project ? (k.kind === "vite" ? "runs in a project, from its node_modules" : "runs in a Laravel project") : k.versions.join(" · ") || "not for this PC yet"}
+              {k.runs_in_project ? "runs in a Laravel project" : k.versions.join(" · ") || "not for this PC yet"}
             </div>
           </button>
         ))}

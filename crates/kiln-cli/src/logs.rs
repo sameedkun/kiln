@@ -93,7 +93,13 @@ pub fn sources() -> Result<Vec<Source>, String> {
                 } else {
                     format!("service:{}", record.name)
                 },
-                group: "Services",
+                // A process that runs in a project (a queue worker, Vite) apart from the
+                // services (ADR 0092 §4).
+                group: if record.project.is_some() {
+                    "Dev processes"
+                } else {
+                    "Services"
+                },
                 label: if many {
                     format!("{} ({file})", record.name)
                 } else {
@@ -179,6 +185,9 @@ pub fn logs(source: Option<&str>, lines: usize) -> Result<(), String> {
                         "label": s.label,
                         "path": s.path,
                         "exists": meta.is_some(),
+                        // The lines before the last rotation (ADR 0092 §1).
+                        "older": Some(kiln_supervisor::logfile::older(&s.path, 1))
+                            .filter(|p| p.is_file()),
                         "bytes": meta.as_ref().map(std::fs::Metadata::len),
                         "modified_ms": meta
                             .and_then(|m| m.modified().ok())

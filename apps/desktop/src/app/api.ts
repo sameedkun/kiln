@@ -51,6 +51,13 @@ export interface SitesList {
   skipped: { folder: string; reason: string }[];
   warnings: string[];
 }
+/**
+ * A site's own processes (ADR 0060, 0076): shown on its page, not with the services (ADR 0092
+ * §4). Reverb runs in a project too, but sites connect to it like a server, so it is a service.
+ */
+export const devProcessKinds = ["queue", "scheduler", "vite", "dumps", "stripe", "tunnel"];
+export const isDevProcess = (i: { kind: string }) => devProcessKinds.includes(i.kind);
+
 export interface Instance {
   name: string;
   kind: string;
@@ -173,6 +180,8 @@ export interface LogSource {
   exists: boolean;
   bytes: number | null;
   modified_ms: number | null;
+  /** `<log>.1`, the lines before the last rotation, if there is one (ADR 0092 §1). */
+  older?: string | null;
 }
 export interface LogSources {
   sources: LogSource[];
@@ -355,6 +364,8 @@ export const quit = () => invoke("quit");
 export const openSite = (host: string) => invoke("open_site", { host });
 /** A site's folder in Explorer, by its host name (ADR 0055 §2). */
 export const openFolder = (host: string) => invoke("open_folder", { host });
+/** Opens a log's folder in Explorer, by its source id: the app's side looks the path up. */
+export const openLogFolder = (source: string) => invoke("open_log_folder", { source });
 export const openReleases = () => invoke("open_releases");
 /** Windows' open dialog for a .sql file (ADR 0056 §3). */
 export const pickSql = (title: string) => invoke<string | null>("pick_sql", { title });

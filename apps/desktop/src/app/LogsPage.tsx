@@ -4,7 +4,7 @@ import { LogView, type LogLine } from "../components/LogView";
 import { Page } from "../components/Page";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
-import { call, message, type LogSources, type LogTail } from "./api";
+import { call, message, openLogFolder, type LogSources, type LogTail } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 
@@ -159,7 +159,7 @@ export function useLogFollow(source: string | null, follow: boolean) {
 type Shown = "all" | "warn" | "error";
 
 /** A log, its filters and follow switch: the Logs page's right side, and a site's Logs tab. */
-export function LogPanel({ source, label, tall = false }: { source: string; label: string; tall?: boolean }) {
+export function LogPanel({ source, label, older, tall = false }: { source: string; label: string; older?: string | null; tall?: boolean }) {
   const [follow, setFollow] = useState(true);
   const [shown, setShown] = useState<Shown>("all");
   const [find, setFind] = useState("");
@@ -198,7 +198,17 @@ export function LogPanel({ source, label, tall = false }: { source: string; labe
       ) : (
         <LogView label={`${label} log`} lines={visible} follow={follow} tall={tall} onPath={onPath} />
       )}
-      {path && <p className="m-0 mt-2 break-all font-mono text-[11.5px] text-text-3">{path}</p>}
+      {path && (
+        <div className="mt-2 flex items-baseline gap-3 text-[11.5px] text-text-3">
+          <button type="button" className="shrink-0 text-text-2 underline decoration-dotted underline-offset-2 hover:text-ember" onClick={() => void openLogFolder(source)}>
+            Open the folder
+          </button>
+          {older && <span className="shrink-0">Older lines are in {older.split(/[\\/]/).pop()}.</span>}
+          <span className="min-w-0 truncate font-mono" title={path}>
+            {path}
+          </span>
+        </div>
+      )}
     </div>
   );
 }
@@ -241,7 +251,7 @@ export function LogsPage({ first }: { first?: string }) {
             <p className="m-0 px-2 text-xs text-text-3">A Laravel site's log shows here once it writes one, in storage/logs.</p>
           )}
         </nav>
-        {current ? <LogPanel key={current.id} source={current.id} label={current.label} tall /> : <span />}
+        {current ? <LogPanel key={current.id} source={current.id} label={current.label} older={current.older} tall /> : <span />}
       </div>
     </Page>
   );
