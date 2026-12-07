@@ -29,6 +29,8 @@ export interface Site {
   lan_url?: string | null;
   /** The group it's shown in (ADR 0074). */
   group?: string | null;
+  /** The main site, for another name of it (ADR 0083). */
+  alias_of?: string | null;
   /** An extra name Kiln keeps (ADR 0083). */
   domain?: boolean;
   /** A main site's other names, and where each is kept (ADR 0083 §3). */

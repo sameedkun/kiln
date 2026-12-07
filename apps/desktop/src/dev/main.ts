@@ -1,0 +1,23 @@
+// The dev harness (dev.html, served by `npm run dev` only; never built): the real app's page
+// in a plain browser, with Tauri's IPC answered by a fake kilnd. Edits reload live, so a UI
+// change can be clicked and looked at before the real app is built.
+//
+//   http://localhost:1420/dev.html                 the user's third run: shopchan and its processes
+//   http://localhost:1420/dev.html?scenario=fresh  nothing set up yet: onboarding opens
+//   …&dns=on                                       names without the hosts file (ADR 0078) already on
+//   …&page=site:shopchan.test                      opens on a page
+//   …#tray                                         the tray popup
+//
+// In the console, `kilnDev.world` is the fake daemon's state and `kilnDev.changed()` tells
+// the page it changed.
+import { mockIPC } from "@tauri-apps/api/mocks";
+import { fakeDaemon } from "./fake";
+
+const params = new URLSearchParams(location.search);
+const daemon = fakeDaemon({ scenario: params.get("scenario") === "fresh" ? "fresh" : "shopchan", dns: params.get("dns") === "on" });
+mockIPC(daemon.handle, { shouldMockEvents: true });
+daemon.attach();
+(window as unknown as { kilnDev: unknown }).kilnDev = daemon;
+
+// After the mock: `inApp` is read when api.ts loads.
+await import("../app/main");

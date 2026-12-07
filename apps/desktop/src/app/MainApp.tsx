@@ -82,7 +82,8 @@ const daemonWords: Record<Exclude<DaemonState, "running">, string> = {
 };
 
 export function MainApp() {
-  const [page, setPage] = useState("home");
+  // `?page=` opens on a page: the dev harness uses it (dev.html); the app has no query.
+  const [page, setPage] = useState(() => new URLSearchParams(location.search).get("page") ?? "home");
   const [firstClose, setFirstClose] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
   const [askedSetUp, setAskedSetUp] = useState(false);

@@ -77,6 +77,16 @@ cd src-tauri && cargo build           # target/debug/kiln-desktop.exe
 (`npm run dev`) instead. The app's pages are `index.html` (the main window, and `#tray` for
 the popup); the design gallery is `gallery.html`.
 
+**The dev harness** (`dev.html`, served by `npm run dev`, never built): the real app's pages
+in a browser, with Tauri's calls answered by a fake `kilnd` (`src/dev/fake.ts`). Changes play
+out as kilnd's jobs do (lines, a download's progress, a preview and its question, then
+`state.changed`), so a page can be clicked through and looked at with hot reload, before the
+real app is built. `http://localhost:1420/dev.html` is the user's third run (shopchan with an
+alias, MySQL 9.7, two queue workers and a scheduler); `?scenario=fresh` starts with nothing
+set up (onboarding opens), `&dns=on` with names without the hosts file, `&page=site:shopchan.test`
+on a page. In the console, `kilnDev.world` is the fake state. The fake models what the pages
+need, not Kiln: behaviour is still checked by unit tests and the Scenario.
+
 | Path | Role |
 |---|---|
 | `src/styles/tokens.css` | Every design value (colours, glass, radii, motion) in light, dark and transparency off: the one source |
@@ -85,6 +95,7 @@ the popup); the design gallery is `gallery.html`.
 | `src/components/` | Base components: title bar, sidebar, page, notice, rows, buttons, status, tag, switch, text field, menu, dialog, toast, tray popup |
 | `src/app/` | The app's pages: `api.ts` (every call to `kilnd`, jobs, events), the main window, Home, Settings, the tray popup, the preview dialog for changes |
 | `src-tauri/` | The Tauri app: `bridge.rs` (calls and events), `placement.rs` (where the popup goes), `settings.rs` (`%APPDATA%\Kiln\app.json`), `main.rs` (windows, tray, commands) |
+| `src/dev/` | The dev harness: `main.ts` mocks Tauri's IPC, `fake.ts` is the fake daemon |
 | `src/gallery/` | The design gallery: every screen of the app (`screens/`, clickable; `?page=sites`, `?page=site:shop.test`…), the tray popup and the components, with sample data (`sample.ts`) that drafts the API's shapes |
 | `src/styles/contrast.test.ts` | Contrast measured from the design values: each fill blended over the backdrop, WCAG AA |
 | `e2e/gallery.spec.ts` | axe in Edge in each appearance and high contrast; screenshots under `test-results/` |
@@ -103,7 +114,7 @@ The desktop app, from `apps/desktop`:
 
 ```sh
 npm ci
-npm run dev          # the design gallery at http://localhost:1420
+npm run dev          # the gallery and the dev harness at http://localhost:1420/dev.html
 npm run typecheck
 npm test
 npm run build && npm run check:offline
