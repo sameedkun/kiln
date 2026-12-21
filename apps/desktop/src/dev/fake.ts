@@ -195,8 +195,9 @@ function logLines(name: string): string[] {
   ];
 }
 
-export function fakeDaemon({ scenario, dns }: { scenario: Scenario; dns: boolean }) {
+export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Scenario; dns: boolean; webStopped?: boolean }) {
   const w = world(scenario, dns);
+  if (webStopped) w.web.running = false;
   let nextJob = 1;
   let nextOp = 100;
   const jobs = new Map<number, { running: boolean; finished: JobFinished | null; events: JobEvent[] }>();
@@ -410,7 +411,10 @@ export function fakeDaemon({ scenario, dns }: { scenario: Scenario; dns: boolean
     "history.list": () => ({ operations: w.history, hidden: 0 }),
     "doctor.report": () => ({
       findings: [
-        { area: "web", status: "ok", message: "Caddy 2.10.2 installed and running" },
+        w.web.running
+          ? { area: "web", status: "ok", message: "Caddy 2.10.2 installed and running" }
+          : { area: "web", status: "info", message: "the web server isn't running", fix: "kiln web start", run: ["web", "start"] },
+        { area: "shims", status: "info", message: "`php` on this terminal's PATH is C:\\Users\\you\\.config\\herd\\bin\\php.bat, not Kiln's shim", fix: "kiln shims install  (puts Kiln's shims first on your user PATH)", run: ["shims", "install"] },
         { area: "php", status: "ok", message: "PHP 8.5.1 answers on 4 workers" },
       ],
     }),
