@@ -308,6 +308,7 @@ pub(crate) fn resolved(store: &StateStore) -> Result<kiln_sites::Resolved, Strin
 ///
 /// [ADR 0032]: ../../../docs/adr/0032-proxy-sites.md
 pub(crate) fn proxy_specs(store: &StateStore) -> Result<Vec<SiteSpec>, String> {
+    let keep_host = consoles_keeping_host(store)?;
     store
         .proxies()
         .map_err(|e| e.to_string())?
@@ -318,13 +319,33 @@ pub(crate) fn proxy_specs(store: &StateStore) -> Result<Vec<SiteSpec>, String> {
                 root: PathBuf::new(),
                 secure: p.secure,
                 php_pool: None,
-                proxy: Some(
-                    kiln_web::ProxyTarget::parse(&p.target)
-                        .map_err(|e| format!("{}: {e}", p.host))?,
-                ),
+                proxy: Some({
+                    let mut target = kiln_web::ProxyTarget::parse(&p.target)
+                        .map_err(|e| format!("{}: {e}", p.host))?;
+                    target.keep_host = keep_host.contains(&target.to_string());
+                    target
+                }),
             })
         })
         .collect()
+}
+
+/// The addresses of service consoles that must see their `.test` name as `Host`
+/// (RustFS's, I-107), as `ProxyTarget` writes them.
+fn consoles_keeping_host(store: &StateStore) -> Result<Vec<String>, String> {
+    Ok(store
+        .services()
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter_map(|record| {
+            let provider = kiln_services::provider(&record.kind)?;
+            provider.web_ui_keeps_host().then_some(())?;
+            let (_, target) = crate::service::ui_target(provider, &record.ports)?;
+            kiln_web::ProxyTarget::parse(&target)
+                .ok()
+                .map(|t| t.to_string())
+        })
+        .collect())
 }
 
 /// Every site the server serves: proxies, then the folder sites whose name no proxy has

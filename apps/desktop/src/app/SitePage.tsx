@@ -361,10 +361,10 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
         const toggle = instance
           ? async () => {
               // Start and Stop act on every worker (ADR 0069 §3).
+              // One command and one toast for them all, not one per worker (the fifth run's point 9).
               const verb = instance.enabled ? "stop" : "start";
-              for (const i of all) {
-                if (i.enabled === instance.enabled) await run(["service", verb, i.name], `${instance.enabled ? "Stopped" : "Started"} ${i.name}.`);
-              }
+              const names = all.filter((i) => i.enabled === instance.enabled).map((i) => i.name);
+              await run(["service", verb, ...names], toggledText(instance.enabled ? "Stopped" : "Started", names, lower, site.host));
             }
           : async () => {
               if (!(await run(["service", "add", p.kind, "--project", site.project], `The ${lower} runs for ${site.host} now.`))) return;
@@ -463,6 +463,13 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
 export function workersText(host: string, count: number, running: boolean): string {
   const workers = `${count} queue worker${count === 1 ? "" : "s"}`;
   return running ? `${host} runs ${workers} now.` : `${host} has ${workers}, stopped: Start runs them.`;
+}
+
+/** One toast for starting or stopping a process's instances: by name for one, counted for more. */
+export function toggledText(verb: "Started" | "Stopped", names: string[], label: string, host: string): string {
+  if (names.length <= 1) return `${verb} ${names[0] ?? label}.`;
+  const what = label === "queue worker" ? "queue workers" : `${label} instances`;
+  return `${verb} ${host}'s ${names.length} ${what}.`;
 }
 
 /** The hour labels under the day's chart: every sixth hour, as a clock time. */

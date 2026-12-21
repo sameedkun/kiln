@@ -92,6 +92,11 @@ impl ServiceProvider for Rustfs {
         Some(("rustfs", CONSOLE.role))
     }
 
+    /// The console signs its S3 calls for `rustfs.test`, so RustFS must see that name (I-107).
+    fn web_ui_keeps_host(&self) -> bool {
+        true
+    }
+
     /// Laravel's `s3` disk, pointed at RustFS with path-style URLs. The bucket stays the
     /// project's own choice (`AWS_BUCKET`).
     /// Listening isn't serving yet: until its access control has loaded, RustFS answers every

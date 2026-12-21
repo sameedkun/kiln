@@ -613,7 +613,8 @@ enum Handler {
 /// Header changes on the way to the dev server, and on the way back.
 #[derive(Debug, Serialize)]
 struct ProxyHeaders {
-    request: HeaderOps,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    request: Option<HeaderOps>,
     response: ResponseOps,
 }
 
@@ -711,19 +712,20 @@ const DEBUG_QUERY_KEYS: &[&str] = &[
 
 impl Handler {
     /// The dev server behind a proxy site. It sees its own `host:port` as `Host`, which dev
-    /// servers such as Vite require; `X-Forwarded-Host` keeps the site's name.
+    /// servers such as Vite require; `X-Forwarded-Host` keeps the site's name. A target that
+    /// keeps the host sees the site's name as `Host` (Caddy's default).
     fn proxy(target: &crate::ProxyTarget) -> Self {
         Self::DevServer {
             upstreams: vec![Upstream {
                 dial: target.dial(),
             }],
             headers: ProxyHeaders {
-                request: HeaderOps {
+                request: (!target.keep_host).then(|| HeaderOps {
                     set: BTreeMap::from([(
                         "Host",
                         vec!["{http.reverse_proxy.upstream.hostport}".to_owned()],
                     )]),
-                },
+                }),
                 response: ResponseOps {
                     replace: BTreeMap::from([(
                         "Location",
@@ -1370,6 +1372,22 @@ mod tests {
         let route = &servers(&value)[HTTP_SERVER]["routes"][0];
         assert_eq!(route["handle"][0]["handler"], "file_server");
         assert!(!value.to_string().contains("reverse_proxy"));
+    }
+
+    #[test]
+    fn a_proxy_that_keeps_the_host_passes_the_sites_name() {
+        let mut console = site("rustfs", true);
+        let mut target = crate::ProxyTarget::parse("http://127.0.0.1:9001").unwrap();
+        target.keep_host = true;
+        console.proxy = Some(target);
+        let value = json(&with_php(vec![console]));
+        let handler = &servers(&value)[HTTPS_SERVER]["routes"][0]["handle"][0];
+        assert_eq!(handler["handler"], "reverse_proxy");
+        assert!(handler["headers"].get("request").is_none());
+        assert_eq!(
+            handler["headers"]["response"]["replace"]["Location"][0]["replace"],
+            "/"
+        );
     }
 
     #[test]

@@ -5,7 +5,9 @@ import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import type { DoctorReport, Finding, Site } from "./api";
 import { useChanges } from "./Change";
-import { byArea, statusOf, statusWord } from "./HistoryDoctor";
+import { byArea, fixWay, statusOf, statusWord } from "./HistoryDoctor";
+
+export { fixWay };
 import { useRead } from "./hooks";
 
 const areaTitles: Record<string, string> = {
@@ -15,11 +17,6 @@ const areaTitles: Record<string, string> = {
   database: "Database",
   answer: "The site's answer",
 };
-
-/** How the app runs a finding's fix: through its preview (`init`, `env use`), or after asking in words. */
-export function fixWay(run: string[]): "preview" | "ask" {
-  return run[0] === "init" || (run[0] === "env" && run[1] === "use") ? "preview" : "ask";
-}
 
 /** Problems first, then notes, then what's fine; each group in the doctor's order. */
 export function worstFirst(findings: Finding[]): Finding[] {

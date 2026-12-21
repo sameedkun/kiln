@@ -293,17 +293,25 @@ impl Operation for EnvKeysOp {
 
     fn preview(&self) -> Result<Preview, OpError> {
         let text = self.existing()?;
+        // Only the keys whose value changes: one already set to it is noise in the preview
+        // (the fifth run's point 4).
+        let changes: Vec<Change> = self
+            .keys
+            .iter()
+            .map(|(key, value)| Change {
+                target: key.clone(),
+                before: value_of(&text, key),
+                after: Some(value.clone()),
+            })
+            .filter(|c| c.before != c.after)
+            .collect();
         Ok(Preview {
-            summary: format!("Set {} key(s) in {}", self.keys.len(), self.path.display()),
-            changes: self
-                .keys
-                .iter()
-                .map(|(key, value)| Change {
-                    target: key.clone(),
-                    before: value_of(&text, key),
-                    after: Some(value.clone()),
-                })
-                .collect(),
+            summary: if changes.is_empty() {
+                format!("{} already has these values", self.path.display())
+            } else {
+                format!("Set {} key(s) in {}", changes.len(), self.path.display())
+            },
+            changes,
         })
     }
 

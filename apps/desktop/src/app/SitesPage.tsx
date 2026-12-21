@@ -13,6 +13,7 @@ import { TextField } from "../components/TextField";
 import { openFolder, pickFolder, proxyTarget, siteName, type Proxy, type ServicesList, type Site, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { useHttpsByDefault, useRead } from "./hooks";
+import { WebStopped } from "./Home";
 import { NewSiteDialog } from "./NewSiteDialog";
 
 const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(140px,1fr) 112px";
@@ -202,6 +203,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
         />
       }
     >
+      <WebStopped />
       <TextField label="Find a site" placeholder="Name or framework" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-6 max-w-[320px]" />
       {sites.error && <p className="text-[13px] text-bad">{sites.error}</p>}
       {sites.data && total === 0 && (

@@ -1818,7 +1818,7 @@ fn has_files(dir: &Path) -> bool {
 /// proxy site Kiln serves it as ([ADR 0044]).
 ///
 /// [ADR 0044]: ../../../docs/adr/0044-service-web-uis.md
-fn ui_target(
+pub(crate) fn ui_target(
     provider: &dyn ServiceProvider,
     ports: &BTreeMap<String, u16>,
 ) -> Option<(&'static str, String)> {

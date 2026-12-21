@@ -369,6 +369,21 @@ Answered, not changed: the services' default folder is Settings → Services (th
 services listen on loopback only, and a password per instance needs wiring, dumps and
 snapshots to carry it, so it gets an ADR when a project needs it.
 
+## Phase 4h: from the user's fifth run (Windows)
+
+The fourth run's fixes confirmed: Commands' Clear, `REDIS_CLIENT=phpredis`, no dialog for an `.env`
+that is already right, the RustFS sign-in shown, a long error inside its dialog, no hosts-file
+finding.
+
+| ID | What the user saw | Cause | Fix |
+|---|---|---|---|
+| P4H-01 | A new site "refused to connect", over HTTP and HTTPS | The web server was stopped (`kiln web stop` before a rebuild). Kiln restarts it only after a crash, never after a stop, and the app didn't say it was stopped | Home and Sites say "The web server is stopped", with Start |
+| P4H-02 | Doctor: "Each says what to run in a terminal" | Only a site's own check could run its fixes | A Fix button for every fix that is a Kiln command; those that ask first show their preview |
+| P4H-03 | Doctor: `php` is Herd's, `node` is Program Files' (both "Check") | Another PHP or Node first on PATH was a warning, though it's the user's choice | A note; PHP's has Fix (`kiln shims install` puts Kiln's first) |
+| P4H-04 | "Point at redis-8.10?" lists 7 keys, 4 of them before = after | The preview listed every key it would set | Only the keys that change |
+| P4H-05 | RustFS console: the right keys fail to sign in at rustfs.test (they work at 127.0.0.1:9001) | Kiln's proxy hands a dev server its own `host:port` as `Host` (Vite needs it); the console signs its requests for `rustfs.test`, so RustFS saw a different host: SignatureDoesNotMatch ([I-107](issues.md#i-107)) | A service console that signs requests keeps the site's name as `Host` |
+| P4H-06 | Start on 2 queue workers: a toast for each | One command and one toast per worker | One command, one toast: "Started blatui.test's 2 queue workers." |
+
 ## Phase 3–5 scope (summary)
 
 - **Phase 3:** see above.
