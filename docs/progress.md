@@ -1952,6 +1952,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-07 | ADR 0092 §5: `kiln service data-folder [<folder>|--default]` (a full local path Kiln can write to, checked when set) and Settings → Services; a new service is made in `<folder>/<name>` and its record keeps the folder (state schema v9, `data_root`), so updates, rollbacks, remove and uninstall find it there; existing ones stay put. §6, moving an existing instance, waits for the user. (`2a903d1`) |
 | 2026-12-07 | ADR 0092 after review: a status left by a supervisor that died (a reboot, a kill) no longer counts its programs as running, so a process on no port isn't shown running then, and existing dev processes do move to `processes`; a service whose folder can't be written is skipped, not fatal to the others; Home and the tray count services only. (`bab8bf4`) |
 | 2026-12-07 | Add a service says where the new one goes, with Change… for that one service (`kiln service add … --data-folder`), as the user asked. |
+| 2026-12-21 | **Nightly CI green again** ([I-105](issues.md#i-105)): serde 1.0.229 was yanked, so both lockfiles move to 1.0.230; the Scenario's Redis client no longer races `Start-Process -Wait`. Next: a stability push before more features. |
 
 ## How to update this file
 
