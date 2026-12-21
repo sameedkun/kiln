@@ -403,6 +403,11 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Stop everything that runs from Kiln's programs: the app, the daemon, the web server
+    /// and PHP, and the services. Nothing is marked stopped, so the next start brings it all
+    /// back (`kiln services resume`, or opening the app). Installers run this before
+    /// replacing Kiln's files (ADR 0093).
+    Shutdown,
     /// Remove Kiln: stop it, undo every system change (newest first), delete its folders.
     /// Always shows the full plan first; your projects and other tools are never touched.
     Uninstall {
@@ -1253,6 +1258,7 @@ fn changes_state(command: &Command) -> bool {
                 action: EnvAction::Show { .. }
             }
             | Command::Uninstall { .. }
+            | Command::Shutdown
             | Command::Daemon {
                 action: DaemonAction::Start
                     | DaemonAction::Stop
@@ -1601,6 +1607,7 @@ fn run(command: Command) -> Result<(), String> {
             ..uninstall::Options::default()
         }),
         Command::History { all } => history::history(all),
+        Command::Shutdown => uninstall::shutdown(),
         Command::Uninstall { options } => uninstall::uninstall(options),
         Command::Service { action } => run_service(action),
         Command::Db {
