@@ -94,8 +94,28 @@ fn finding(area: Area, status: Status, message: impl Into<String>) -> Finding {
 }
 
 fn with_fix(mut finding: Finding, fix: impl Into<String>) -> Finding {
-    finding.fix = Some(fix.into());
+    let fix = fix.into();
+    finding.run = runnable(&fix);
+    finding.fix = Some(fix);
     finding
+}
+
+/// A fix the app can run for the user: `kiln` and plain arguments, before any note in
+/// parentheses (`kiln web start  (issues it)`) or a second step after `;`. Prose, a
+/// placeholder (`<port>`) or a chain (`&&`) stays text to read.
+fn runnable(fix: &str) -> Option<Vec<String>> {
+    let head = fix.split("  (").next()?.split(';').next()?.trim();
+    let mut words = head.split(' ');
+    if words.next() != Some("kiln") {
+        return None;
+    }
+    let args: Vec<String> = words.map(str::to_owned).collect();
+    let plain = |w: &String| {
+        !w.is_empty()
+            && w.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | '_' | '='))
+    };
+    (!args.is_empty() && args.iter().all(plain)).then_some(args)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -243,6 +263,9 @@ pub struct SiteFacts {
     pub project_warnings: Vec<String>,
     /// Names in Kiln's hosts block that are no longer sites.
     pub stale_hosts: Vec<String>,
+    /// Kiln answers every name under its TLD itself (ADR 0078), so the hosts file isn't
+    /// needed for a site's name.
+    pub kiln_answers_names: bool,
 }
 
 /// How a Linux machine resolves names ([ADR 0020] §2).
@@ -601,10 +624,12 @@ fn sites(facts: &SiteFacts) -> Vec<Finding> {
 fn dns(facts: &SiteFacts, resolver: Option<&ResolverFacts>) -> Vec<Finding> {
     let area = Area::Dns;
     let mut out = Vec::new();
+    // With Kiln answering names (ADR 0078), a name outside the hosts file is expected: the
+    // fourth run's doctor asked for `kiln hosts sync` while every site worked.
     let missing: Vec<&str> = facts
         .sites
         .iter()
-        .filter(|s| !s.in_hosts_block)
+        .filter(|s| !facts.kiln_answers_names && !s.in_hosts_block)
         .map(|s| s.host.as_str())
         .collect();
     if !missing.is_empty() {
@@ -617,12 +642,20 @@ fn dns(facts: &SiteFacts, resolver: Option<&ResolverFacts>) -> Vec<Finding> {
             "kiln hosts sync",
         ));
     }
-    for site in facts.sites.iter().filter(|s| s.in_hosts_block) {
+    for site in facts
+        .sites
+        .iter()
+        .filter(|s| facts.kiln_answers_names || s.in_hosts_block)
+    {
         if site.resolves_to.is_empty() {
             out.push(finding(
                 area,
                 Status::Warn,
-                format!("{} is in the hosts file but doesn't resolve (DNS client cache, or a VPN/DNS-over-HTTPS setting)", site.host),
+                if facts.kiln_answers_names {
+                    format!("{} doesn't resolve, though Kiln answers its names: is kilnd running? (`kiln daemon start`; a VPN or the browser's own secure DNS can bypass Windows too)", site.host)
+                } else {
+                    format!("{} is in the hosts file but doesn't resolve (DNS client cache, or a VPN/DNS-over-HTTPS setting)", site.host)
+                },
             ));
         } else if site.resolves_to.iter().any(|ip| !ip.is_loopback()) {
             let ips: Vec<String> = site.resolves_to.iter().map(ToString::to_string).collect();
@@ -883,16 +916,18 @@ fn shims(facts: &ShimFacts) -> Vec<Finding> {
             Status::Ok,
             "`php` on this terminal's PATH is Kiln's shim",
         ),
+        // Another PHP first is the user's choice (Herd's, say), not a fault: a note, with
+        // the command that puts Kiln's first.
         Some(php) => with_fix(
             finding(
                 area,
-                Status::Warn,
+                Status::Info,
                 format!(
-                    "`php` on this terminal's PATH is {}, not Kiln's shim",
+                    "`php` on this terminal's PATH is {}, not Kiln's shim, so a terminal's `php` isn't the site's version",
                     php.display()
                 ),
             ),
-            "open a new terminal; if it persists: kiln shims install",
+            "kiln shims install  (puts Kiln's shims first on your user PATH; open a new terminal after; kiln undo reverses it)",
         ),
         None => with_fix(
             finding(
@@ -924,10 +959,11 @@ fn shims(facts: &ShimFacts) -> Vec<Finding> {
             Status::Ok,
             "`node` on this terminal's PATH is Kiln's shim",
         ),
+        // Like PHP's: the user's own Node first is a choice, so a note.
         Some(node) => with_fix(
             finding(
                 area,
-                Status::Warn,
+                Status::Info,
                 format!(
                     "`node` on this terminal's PATH is {}, which comes before Kiln's shim",
                     node.display()
@@ -1506,6 +1542,37 @@ mod tests {
     }
 
     #[test]
+    fn names_kiln_answers_need_no_hosts_file_but_must_resolve_here() {
+        let mut facts = base();
+        let lo = IpAddr::from(Ipv4Addr::LOCALHOST);
+        facts.sites.kiln_answers_names = true;
+        facts.sites.sites = vec![
+            SiteDns {
+                host: "blatui.test".into(),
+                in_hosts_block: false,
+                resolves_to: vec![lo],
+            },
+            SiteDns {
+                host: "lost.test".into(),
+                in_hosts_block: false,
+                resolves_to: vec![],
+            },
+        ];
+        let report = diagnose(&facts);
+        let dns = of(&report, Area::Dns);
+        assert!(
+            !dns.iter()
+                .any(|f| f.fix.as_deref() == Some("kiln hosts sync")),
+            "no hosts-file fix while Kiln answers names: {dns:?}"
+        );
+        assert!(!dns.iter().any(|f| f.message.contains("blatui.test")));
+        assert!(
+            dns.iter()
+                .any(|f| f.message.contains("lost.test") && f.status == Status::Warn)
+        );
+    }
+
+    #[test]
     fn linux_reports_each_browser_database_and_the_system_store() {
         let mut facts = base();
         facts.certificates = Some(CertFacts {
@@ -1601,7 +1668,13 @@ mod tests {
             ..ShimFacts::default()
         };
         let report = diagnose(&facts);
-        assert_eq!(of(&report, Area::Shims)[0].status, Status::Warn);
+        // Herd's php first is the user's choice: a note, with the fix the app can run.
+        let herd = &of(&report, Area::Shims)[0];
+        assert_eq!(herd.status, Status::Info);
+        assert_eq!(
+            herd.run.as_deref(),
+            Some(&["shims".to_owned(), "install".to_owned()][..])
+        );
         facts.shims.php_on_path = Some(shims_dir.join("php.exe"));
         assert_eq!(of(&diagnose(&facts), Area::Shims)[0].status, Status::Ok);
         assert_eq!(
@@ -1609,6 +1682,36 @@ mod tests {
             1,
             "no Node, no Node finding"
         );
+    }
+
+    #[test]
+    fn a_plain_kiln_fix_is_one_the_app_can_run() {
+        let run = |fix: &str| runnable(fix).map(|args| args.join(" "));
+        assert_eq!(run("kiln web start").as_deref(), Some("web start"));
+        assert_eq!(
+            run("kiln web start  (issues it)").as_deref(),
+            Some("web start")
+        );
+        assert_eq!(
+            run("kiln web start --auto-ports  (or --http <port>)").as_deref(),
+            Some("web start --auto-ports")
+        );
+        assert_eq!(
+            run("kiln services up; kiln service logs x shows why").as_deref(),
+            Some("services up")
+        );
+        assert_eq!(
+            run("kiln php install 8.4").as_deref(),
+            Some("php install 8.4")
+        );
+        assert_eq!(run("kiln ca init && kiln ca trust"), None);
+        assert_eq!(run("kiln service add <kind>  (mysql)"), None);
+        assert_eq!(run("kiln link (in a project) or kiln park"), None);
+        assert_eq!(
+            run("open a new terminal; if it persists: kiln shims install"),
+            None
+        );
+        assert_eq!(run("kiln"), None);
     }
 
     #[test]
@@ -1628,7 +1731,7 @@ mod tests {
         facts.shims.node_shim = true;
         facts.shims.node_on_path = Some(PathBuf::from("nodejs").join("node.exe"));
         let found = node(&facts);
-        assert_eq!(found.status, Status::Warn);
+        assert_eq!(found.status, Status::Info);
         assert!(
             found.message.contains("comes before Kiln's shim"),
             "{}",

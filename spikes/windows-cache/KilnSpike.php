@@ -255,7 +255,11 @@ class KilnSpike extends Command
         });
         $this->check('SCAN over keys (used by cache:clear with prefixes)', function () {
             $redis = Redis::connection();
-            $seen = $redis->command('scan', [0, ['match' => '*', 'count' => 100]]);
+            // Through the connection's scan(), as Laravel calls it: the raw
+            // command's arguments differ between predis and phpredis, and
+            // phpredis starts from a null cursor (0 means "done") (I-106).
+            $cursor = $redis instanceof \Illuminate\Redis\Connections\PhpRedisConnection ? null : '0';
+            $seen = $redis->scan($cursor, ['match' => '*', 'count' => 100]);
 
             return is_array($seen);
         });

@@ -754,6 +754,9 @@ enum ServiceAction {
         /// one `kiln service data-folder` set, or Kiln's own).
         #[arg(long, conflicts_with = "project")]
         data_folder: Option<PathBuf>,
+        /// Add it without starting it (`kiln service start` runs it later).
+        #[arg(long)]
+        stopped: bool,
     },
     /// List the services, their ports and whether they run.
     List,
@@ -1526,13 +1529,15 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             ports,
             project,
             data_folder,
-        } => service::add(
+            stopped,
+        } => service::add_with(
             &kind,
             version.as_deref(),
             name.as_deref(),
             &ports,
             project,
             data_folder.as_deref(),
+            !stopped,
         )
         .map(|_| ()),
         ServiceAction::List => service::list(),

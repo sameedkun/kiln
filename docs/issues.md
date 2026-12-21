@@ -1487,3 +1487,27 @@ commits and PRs.
     `WaitForExit()`.
 - **Not fixed here:** `kiln share` (trycloudflare.com) and the Stripe listener's check
   depend on outside services and fail when those do.
+
+### I-106: The Laravel Redis check's SCAN failed under phpredis (fixed)
+
+- **Found:** PR #16's Scenario, 2026-12-21, once `env use redis` wrote
+  `REDIS_CLIENT=phpredis` (P4G-04).
+- **Cause:** the spike's check called the raw command, `command('scan', [0, ['match' => …]])`.
+  This is predis's argument shape. phpredis takes the pattern as a string, so it threw a
+  TypeError. Laravel itself goes through the connection's `scan($cursor, $options)`, which
+  both clients implement. The bug was in the check, not in Kiln or Laravel.
+- **Fix:** the check calls the connection's `scan()`, as Laravel does, starting from a null
+  cursor under phpredis: phpredis reads a cursor of 0 as "the scan is done" and returns false.
+
+### I-107: RustFS's console rejected the right keys at rustfs.test (fixed)
+
+- **Found:** the user's fifth run, 2026-12-21. rustfsadmin / rustfsadmin failed at
+  rustfs.test, but signed in at 127.0.0.1:9001. RustFS's log said SignatureDoesNotMatch.
+- **Cause:** Kiln's proxy sites give the dev server its own `host:port` as `Host`, which Vite
+  needs. RustFS's console signs its S3 and admin calls in the browser, for `rustfs.test`, so
+  RustFS checked each signature against `127.0.0.1:9001` and refused it. A request signed for
+  rustfs.test and sent to 127.0.0.1:9001 got 403 with `Host: 127.0.0.1:9001` and 200 with
+  `Host: rustfs.test`.
+- **Fix:** a service whose console signs requests says so (`web_ui_keeps_host`, RustFS only),
+  and its proxy passes the site's name as `Host`. Other proxies are unchanged. The Scenario
+  sends a signed ListBuckets through rustfs.test.

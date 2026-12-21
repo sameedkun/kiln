@@ -39,6 +39,9 @@ export function commandError(words: string[], has: Commands | undefined): string
 export function endText(done: Pick<JobFinished, "ok" | "last">): { tone: "ok" | "neutral" | "bad"; text: string } {
   if (done.ok) return { tone: "ok", text: "Done (exit code 0)." };
   if (done.last.message === "stopped") return { tone: "neutral", text: "Stopped." };
+  // "`artisan optimize:clear` exited with code 1" repeats the command shown beside it (P4G-03).
+  const code = done.last.message?.match(/^`[^`]*` exited with code (-?\d+)$/)?.[1];
+  if (code !== undefined) return { tone: "bad", text: `Failed (exit code ${code}).` };
   return { tone: "bad", text: done.last.message ?? "Failed." };
 }
 
@@ -188,6 +191,20 @@ export function SiteCommands({ site }: { site: Site }) {
           <div className="mb-1.5 flex items-center gap-2 text-xs text-text-2">
             <code className="font-mono text-text">{shown}</code>
             {end && <span className={end.tone === "bad" ? "text-bad" : ""}>{end.text}</span>}
+            {!running && (
+              <Button
+                size="sm"
+                variant="quiet"
+                className="ml-auto"
+                onClick={() => {
+                  setShown(null);
+                  setLines([]);
+                  setEnd(null);
+                }}
+              >
+                Clear
+              </Button>
+            )}
           </div>
           <pre ref={out} className={`max-h-[420px] min-h-[120px] overflow-auto whitespace-pre-wrap rounded-lg border p-3 font-mono text-xs ${end?.tone === "bad" ? "border-bad" : "border-line"}`}>
             {lines.length ? lines.join("\n") : running ? "Waiting for output…" : "(no output)"}

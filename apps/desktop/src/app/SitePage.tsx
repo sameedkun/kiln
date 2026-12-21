@@ -361,10 +361,10 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
         const toggle = instance
           ? async () => {
               // Start and Stop act on every worker (ADR 0069 §3).
+              // One command and one toast for them all, not one per worker (the fifth run's point 9).
               const verb = instance.enabled ? "stop" : "start";
-              for (const i of all) {
-                if (i.enabled === instance.enabled) await run(["service", verb, i.name], `${instance.enabled ? "Stopped" : "Started"} ${i.name}.`);
-              }
+              const names = all.filter((i) => i.enabled === instance.enabled).map((i) => i.name);
+              await run(["service", verb, ...names], toggledText(instance.enabled ? "Stopped" : "Started", names, lower, site.host));
             }
           : async () => {
               if (!(await run(["service", "add", p.kind, "--project", site.project], `The ${lower} runs for ${site.host} now.`))) return;
@@ -420,7 +420,7 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
                     variant="quiet"
                     aria-label="One worker fewer"
                     disabled={!last}
-                    onClick={() => last && run(["service", "remove", last.name], `${site.host} runs ${all.length - 1} queue worker${all.length - 1 === 1 ? "" : "s"} now.`)}
+                    onClick={() => last && run(["service", "remove", last.name], workersText(site.host, all.length - 1, instance.enabled))}
                   >
                     −
                   </Button>
@@ -429,7 +429,11 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
                     variant="quiet"
                     aria-label="One more worker"
                     disabled={!next}
-                    onClick={() => next && run(["service", "add", "queue", "--project", site.project, "--name", next], `${site.host} runs ${all.length + 1} queue workers now.`)}
+                    // A stopped group stays stopped: the new worker starts with the others (P4G-08).
+                    onClick={() =>
+                      next &&
+                      run(["service", "add", "queue", "--project", site.project, "--name", next, ...(instance.enabled ? [] : ["--stopped"])], workersText(site.host, all.length + 1, instance.enabled))
+                    }
                   >
                     +
                   </Button>
@@ -453,6 +457,19 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
       })}
     </Section>
   );
+}
+
+/** What a change of the queue's worker count did: run now, or kept for its next start. */
+export function workersText(host: string, count: number, running: boolean): string {
+  const workers = `${count} queue worker${count === 1 ? "" : "s"}`;
+  return running ? `${host} runs ${workers} now.` : `${host} has ${workers}, stopped: Start runs them.`;
+}
+
+/** One toast for starting or stopping a process's instances: by name for one, counted for more. */
+export function toggledText(verb: "Started" | "Stopped", names: string[], label: string, host: string): string {
+  if (names.length <= 1) return `${verb} ${names[0] ?? label}.`;
+  const what = label === "queue worker" ? "queue workers" : `${label} instances`;
+  return `${verb} ${host}'s ${names.length} ${what}.`;
 }
 
 /** The hour labels under the day's chart: every sixth hour, as a clock time. */

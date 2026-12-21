@@ -175,10 +175,11 @@ impl ServiceProvider for Redis {
         !pid_file(dirs).exists()
     }
 
-    /// `predis`, Laravel's other client: Kiln's Windows PHP has no `phpredis` extension.
+    /// `phpredis`, which every PHP Kiln installs comes with (ADR 0072). `kiln env use` writes
+    /// `predis`, Laravel's other client, for a site whose PHP doesn't load it.
     fn env_keys(&self, ports: &BTreeMap<String, u16>) -> Vec<(&'static str, String)> {
         vec![
-            ("REDIS_CLIENT", "predis".to_owned()),
+            ("REDIS_CLIENT", "phpredis".to_owned()),
             ("REDIS_HOST", "127.0.0.1".to_owned()),
             ("REDIS_PASSWORD", "null".to_owned()),
             ("REDIS_PORT", port_of(ports).to_string()),

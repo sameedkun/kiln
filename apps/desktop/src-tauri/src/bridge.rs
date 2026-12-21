@@ -79,6 +79,29 @@ pub fn call(socket: &Path, method: &str, params: Value) -> Result<Value, String>
     client.call(method, params).map_err(describe)
 }
 
+/// Whether `setup.status` says the web server is installed but stopped.
+#[must_use]
+pub fn web_stopped(status: &Value) -> bool {
+    status["web"]["installed"].as_bool() == Some(true)
+        && status["web"]["running"].as_bool() == Some(false)
+}
+
+/// Opening the app starts the web server if it's stopped, as Herd does (the fifth run):
+/// a `kiln web stop` lasts until the app opens again, not forever. Kiln's own job, so it
+/// shows in the pages like any other; a site's pages hear `state.changed` when it's done.
+pub fn start_web_if_stopped(socket: &Path) {
+    let Ok(status) = call(socket, "setup.status", Value::Null) else {
+        return;
+    };
+    if web_stopped(&status) {
+        let _ = call(
+            socket,
+            "jobs.start",
+            serde_json::json!({ "args": ["web", "start"], "mode": "apply" }),
+        );
+    }
+}
+
 /// What the daemon's `kiln.hello` means for the app.
 #[must_use]
 pub fn state_for_api(api: u32) -> DaemonState {
@@ -178,6 +201,16 @@ pub fn follow(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_an_installed_stopped_web_server_is_started() {
+        let status = |installed, running| serde_json::json!({ "web": { "installed": installed, "running": running } });
+        assert!(web_stopped(&status(true, false)));
+        assert!(!web_stopped(&status(true, true)));
+        // Not installed yet: onboarding's to do, not the app's.
+        assert!(!web_stopped(&status(false, false)));
+        assert!(!web_stopped(&Value::Null));
+    }
 
     #[test]
     fn an_older_api_is_refused() {

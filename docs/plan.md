@@ -342,6 +342,48 @@ the dev harness (`dev.html`, [dev-setup](dev-setup.md#the-desktop-app-appsdeskto
 | P4F-05 | Dev process logs bounded (rotated) and a better viewer | 16 | **built** 2026-12-07, [ADR 0092](adr/0092-process-logs-and-folders.md) §1–2 |
 | P4F-06 | Dev processes apart from services, on disk and in the app; a data folder for services | 18 | **built** 2026-12-07, [ADR 0092](adr/0092-process-logs-and-folders.md) §3–5; §6 (moving an existing instance) proposed |
 
+The user's fourth run (2026-12-21) confirmed the third run's main points: no hosts prompts,
+progress in one place, aliases under their project, processes counted right, dev processes
+in `processes\`.
+
+## Phase 4g: from the user's fourth run (Windows): stability first
+
+From 2026-12-21 the goal is a stable version before more features: what the user meets in
+daily use, fixed; then the Phase 4 exit run (P4-14) and a release build.
+
+| ID | What the user saw | Cause | Fix |
+|---|---|---|---|
+| P4G-01 | Onboarding's "Set up HTTPS…" looked disabled for a while | `ca init` (slow in a debug build) ran with the button disabled and its label unchanged | "Working…" in the button, as the web server step does |
+| P4G-02 | A new alias, `panel.blatui.test`, "refused to connect", then an SSL error, until HTTPS was turned on | The site was HTTP only. Chrome tries `https://` first for a typed name: no HTTPS listener before any site was secure, then no certificate for the name | New sites use HTTPS by default once Kiln's CA is trusted: the Link and New site dialogs, and onboarding's link |
+| P4G-03 | A finished command's output stays in the Commands tab; "`artisan optimize:clear` exited with code 1" repeats the command | No way to clear it; the message names the command shown above it | A Clear button; "Failed (exit code 1)." |
+| P4G-04 | Redis wiring writes `REDIS_CLIENT=predis` | Written before PHP came with phpredis (ADR 0072) | phpredis when the site's PHP loads it, predis (and its Composer hint) otherwise |
+| P4G-05 | "Point blatui.test at mysql-9.7?": "Nothing needs changing" and "Created the database blatui", Confirm disabled | With the `.env` already right, `env use` asked nothing and made the database, even in the app's preview; the app showed a dialog that changed nothing | The preview never makes the database: a missing one is asked about; the app shows no dialog for a change of nothing, only its outcome |
+| P4G-06 | Reverb's error filled a huge toast | A dialog closed on failure and the error went to a pill-shaped toast | A dialog stays open with its error; long toasts wrap in a box, three lines at most |
+| P4G-07 | Doctor: "not in the hosts file: blatui.test, panel.blatui.test" while they worked | The doctor didn't know Kiln answers names (ADR 0078) | No hosts-file finding then; every site checked to resolve here |
+| P4G-08 | "+" on a stopped queue worker: "runs 2 queue workers now" | The new worker started while the others were stopped | `kiln service add --stopped`; a stopped group stays stopped, and says so |
+| P4G-09 | RustFS's console asks for a login nobody showed | Its fixed keys appear only as `.env` values | The service page says how to sign in |
+| P4G-10 | Add a service: Version shows "8", not "8.10.3" | The licence text squeezed the select | The select keeps its width |
+
+Answered, not changed: the services' default folder is Settings → Services (the user had set
+`D:\Programs\Kiln`). Passwords for services (Redis `requirepass`, MySQL's root) wait: Kiln's
+services listen on loopback only, and a password per instance needs wiring, dumps and
+snapshots to carry it, so it gets an ADR when a project needs it.
+
+## Phase 4h: from the user's fifth run (Windows)
+
+The fourth run's fixes confirmed: Commands' Clear, `REDIS_CLIENT=phpredis`, no dialog for an `.env`
+that is already right, the RustFS sign-in shown, a long error inside its dialog, no hosts-file
+finding.
+
+| ID | What the user saw | Cause | Fix |
+|---|---|---|---|
+| P4H-01 | A new site "refused to connect", over HTTP and HTTPS | The web server was stopped (`kiln web stop` before a rebuild). Kiln restarts it only after a crash, never after a stop, and the app didn't say it was stopped | Opening the app starts a stopped web server, as Herd does (the user chose it): a `kiln web stop` lasts until the app opens again. While it's stopped, Home and Sites say so, with Start |
+| P4H-02 | Doctor: "Each says what to run in a terminal" | Only a site's own check could run its fixes | A Fix button for every fix that is a Kiln command; those that ask first show their preview |
+| P4H-03 | Doctor: `php` is Herd's, `node` is Program Files' (both "Check") | Another PHP or Node first on PATH was a warning, though it's the user's choice | A note; PHP's has Fix (`kiln shims install` puts Kiln's first) |
+| P4H-04 | "Point at redis-8.10?" lists 7 keys, 4 of them before = after | The preview listed every key it would set | Only the keys that change |
+| P4H-05 | RustFS console: the right keys fail to sign in at rustfs.test (they work at 127.0.0.1:9001) | Kiln's proxy hands a dev server its own `host:port` as `Host` (Vite needs it); the console signs its requests for `rustfs.test`, so RustFS saw a different host: SignatureDoesNotMatch ([I-107](issues.md#i-107)) | A service console that signs requests keeps the site's name as `Host` |
+| P4H-06 | Start on 2 queue workers: a toast for each | One command and one toast per worker | One command, one toast: "Started blatui.test's 2 queue workers." |
+
 ## Phase 3–5 scope (summary)
 
 - **Phase 3:** see above.

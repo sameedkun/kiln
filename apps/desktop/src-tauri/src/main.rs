@@ -722,6 +722,8 @@ fn main() {
             build_tray(app, popup)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || {
+                // Once per launch, on the first connection: not when kilnd comes back later.
+                let opened = std::sync::atomic::AtomicBool::new(false);
                 bridge::follow(
                     &bridge,
                     &|state| {
@@ -729,6 +731,10 @@ fn main() {
                     },
                     &|| {
                         let _ = handle.emit("kiln-reconnected", ());
+                        if !opened.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                            let socket = bridge.socket.clone();
+                            std::thread::spawn(move || bridge::start_web_if_stopped(&socket));
+                        }
                     },
                     &|event| forward_event(&handle, event),
                 );

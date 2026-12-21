@@ -427,12 +427,31 @@ Check 'rustfs.test serves its web console (P4D-05)' {
     # Kiln's CA is set up by now, so it's served over HTTPS: its URL as `kiln sites` gives it.
     $url = [regex]::Match((Kiln sites), 'https?://rustfs\.test[^\s]*').Value
     if (-not $url) { throw "no rustfs.test in:`n$(Kiln sites)" }
+    $script:consoleUrl = $url
     $uri = [Uri] $url
     # RustFS sends a browser from / to /rustfs/console/ by its own address; Kiln's proxy makes
     # that redirect relative, so the browser stays on rustfs.test (curl would fail to leave it,
     # as only rustfs.test is resolved).
     $page = curl.exe -sS -L --max-time 30 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/130' -w "`nlanded at %{url_effective}" --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
     if ($page -notmatch '<title>RustFS' -or $page -notmatch 'landed at https?://rustfs\.test(:\d+)?/rustfs/console/') { throw "no console page at $($url):`n$($page.Substring(0, [Math]::Min(300, $page.Length)))`n$(($page -split "`n")[-1])" }
+}
+Check 'a request the console signs for rustfs.test passes through the proxy (I-107)' {
+    # The console signs its S3 calls for the name in the browser; a proxy that hands RustFS
+    # 127.0.0.1:<port> as Host makes every one fail (SignatureDoesNotMatch, so no sign-in).
+    $uri = [Uri] $script:consoleUrl
+    $sha = [Security.Cryptography.SHA256]::Create()
+    $hex = { param($bytes) -join ($bytes | ForEach-Object { $_.ToString('x2') }) }
+    $hmac = { param([byte[]] $key, $text) ([Security.Cryptography.HMACSHA256]::new($key)).ComputeHash([Text.Encoding]::UTF8.GetBytes($text)) }
+    $now = [DateTime]::UtcNow; $date = $now.ToString('yyyyMMdd'); $stamp = $now.ToString("yyyyMMdd'T'HHmmss'Z'")
+    $payload = & $hex $sha.ComputeHash([byte[]] @())
+    $canonical = "GET`n/`n`nhost:$($uri.Authority)`nx-amz-content-sha256:$payload`nx-amz-date:$stamp`n`nhost;x-amz-content-sha256;x-amz-date`n$payload"
+    $scope = "$date/us-east-1/s3/aws4_request"
+    $toSign = "AWS4-HMAC-SHA256`n$stamp`n$scope`n$(& $hex $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical)))"
+    $key = [Text.Encoding]::UTF8.GetBytes('AWS4rustfsadmin')
+    foreach ($part in $date, 'us-east-1', 's3', 'aws4_request') { $key = & $hmac $key $part }
+    $signature = & $hex (& $hmac $key $toSign)
+    $status = curl.exe -sS -o NUL -w '%{http_code}' --max-time 15 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" --resolve "$($uri.Host):$($uri.Port):127.0.0.1" -H "x-amz-date: $stamp" -H "x-amz-content-sha256: $payload" -H "Authorization: AWS4-HMAC-SHA256 Credential=rustfsadmin/$scope, SignedHeaders=host;x-amz-content-sha256;x-amz-date, Signature=$signature" "$($uri.Scheme)://$($uri.Authority)/" 2>&1 | Out-String
+    if ($status.Trim() -ne '200') { throw "a signed ListBuckets through $($uri.Authority): $status" }
 }
 # One S3 request, signed with AWS Signature Version 4 and the credentials Kiln sets.
 function S3($method, $path, [byte[]] $body = @()) {
@@ -750,8 +769,12 @@ $script:beforeRedis = EnvHash
 $script:redisOp = ''; $script:mailOp = ''
 Check 'kiln env use redis-8.10 --cache --session --queue: old and new values shown, then journaled' {
     $out = Kiln env use redis-8.10 --project $shop --cache --session --queue --yes
-    Expect 'REDIS_CLIENT' $out
-    Expect 'composer require predis/predis' $out
+    # Only keys that change are shown (P4H-04): the cache store does; REDIS_CLIENT may not.
+    Expect 'CACHE_STORE' $out
+    # phpredis when the site's PHP loads it (P4G-04), else predis and how to add it.
+    $client = [regex]::Match((Get-Content $envFile -Raw), '(?m)^REDIS_CLIENT=(\w+)').Groups[1].Value
+    if ($client -eq 'predis') { Expect 'composer require predis/predis' $out }
+    elseif ($client -ne 'phpredis') { throw "REDIS_CLIENT is '$client'" }
     $script:redisOp = [regex]::Match($out, 'kiln undo (\d+)').Groups[1].Value
     if (-not $script:redisOp) { throw "no undo number in:`n$out" }
 }

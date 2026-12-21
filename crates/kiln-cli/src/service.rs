@@ -1073,7 +1073,7 @@ fn say_added(
 }
 
 /// `kiln service add <kind> [--version] [--name] [--port role=N] [--project]
-/// [--data-folder]`. Returns the instance's name.
+/// [--data-folder]`, started. Returns the instance's name.
 pub fn add(
     kind: &str,
     version: Option<&str>,
@@ -1081,6 +1081,20 @@ pub fn add(
     ports: &[String],
     project: Option<PathBuf>,
     chosen_folder: Option<&Path>,
+) -> Result<String, String> {
+    add_with(kind, version, name, ports, project, chosen_folder, true)
+}
+
+/// `kiln service add`, started or (`--stopped`) not: another queue worker for a site whose
+/// workers are stopped stays stopped with them (P4G-08).
+pub fn add_with(
+    kind: &str,
+    version: Option<&str>,
+    name: Option<&str>,
+    ports: &[String],
+    project: Option<PathBuf>,
+    chosen_folder: Option<&Path>,
+    start: bool,
 ) -> Result<String, String> {
     let provider = provider_of(kind)?;
     if chosen_folder.is_some() && provider.runs_in_project() {
@@ -1165,7 +1179,7 @@ pub fn add(
         kind: kind.to_owned(),
         version: version.clone(),
         ports: chosen,
-        enabled: true,
+        enabled: start,
         project: project.clone(),
         data_root,
     };
@@ -1174,6 +1188,10 @@ pub fn add(
     // for when it runs. A convenience, so a failure is reported, not fatal.
     if let Err(e) = attach_ui(provider, &record) {
         say!("Note: its web UI wasn't served as a site: {e}");
+    }
+    if !start {
+        say!("Added {name}, stopped: `kiln service start {name}` runs it.");
+        return Ok(name);
     }
     crate::out::step(&format!("Starting {name}"));
     if let Err(e) = apply(&store) {
@@ -1800,7 +1818,7 @@ fn has_files(dir: &Path) -> bool {
 /// proxy site Kiln serves it as ([ADR 0044]).
 ///
 /// [ADR 0044]: ../../../docs/adr/0044-service-web-uis.md
-fn ui_target(
+pub(crate) fn ui_target(
     provider: &dyn ServiceProvider,
     ports: &BTreeMap<String, u16>,
 ) -> Option<(&'static str, String)> {
