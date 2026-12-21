@@ -1487,3 +1487,13 @@ commits and PRs.
     `WaitForExit()`.
 - **Not fixed here:** `kiln share` (trycloudflare.com) and the Stripe listener's check
   depend on outside services and fail when those do.
+
+### I-106: The Laravel Redis check's SCAN failed under phpredis (fixed)
+
+- **Found:** PR #16's Scenario, 2026-12-21, once `env use redis` wrote
+  `REDIS_CLIENT=phpredis` (P4G-04).
+- **Cause:** the spike's check called the raw command, `command('scan', [0, ['match' => …]])`.
+  This is predis's argument shape. phpredis takes the pattern as a string, so it threw a
+  TypeError. Laravel itself goes through the connection's `scan($cursor, $options)`, which
+  both clients implement. The bug was in the check, not in Kiln or Laravel.
+- **Fix:** the check calls `$redis->scan(0, [...])`, as Laravel does.
