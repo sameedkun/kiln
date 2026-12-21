@@ -323,8 +323,11 @@ function Client($instance, $database, $commands) {
     $in = Join-Path $dir 'client-in.txt'; $out = Join-Path $dir 'client-out.txt'
     [IO.File]::WriteAllText($in, $commands + "`n")
     $arguments = @('db', $instance) + @($database | Where-Object { $null -ne $_ })
-    Start-Process $Kiln -ArgumentList $arguments -RedirectStandardInput $in -RedirectStandardOutput $out `
-        -NoNewWindow -Wait
+    # -PassThru and WaitForExit, not -Wait: Windows PowerShell's -Wait throws "the process has
+    # exited" when the program ends before it is attached to (I-105).
+    $process = Start-Process $Kiln -ArgumentList $arguments -RedirectStandardInput $in `
+        -RedirectStandardOutput $out -NoNewWindow -PassThru
+    $process.WaitForExit()
     [IO.File]::ReadAllText($out)
 }
 $script:redisPort = 0

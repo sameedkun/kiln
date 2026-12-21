@@ -1471,3 +1471,19 @@ commits and PRs.
   - The profile check sent `XDEBUG_SESSION`, which starts step debugging only. Profiling
     needs `XDEBUG_TRIGGER`, which the web server now routes along with `XDEBUG_PROFILE` and
     `XDEBUG_TRACE`.
+
+### I-105: Nightly CI red: serde 1.0.229 yanked, and a Redis check's own race (fixed)
+
+- **Found:** the nightly runs on 9f2e4bf, 2026-12-15 to 2026-12-21, with no code change
+  since 2026-12-07.
+- **Causes:**
+  - serde, serde_core and serde_derive 1.0.229 were yanked from crates.io, so cargo-deny's
+    advisories check failed on both lockfiles (the workspace's and the desktop app's). Both
+    now lock 1.0.230; nothing else was updated. Dependabot's grouped bump (18 crates) failed
+    its tests and was left alone.
+  - The Scenario's Redis client helper ran `kiln db` with `Start-Process -Wait`. Windows
+    PowerShell's `-Wait` throws "the process has exited" when the program ends before it
+    is attached to, which `kiln db redis-8.10` sometimes does. It now uses `-PassThru` and
+    `WaitForExit()`.
+- **Not fixed here:** `kiln share` (trycloudflare.com) and the Stripe listener's check
+  depend on outside services and fail when those do.
