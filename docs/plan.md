@@ -377,7 +377,7 @@ finding.
 
 | ID | What the user saw | Cause | Fix |
 |---|---|---|---|
-| P4H-01 | A new site "refused to connect", over HTTP and HTTPS | The web server was stopped (`kiln web stop` before a rebuild). Kiln restarts it only after a crash, never after a stop, and the app didn't say it was stopped | Home and Sites say "The web server is stopped", with Start |
+| P4H-01 | A new site "refused to connect", over HTTP and HTTPS | The web server was stopped (`kiln web stop` before a rebuild). Kiln restarts it only after a crash, never after a stop, and the app didn't say it was stopped | Opening the app starts a stopped web server, as Herd does (the user chose it): a `kiln web stop` lasts until the app opens again. While it's stopped, Home and Sites say so, with Start |
 | P4H-02 | Doctor: "Each says what to run in a terminal" | Only a site's own check could run its fixes | A Fix button for every fix that is a Kiln command; those that ask first show their preview |
 | P4H-03 | Doctor: `php` is Herd's, `node` is Program Files' (both "Check") | Another PHP or Node first on PATH was a warning, though it's the user's choice | A note; PHP's has Fix (`kiln shims install` puts Kiln's first) |
 | P4H-04 | "Point at redis-8.10?" lists 7 keys, 4 of them before = after | The preview listed every key it would set | Only the keys that change |

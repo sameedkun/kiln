@@ -22,8 +22,9 @@ export function mainPort(i: Instance): number | undefined {
   return i.main_port ?? Object.values(i.ports)[0];
 }
 
-/** The web server stopped (`kiln web stop`, or Stop in the tray): no site answers until it starts, and Kiln
- * doesn't start it again by itself, so say so where sites are (the fifth run's point 1). */
+/** The web server stopped (`kiln web stop`, or Stop in the tray): no site answers until it starts. The app
+ * starts it when it opens; until then, or after a stop while it's open, say so where sites are (the fifth
+ * run's point 1). */
 export function WebStopped() {
   const setup = useRead<SetupStatus>("setup.status");
   const { run } = useChanges();
