@@ -230,11 +230,17 @@ host these VMs.
   - After a host restart the VM's address changes. Find it by its MAC, and check that its
     host key matches the one in `known_hosts` before adding the new address.
 - **On CI (Windows, ADR 0039):** `.github/workflows/scenario.yml` runs
-  `tests/ci/windows-services.ps1 -Kiln <kiln.exe>` on `windows-latest` on every push to
-  `main`: services, ports, data and uninstall, with the VM's snapshot before and after. Its
-  log and snapshots are kept as the run's `windows-scenario` artifact. There's no desktop
-  and no Herd, so Herd coexistence and the certificate dialog are checked by hand before a
-  release, on a developer machine that runs Herd.
+  `tests/ci/windows-services.ps1 -Kiln <kiln.exe>` on `windows-latest` on every pull request
+  and push to `main` that touches what it exercises: services, ports, data and uninstall, with
+  the VM's snapshot before and after. Its log and snapshots are kept as the run's
+  `windows-scenario` artifact. There's no desktop and no Herd, so Herd coexistence and the
+  certificate dialog are checked by hand before a release, on a developer machine that runs
+  Herd.
+- **Merging:** changes go through a pull request. `main` requires CI's jobs and "scenario
+  passed" (the Scenario's last job, which passes when a PR has nothing for it to test), and
+  each PR is set to auto-merge (squash), so it lands once they pass. A Scenario failure from
+  an outside service (`kiln share`'s trycloudflare.com, Stripe) holds the merge until that
+  job is re-run.
 - **Windows:** `tests/vm/windows/run.ps1 -Bin <folder>` from an elevated PowerShell (Hyper-V).
   - Build the binaries first, with the C runtime linked in:
     `$env:RUSTFLAGS='-C target-feature=+crt-static'; cargo build --release --target-dir target\vm-win`.
