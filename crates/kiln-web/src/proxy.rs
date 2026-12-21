@@ -13,6 +13,10 @@ pub struct ProxyTarget {
     /// `localhost`, an IPv4 loopback address, or `::1` (without brackets).
     pub host: String,
     pub port: u16,
+    /// Pass the site's own name as `Host` instead of the target's `host:port`: for a
+    /// service console that checks requests signed for the name in the browser, such as
+    /// RustFS's (I-107). Dev servers such as Vite need their own address, so it's off by default.
+    pub keep_host: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -82,6 +86,7 @@ impl ProxyTarget {
             https,
             host: host.to_owned(),
             port,
+            keep_host: false,
         })
     }
 

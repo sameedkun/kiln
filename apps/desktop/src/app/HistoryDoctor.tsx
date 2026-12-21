@@ -84,6 +84,14 @@ export function HistoryPage() {
 export const statusOf: Record<Finding["status"], StatusState> = { ok: "running", info: "stopped", warn: "attention", fail: "failed" };
 export const statusWord: Record<Finding["status"], string> = { ok: "OK", info: "Note", warn: "Check", fail: "Problem" };
 
+/** Commands that ask before changing anything (the daemon's allow-list marks them): the app shows their preview. */
+const previewed = [["init"], ["env", "use"], ["undo"], ["ca", "trust"], ["hosts", "sync"], ["dns", "on"], ["dns", "off"], ["shims", "install"]];
+
+/** How the app runs a finding's fix: through its preview, or after asking in words. */
+export function fixWay(run: string[]): "preview" | "ask" {
+  return previewed.some((p) => p.every((w, i) => run[i] === w)) ? "preview" : "ask";
+}
+
 /** Findings grouped by area, in the doctor's order. */
 export function byArea(findings: Finding[]): [string, Finding[]][] {
   const groups = new Map<string, Finding[]>();
@@ -94,6 +102,15 @@ export function byArea(findings: Finding[]): [string, Finding[]][] {
 // Doctor (ADR 0058 §4): `kiln doctor`'s findings, problems first, each with its fix.
 export function DoctorPage() {
   const report = useRead<DoctorReport>("doctor.report");
+  const { run, confirm } = useChanges();
+  // A fix that is a Kiln command runs from here (the fifth run's point 2): one that asks
+  // first shows its preview; the rest just run, and the report reloads when state changes.
+  const fix = (f: Finding) => {
+    if (!f.run) return;
+    const command = `kiln ${f.run.join(" ")}`;
+    if (fixWay(f.run) === "preview") confirm(`Run ${command}?`, f.run, `Ran ${command}.`);
+    else void run(f.run, `Ran ${command}.`).then(() => report.reload());
+  };
   const [everything, setEverything] = useState(false);
   const findings = report.data?.findings ?? [];
   const problems = findings.filter((f) => f.status === "fail" || f.status === "warn");
@@ -114,14 +131,14 @@ export function DoctorPage() {
         {report.data
           ? problems.length === 0
             ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
-            : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look. Each says what to run in a terminal.`
+            : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look. Fix runs Kiln's fix; the others say what to do.`
           : "Checking Kiln, its ports, the web server, PHP, sites, the hosts file and services…"}
       </p>
       {report.error && <p className="m-0 px-1 text-[13px] text-text-2">{report.error}</p>}
       {byArea(shown).map(([area, group]) => (
         <Section key={area} title={area}>
           {group.map((f, i) => (
-            <Row key={`${area}-${i}`} columns="110px 1fr">
+            <Row key={`${area}-${i}`} columns="110px 1fr auto">
               <Status state={statusOf[f.status]} label={statusWord[f.status]} />
               <span>
                 <span className="text-[13px]">{f.message}</span>
@@ -131,6 +148,13 @@ export function DoctorPage() {
                   </span>
                 )}
               </span>
+              {f.run && f.status !== "ok" ? (
+                <Button size="sm" onClick={() => fix(f)}>
+                  Fix
+                </Button>
+              ) : (
+                <span />
+              )}
             </Row>
           ))}
         </Section>

@@ -449,6 +449,12 @@ pub trait ServiceProvider: Sync {
         None
     }
 
+    /// Whether the web UI must see its `.test` name as `Host`: a console that signs requests
+    /// for the name in the browser fails when the proxy hands it `127.0.0.1:<port>` (I-107).
+    fn web_ui_keeps_host(&self) -> bool {
+        false
+    }
+
     /// The service's own tool writing `database`, or every database, as SQL to standard
     /// output ([ADR 0049] §1): `mysqldump`, `pg_dump`. None for kinds without one.
     ///

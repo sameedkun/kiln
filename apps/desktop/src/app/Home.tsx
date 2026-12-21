@@ -6,7 +6,7 @@ import { Page } from "../components/Page";
 import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Status, type StatusState } from "../components/Status";
 import { Tag } from "../components/Tag";
-import { isDevProcess, type HistoryList, type Instance, type ServicesList, type SitesList } from "./api";
+import { isDevProcess, type HistoryList, type Instance, type ServicesList, type SetupStatus, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 
@@ -20,6 +20,27 @@ export function serviceState(i: Instance): StatusState {
 
 export function mainPort(i: Instance): number | undefined {
   return i.main_port ?? Object.values(i.ports)[0];
+}
+
+/** The web server stopped (`kiln web stop`, or Stop in the tray): no site answers until it starts, and Kiln
+ * doesn't start it again by itself, so say so where sites are (the fifth run's point 1). */
+export function WebStopped() {
+  const setup = useRead<SetupStatus>("setup.status");
+  const { run } = useChanges();
+  if (!setup.data?.web.installed || setup.data.web.running) return null;
+  return (
+    <Notice
+      tone="attention"
+      title="The web server is stopped"
+      actions={
+        <Button variant="ink" icon={<Play16Filled />} onClick={() => run(["web", "start"], "The web server is running.")}>
+          Start it
+        </Button>
+      }
+    >
+      No site answers until it runs.
+    </Notice>
+  );
 }
 
 const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
@@ -40,6 +61,7 @@ export function Home({ go }: { go: (page: string) => void }) {
 
   return (
     <Page title="Home">
+      <WebStopped />
       {down.length > 0 && (
         <Notice
           tone="attention"

@@ -406,6 +406,10 @@ describe("a site's checks (ADR 0081)", async () => {
     expect(fixWay(["env", "use", "mysql-8.4", "--project", "C:\code\shop"])).toBe("preview");
     expect(fixWay(["service", "start", "mysql-8.4"])).toBe("ask");
     expect(fixWay(["db", "create", "mysql-8.4", "shop"])).toBe("ask");
+    // The doctor's fixes: those that ask first show their preview, the rest just run.
+    expect(fixWay(["shims", "install"])).toBe("preview");
+    expect(fixWay(["hosts", "sync"])).toBe("preview");
+    expect(fixWay(["web", "start"])).toBe("ask");
   });
   it("puts problems first, keeping the doctor's order otherwise", () => {
     const f = (message: string, status: "ok" | "info" | "warn" | "fail") => ({ area: "project", status, message });
@@ -469,12 +473,15 @@ describe("how a site's command ended (ADR 0084)", async () => {
 });
 
 describe("the fourth run's wording (P4G-08, P4G-09)", async () => {
-  const { workersText } = await import("./SitePage");
+  const { workersText, toggledText } = await import("./SitePage");
   const { signIn } = await import("./ServicePage");
   it("says a stopped queue's new worker waits for Start", () => {
     expect(workersText("blatui.test", 2, true)).toBe("blatui.test runs 2 queue workers now.");
     expect(workersText("blatui.test", 2, false)).toBe("blatui.test has 2 queue workers, stopped: Start runs them.");
     expect(workersText("blatui.test", 1, false)).toContain("1 queue worker,");
+    // Start on two workers: one toast, not one each (the fifth run's point 9).
+    expect(toggledText("Started", ["queue-blatui", "queue-blatui-2"], "queue worker", "blatui.test")).toBe("Started blatui.test's 2 queue workers.");
+    expect(toggledText("Stopped", ["queue-blatui"], "queue worker", "blatui.test")).toBe("Stopped queue-blatui.");
   });
   it("shows a console's sign-in only where the keys are its login", () => {
     expect(signIn([["AWS_ACCESS_KEY_ID", "rustfsadmin"], ["AWS_SECRET_ACCESS_KEY", "rustfsadmin"]])).toEqual([["Console sign-in", "rustfsadmin / rustfsadmin"]]);
