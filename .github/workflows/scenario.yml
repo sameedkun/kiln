@@ -15,6 +15,10 @@ on:
       - "tests/ci/**"
       - "tests/vm/windows/**"
       - ".github/workflows/scenario.yml"
+  # Every pull request, so `main` can require it before a merge (auto-merge waits for it). A
+  # PR that touches none of the paths above skips the Windows jobs, and "scenario passed"
+  # still answers: a paths filter here would leave that required check pending for ever.
+  pull_request:
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
@@ -30,8 +34,33 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # On a pull request, whether it changes anything the scenario exercises (the push paths).
+  changes:
+    name: what the scenario covers
+    runs-on: ubuntu-latest
+    outputs:
+      run: ${{ steps.diff.outputs.run }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - id: diff
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.base_ref }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(crates/|Cargo\.(toml|lock)$|tests/ci/|tests/vm/windows/|\.github/workflows/scenario\.yml$)'; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+
   windows:
     name: services, uninstall --${{ matrix.uninstall }} (windows-latest)
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     # Both endings of a run: the data kept in the home folder, or deleted with Kiln (P3-12).
@@ -52,3 +81,18 @@ jobs:
         with:
           name: windows-scenario-${{ matrix.uninstall }}
           path: ${{ runner.temp }}/kiln-ci
+
+  # The one check `main` requires of this workflow: both Windows jobs passed, or a pull request
+  # had nothing for them to test.
+  done:
+    name: scenario passed
+    needs: [changes, windows]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          CHANGES: ${{ needs.changes.result }}
+          WINDOWS: ${{ needs.windows.result }}
+        run: |
+          echo "changes: $CHANGES, windows: $WINDOWS"
+          [ "$CHANGES" = "success" ] && { [ "$WINDOWS" = "success" ] || [ "$WINDOWS" = "skipped" ]; }
