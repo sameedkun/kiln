@@ -1496,4 +1496,5 @@ commits and PRs.
   This is predis's argument shape. phpredis takes the pattern as a string, so it threw a
   TypeError. Laravel itself goes through the connection's `scan($cursor, $options)`, which
   both clients implement. The bug was in the check, not in Kiln or Laravel.
-- **Fix:** the check calls `$redis->scan(0, [...])`, as Laravel does.
+- **Fix:** the check calls the connection's `scan()`, as Laravel does, starting from a null
+  cursor under phpredis: phpredis reads a cursor of 0 as "the scan is done" and returns false.
