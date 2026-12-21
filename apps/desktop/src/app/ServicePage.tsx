@@ -160,6 +160,14 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
   );
 }
 
+/** How to sign in to a service's console, for one whose keys are its login (RustFS's S3 keys). */
+export function signIn(env: [string, string][]): [string, string][] {
+  const value = (key: string) => env.find(([k]) => k === key)?.[1];
+  const user = value("AWS_ACCESS_KEY_ID");
+  const secret = value("AWS_SECRET_ACCESS_KEY");
+  return user && secret ? [["Console sign-in", `${user} / ${secret}`]] : [];
+}
+
 function ServiceOverview({ instance: i, go }: { instance: Instance; go: (page: string) => void }) {
   const facts: [string, string][] = [
     ["Kind", i.kind],
@@ -167,6 +175,8 @@ function ServiceOverview({ instance: i, go }: { instance: Instance; go: (page: s
     ...Object.entries(i.ports).map(([role, port]): [string, string] => [`Port (${role})`, `127.0.0.1:${port}`]),
     ...(i.project ? [["Runs in", i.project] as [string, string]] : []),
     ["Starts", i.enabled ? "with Kiln's services" : "only when started"],
+    // RustFS's console asks for its keys, which were only .env values (P4G-09).
+    ...signIn(i.env),
   ];
   return (
     <>

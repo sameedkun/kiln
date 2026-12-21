@@ -222,7 +222,7 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
                 })
               }
             >
-              {status?.ca.exists ? "Trust it…" : "Set up HTTPS…"}
+              {busy ? "Working…" : status?.ca.exists ? "Trust it…" : "Set up HTTPS…"}
             </Button>
           )}
         </>
@@ -263,7 +263,8 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
                 const folder = await pickFolder("Choose a project folder");
                 // The same check as the Sites page: nothing a command line could misread.
                 const name = siteName(folder?.split(/[\\/]/).filter(Boolean).pop()?.replace(/[^A-Za-z0-9-]/g, "-") ?? "");
-                if (folder && name) work(() => run(["link", name, "--path", folder], null));
+                // Over HTTPS once Kiln's CA is trusted: browsers try https:// first (P4G-02).
+                if (folder && name) work(() => run(["link", name, "--path", folder, ...(status?.ca.trusted ? ["--secure"] : [])], null));
               }}
             >
               Link one project…

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { call, daemonState, message, onDaemon, onEvent, onReconnected, type DaemonState } from "./api";
+import { call, daemonState, message, onDaemon, onEvent, onReconnected, type DaemonState, type SetupStatus } from "./api";
 
 export interface Read<T> {
   data?: T;
@@ -32,6 +32,14 @@ export function useRead<T>(method: string | null, params?: unknown): Read<T> {
     };
   }, [load]);
   return { ...state, reload: load };
+}
+
+/**
+ * Whether a new site starts on HTTPS: once Windows trusts Kiln's CA (P4G-02). Browsers try
+ * `https://` first for a typed name, so a plain-HTTP site looked broken there.
+ */
+export function useHttpsByDefault(): boolean {
+  return useRead<SetupStatus>("setup.status").data?.ca.trusted === true;
 }
 
 /** Whether `kilnd` answers, as the app's Rust side sees it. */

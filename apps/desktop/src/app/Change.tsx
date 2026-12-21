@@ -65,6 +65,12 @@ export function changesNothing(events: JobEvent[]): boolean {
   return events.filter((e) => e.type === "preview").every((e) => (e.changes ?? []).every((c) => c.before === c.after));
 }
 
+/** What a preview that changes nothing found, in its own words, for the toast in place of a dialog. */
+export function nothingText(events: JobEvent[]): string {
+  const said = events.filter((e) => e.type === "note" && e.text?.trim() && e.text.trim() !== "Nothing was changed.").map((e) => e.text!.trim());
+  return said.length ? said.join(" ") : "Nothing needs changing.";
+}
+
 /** A value that is a list: the hosts block's lines, or a PATH's entries. */
 function listOf(c: Preview): string | null {
   const text = `${c.before ?? ""}${c.after ?? ""}`;
@@ -243,17 +249,24 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     const events: JobEvent[] = [];
     setAsk({ title, args, done, events, phase: "previewing" });
     runJob(args, "preview", (e) => events.push(e))
-      .then((end) =>
+      .then((end) => {
+        // A change of nothing gets no dialog, only what the command found ("… already points
+        // at mysql-9.7."): the fourth run's wiring dialog offered a Confirm that couldn't be pressed.
+        if (end.ok && (!end.needs_confirmation || changesNothing(events))) {
+          setAsk((a) => (a && a.args === args ? null : a));
+          toast({ message: nothingText(events) });
+          return;
+        }
         setAsk((a) =>
           a && a.args === args
-            ? end.needs_confirmation && !changesNothing(events)
+            ? end.needs_confirmation
               ? { ...a, events: [...events], phase: "ready" }
-              : { ...a, events: [...events], phase: "ready", error: end.ok ? "Nothing needs changing." : end.last.message }
+              : { ...a, events: [...events], phase: "ready", error: end.last.message }
             : a,
-        ),
-      )
+        );
+      })
       .catch((e) => setAsk((a) => (a ? { ...a, phase: "ready", error: message(e) } : a)));
-  }, []);
+  }, [toast]);
 
   // The dialog stays open while it works, with "Working…" in its button; a failure is shown
   // in it, and the outcome's toast once it has closed.

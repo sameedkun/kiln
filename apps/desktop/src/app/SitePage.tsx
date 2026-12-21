@@ -420,7 +420,7 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
                     variant="quiet"
                     aria-label="One worker fewer"
                     disabled={!last}
-                    onClick={() => last && run(["service", "remove", last.name], `${site.host} runs ${all.length - 1} queue worker${all.length - 1 === 1 ? "" : "s"} now.`)}
+                    onClick={() => last && run(["service", "remove", last.name], workersText(site.host, all.length - 1, instance.enabled))}
                   >
                     −
                   </Button>
@@ -429,7 +429,11 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
                     variant="quiet"
                     aria-label="One more worker"
                     disabled={!next}
-                    onClick={() => next && run(["service", "add", "queue", "--project", site.project, "--name", next], `${site.host} runs ${all.length + 1} queue workers now.`)}
+                    // A stopped group stays stopped: the new worker starts with the others (P4G-08).
+                    onClick={() =>
+                      next &&
+                      run(["service", "add", "queue", "--project", site.project, "--name", next, ...(instance.enabled ? [] : ["--stopped"])], workersText(site.host, all.length + 1, instance.enabled))
+                    }
                   >
                     +
                   </Button>
@@ -453,6 +457,12 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
       })}
     </Section>
   );
+}
+
+/** What a change of the queue's worker count did: run now, or kept for its next start. */
+export function workersText(host: string, count: number, running: boolean): string {
+  const workers = `${count} queue worker${count === 1 ? "" : "s"}`;
+  return running ? `${host} runs ${workers} now.` : `${host} has ${workers}, stopped: Start runs them.`;
 }
 
 /** The hour labels under the day's chart: every sixth hour, as a clock time. */

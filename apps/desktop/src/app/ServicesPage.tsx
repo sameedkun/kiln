@@ -292,9 +292,11 @@ export function JobDialog({
             disabled={!ready || busy}
             onClick={async () => {
               setBusy(true);
-              await work();
+              const ok = await work();
               setBusy(false);
-              onClose();
+              // A failure keeps the dialog open, its error shown in it (P4G-06): closing put
+              // Reverb's long error in a toast that filled the window.
+              if (ok !== false) onClose();
             }}
           >
             {busy ? "Working…" : action}
@@ -364,8 +366,9 @@ function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void 
       {kind && !kind.runs_in_project && (
         // The licence level with the select box, not with its label (the third run's point 10).
         <div className="mt-4 flex items-end gap-4">
-          <Select label="Version" value={version} onChange={(e) => setVersion(e.target.value)} options={kind.versions.map((v) => ({ value: v, label: v }))} />
-          <span className="flex h-8 items-center text-xs text-text-3">{kind.license}</span>
+          {/* The select keeps its width: a long licence squeezed "8.10.3" to "8" (P4G-10). */}
+          <Select label="Version" className="w-[120px] shrink-0" value={version} onChange={(e) => setVersion(e.target.value)} options={kind.versions.map((v) => ({ value: v, label: v }))} />
+          <span className="flex min-h-8 min-w-0 items-center text-xs text-text-3">{kind.license}</span>
         </div>
       )}
       {kind && !kind.runs_in_project && usual && (

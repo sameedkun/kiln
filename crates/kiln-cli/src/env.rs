@@ -299,9 +299,77 @@ fn with_external_login(name: &str, mut keys: Vec<(String, String)>) -> Vec<(Stri
     keys
 }
 
+/// The Redis client a site's PHP can use (P4G-04): phpredis, which every PHP Kiln installs
+/// comes with (ADR 0072), when that PHP loads it; predis, a Composer package, otherwise.
+fn redis_client(project: &Path) -> &'static str {
+    let loaded = crate::web::open_store()
+        .ok()
+        .and_then(|store| kiln_runtime::php_for_dir(&store, project).ok())
+        .and_then(|found| found.php.php)
+        .and_then(|php| crate::ext::modules(&php).ok())
+        .is_some_and(|(modules, _)| modules.iter().any(|m| m.eq_ignore_ascii_case("redis")));
+    if loaded { "phpredis" } else { "predis" }
+}
+
+/// For a Redis instance, `REDIS_CLIENT` set to the client the site's PHP can use, and that
+/// client; other kinds' keys as they are.
+fn with_redis_client(
+    kind: &str,
+    project: &Path,
+    mut keys: Vec<(String, String)>,
+) -> (Vec<(String, String)>, Option<&'static str>) {
+    let client = (kind == "redis").then(|| redis_client(project));
+    if let Some(client) = client {
+        for (key, value) in &mut keys {
+            if key == "REDIS_CLIENT" {
+                client.clone_into(value);
+            }
+        }
+    }
+    (keys, client)
+}
+
+/// Whether `database` is on the instance already; `None` when that can't be read.
+fn database_exists(
+    provider: &dyn kiln_services::ServiceProvider,
+    dirs: &kiln_services::InstanceDirs,
+    ports: &std::collections::BTreeMap<String, u16>,
+    database: &str,
+) -> Option<bool> {
+    match provider.list_databases(dirs, ports)? {
+        Ok(list) => Some(list.iter().any(|(n, _)| n.eq_ignore_ascii_case(database))),
+        Err(_) => None,
+    }
+}
+
+/// With the `.env` already right, whether to go on and make the database: not when it is
+/// there, and only when asked otherwise. Making it is a change too, which the app's preview
+/// made unasked (P4G-05). A stopped instance goes on, to the error that says to start it.
+fn database_wanted(
+    provider: &dyn kiln_services::ServiceProvider,
+    dirs: &kiln_services::InstanceDirs,
+    record: &kiln_state::ServiceRecord,
+    database: Option<&str>,
+    yes: bool,
+) -> bool {
+    let Some(db) = database.filter(|_| record.enabled) else {
+        return true;
+    };
+    let name = &record.name;
+    if database_exists(provider, dirs, &record.ports, db) == Some(true) {
+        say!("The database {db} is already on {name}.");
+        return false;
+    }
+    if !yes && !crate::apply::confirm(&format!("Create the database {db} on {name}?")) {
+        say!("Nothing was changed.");
+        return false;
+    }
+    true
+}
+
 /// What the project may still need after the change.
-fn notes(kind: &str, project: &Path, drivers: bool) {
-    if kind == "redis"
+fn notes(client: Option<&str>, project: &Path, drivers: bool) {
+    if client == Some("predis")
         && !project
             .join("vendor")
             .join("predis")
@@ -369,7 +437,7 @@ pub fn use_instance(
         Target::Bedrock(_) => wordpress_keys(provider, &record, database.as_deref(), true)?,
         Target::WpConfig(_) => wordpress_keys(provider, &record, database.as_deref(), false)?,
     };
-    let keys = with_external_login(name, keys);
+    let (keys, client) = with_redis_client(&record.kind, &project, with_external_login(name, keys));
     let text =
         std::fs::read_to_string(&env).map_err(|e| format!("cannot read {}: {e}", env.display()))?;
     let current = |k: &str| match &target {
@@ -389,6 +457,9 @@ pub fn use_instance(
     };
     if unchanged {
         say!("{} already points at {name}.", env.display());
+        if !database_wanted(provider, &dirs, &record, database.as_deref(), yes) {
+            return Ok(None);
+        }
     } else {
         crate::apply::print_preview(&op.preview().map_err(|e| e.to_string())?, "(not set)");
         if !yes && !crate::apply::confirm(&format!("Point this project at {name}?")) {
@@ -420,7 +491,7 @@ pub fn use_instance(
             .unwrap_or_default()
     );
     match &target {
-        Target::Laravel(_) => notes(&record.kind, &project, !drivers.is_empty()),
+        Target::Laravel(_) => notes(client, &project, !drivers.is_empty()),
         Target::WpConfig(_) if record.kind == "redis" => say!(
             "WordPress uses these with the Redis Object Cache plugin: install and enable it in WordPress (Kiln doesn't)."
         ),

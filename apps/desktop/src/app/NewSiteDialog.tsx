@@ -6,7 +6,7 @@ import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
 import { pickFolder, siteName, type PhpList, type ServicesList } from "./api";
 import { useChanges } from "./Change";
-import { useRead } from "./hooks";
+import { useHttpsByDefault, useRead } from "./hooks";
 
 /** Kiln's templates, as `kiln new --template` takes them (ADR 0070); the default first. */
 export const templates: { id: string; what: string }[] = [
@@ -58,13 +58,16 @@ export function newArgs(o: { name: string; template: string; folder: string; php
 export function NewSiteDialog({ folders, onClose }: { folders: string[]; onClose: () => void }) {
   const php = useRead<PhpList>("php.list");
   const services = useRead<ServicesList>("services.list");
+  const httpsDefault = useHttpsByDefault();
   const { run } = useChanges();
   const [name, setName] = useState("");
   const [framework, setFramework] = useState("laravel");
   const [kit, setKit] = useState("");
   const [folder, setFolder] = useState(folders[0] ?? "");
   const [version, setVersion] = useState("");
-  const [secure, setSecure] = useState(false);
+  // HTTPS unless turned off, once Kiln's CA is trusted (P4G-02).
+  const [chosenSecure, setSecure] = useState<boolean | null>(null);
+  const secure = chosenSecure ?? httpsDefault;
   const [db, setDb] = useState("");
   const [busy, setBusy] = useState(false);
   const valid = name ? siteName(name) : null;

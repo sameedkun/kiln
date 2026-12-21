@@ -301,6 +301,16 @@ describe("fixes from the user's run (P4C-01)", async () => {
     expect(changesNothing(preview("127.0.0.1 a.test", "127.0.0.1 a.test\n127.0.0.1 b.test"))).toBe(false);
   });
 
+  it("says what a change of nothing found, instead of a dialog (P4G-05)", async () => {
+    const { nothingText } = await import("./Change");
+    const note = (text: string) => ({ type: "note" as const, text });
+    expect(nothingText([note("D:\\Code\\blatui\\.env already points at mysql-9.7."), note("The database blatui is already on mysql-9.7.")])).toBe(
+      "D:\\Code\\blatui\\.env already points at mysql-9.7. The database blatui is already on mysql-9.7.",
+    );
+    expect(nothingText([note("Nothing was changed.")])).toBe("Nothing needs changing.");
+    expect(nothingText([])).toBe("Nothing needs changing.");
+  });
+
   it("shows a list's change as what it adds and removes", async () => {
     const { listChange } = await import("./Change");
     const path = listChange({ target: "HKCU\\Environment\\Path (your user PATH)", before: "C:\\a;C:\\b", after: "C:\\kiln\\shims;C:\\a;C:\\b" });
@@ -451,6 +461,24 @@ describe("how a site's command ended (ADR 0084)", async () => {
     expect(endText({ ok: true, last: { type: "result" } })).toEqual({ tone: "ok", text: "Done (exit code 0)." });
     expect(endText({ ok: false, last: { type: "error", message: "stopped" } })).toEqual({ tone: "neutral", text: "Stopped." });
     expect(endText({ ok: false, last: { type: "error", message: "`artisan test` exited with code 1" } }).tone).toBe("bad");
+  });
+  it("doesn't repeat the command shown beside it (P4G-03)", () => {
+    expect(endText({ ok: false, last: { type: "error", message: "`artisan optimize:clear` exited with code 1" } })).toEqual({ tone: "bad", text: "Failed (exit code 1)." });
+    expect(endText({ ok: false, last: { type: "error", message: "no PHP for shop.test" } }).text).toBe("no PHP for shop.test");
+  });
+});
+
+describe("the fourth run's wording (P4G-08, P4G-09)", async () => {
+  const { workersText } = await import("./SitePage");
+  const { signIn } = await import("./ServicePage");
+  it("says a stopped queue's new worker waits for Start", () => {
+    expect(workersText("blatui.test", 2, true)).toBe("blatui.test runs 2 queue workers now.");
+    expect(workersText("blatui.test", 2, false)).toBe("blatui.test has 2 queue workers, stopped: Start runs them.");
+    expect(workersText("blatui.test", 1, false)).toContain("1 queue worker,");
+  });
+  it("shows a console's sign-in only where the keys are its login", () => {
+    expect(signIn([["AWS_ACCESS_KEY_ID", "rustfsadmin"], ["AWS_SECRET_ACCESS_KEY", "rustfsadmin"]])).toEqual([["Console sign-in", "rustfsadmin / rustfsadmin"]]);
+    expect(signIn([["REDIS_HOST", "127.0.0.1"]])).toEqual([]);
   });
 });
 

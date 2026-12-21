@@ -41,6 +41,8 @@ export function useDismissToast() {
 }
 
 const SHOWN_FOR_MS = 6000;
+/** Longer than this, a message wraps in a box rather than a pill. */
+const LONG = 90;
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<Shown[]>([]);
@@ -94,13 +96,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
     }
   });
 
-  const items = visible.map((t) => (
+  // A long message (an error that explains itself) wraps in a box of three lines at most, its
+  // whole text on hover, instead of stretching the pill (P4G-06).
+  const items = visible.map((t) => {
+    const long = t.message.length > LONG;
+    return (
     <div
       key={t.id}
-      className={`backdrop pop-frame pointer-events-auto flex min-h-11 animate-[rise_.16s_var(--ease-out)] items-center gap-3 rounded-full py-1.5 pl-[18px] text-[13px] ${t.action ? "pr-1.5" : "pr-[18px]"}`}
+      className={`backdrop pop-frame pointer-events-auto flex min-h-11 animate-[rise_.16s_var(--ease-out)] items-center gap-3 pl-[18px] text-[13px] ${long ? "rounded-2xl py-2.5" : "rounded-full py-1.5"} ${t.action ? "pr-1.5" : "pr-[18px]"}`}
     >
       {t.sticky && <span aria-hidden className="size-3 shrink-0 animate-spin rounded-full border-2 border-text-3 border-t-ember" />}
-      <span>{t.message}</span>
+      <span className={long ? "line-clamp-3 break-words" : undefined} title={long ? t.message : undefined}>
+        {t.message}
+      </span>
       {t.action && (
         <button
           type="button"
@@ -114,7 +122,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         </button>
       )}
     </div>
-  ));
+    );
+  });
 
   return (
     <Context.Provider value={value}>

@@ -751,7 +751,10 @@ $script:redisOp = ''; $script:mailOp = ''
 Check 'kiln env use redis-8.10 --cache --session --queue: old and new values shown, then journaled' {
     $out = Kiln env use redis-8.10 --project $shop --cache --session --queue --yes
     Expect 'REDIS_CLIENT' $out
-    Expect 'composer require predis/predis' $out
+    # phpredis when the site's PHP loads it (P4G-04), else predis and how to add it.
+    $client = [regex]::Match((Get-Content $envFile -Raw), '(?m)^REDIS_CLIENT=(\w+)').Groups[1].Value
+    if ($client -eq 'predis') { Expect 'composer require predis/predis' $out }
+    elseif ($client -ne 'phpredis') { throw "REDIS_CLIENT is '$client'" }
     $script:redisOp = [regex]::Match($out, 'kiln undo (\d+)').Groups[1].Value
     if (-not $script:redisOp) { throw "no undo number in:`n$out" }
 }

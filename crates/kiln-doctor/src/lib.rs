@@ -243,6 +243,9 @@ pub struct SiteFacts {
     pub project_warnings: Vec<String>,
     /// Names in Kiln's hosts block that are no longer sites.
     pub stale_hosts: Vec<String>,
+    /// Kiln answers every name under its TLD itself (ADR 0078), so the hosts file isn't
+    /// needed for a site's name.
+    pub kiln_answers_names: bool,
 }
 
 /// How a Linux machine resolves names ([ADR 0020] §2).
@@ -601,10 +604,12 @@ fn sites(facts: &SiteFacts) -> Vec<Finding> {
 fn dns(facts: &SiteFacts, resolver: Option<&ResolverFacts>) -> Vec<Finding> {
     let area = Area::Dns;
     let mut out = Vec::new();
+    // With Kiln answering names (ADR 0078), a name outside the hosts file is expected: the
+    // fourth run's doctor asked for `kiln hosts sync` while every site worked.
     let missing: Vec<&str> = facts
         .sites
         .iter()
-        .filter(|s| !s.in_hosts_block)
+        .filter(|s| !facts.kiln_answers_names && !s.in_hosts_block)
         .map(|s| s.host.as_str())
         .collect();
     if !missing.is_empty() {
@@ -617,12 +622,20 @@ fn dns(facts: &SiteFacts, resolver: Option<&ResolverFacts>) -> Vec<Finding> {
             "kiln hosts sync",
         ));
     }
-    for site in facts.sites.iter().filter(|s| s.in_hosts_block) {
+    for site in facts
+        .sites
+        .iter()
+        .filter(|s| facts.kiln_answers_names || s.in_hosts_block)
+    {
         if site.resolves_to.is_empty() {
             out.push(finding(
                 area,
                 Status::Warn,
-                format!("{} is in the hosts file but doesn't resolve (DNS client cache, or a VPN/DNS-over-HTTPS setting)", site.host),
+                if facts.kiln_answers_names {
+                    format!("{} doesn't resolve, though Kiln answers its names: is kilnd running? (`kiln daemon start`; a VPN or the browser's own secure DNS can bypass Windows too)", site.host)
+                } else {
+                    format!("{} is in the hosts file but doesn't resolve (DNS client cache, or a VPN/DNS-over-HTTPS setting)", site.host)
+                },
             ));
         } else if site.resolves_to.iter().any(|ip| !ip.is_loopback()) {
             let ips: Vec<String> = site.resolves_to.iter().map(ToString::to_string).collect();
@@ -1503,6 +1516,37 @@ mod tests {
         );
         assert!(dns.iter().any(|f| f.message.contains("old.test")));
         assert!(!dns.iter().any(|f| f.message.contains("ok.test")));
+    }
+
+    #[test]
+    fn names_kiln_answers_need_no_hosts_file_but_must_resolve_here() {
+        let mut facts = base();
+        let lo = IpAddr::from(Ipv4Addr::LOCALHOST);
+        facts.sites.kiln_answers_names = true;
+        facts.sites.sites = vec![
+            SiteDns {
+                host: "blatui.test".into(),
+                in_hosts_block: false,
+                resolves_to: vec![lo],
+            },
+            SiteDns {
+                host: "lost.test".into(),
+                in_hosts_block: false,
+                resolves_to: vec![],
+            },
+        ];
+        let report = diagnose(&facts);
+        let dns = of(&report, Area::Dns);
+        assert!(
+            !dns.iter()
+                .any(|f| f.fix.as_deref() == Some("kiln hosts sync")),
+            "no hosts-file fix while Kiln answers names: {dns:?}"
+        );
+        assert!(!dns.iter().any(|f| f.message.contains("blatui.test")));
+        assert!(
+            dns.iter()
+                .any(|f| f.message.contains("lost.test") && f.status == Status::Warn)
+        );
     }
 
     #[test]

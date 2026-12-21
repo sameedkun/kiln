@@ -52,7 +52,7 @@ fn gather() -> Facts {
     };
     facts.state = state(&store);
     let resolved = web::resolved(&store).unwrap_or_default();
-    facts.sites = sites(&resolved);
+    facts.sites = sites(&resolved, web::wildcard_dns(&store));
     let secure = resolved.sites.iter().any(|s| s.secure);
     facts.ports = ports(&store, secure, &listeners);
     facts.web = web_facts(&store);
@@ -471,7 +471,7 @@ fn last_lines(path: &Path, n: usize) -> Vec<String> {
         .collect()
 }
 
-fn sites(resolved: &kiln_sites::Resolved) -> SiteFacts {
+fn sites(resolved: &kiln_sites::Resolved, kiln_answers_names: bool) -> SiteFacts {
     let in_hosts = web::hosts_names();
     let sites = resolved
         .sites
@@ -498,6 +498,7 @@ fn sites(resolved: &kiln_sites::Resolved) -> SiteFacts {
             .into_iter()
             .filter(|n| !current.contains(n.as_str()))
             .collect(),
+        kiln_answers_names,
     }
 }
 
