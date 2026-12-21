@@ -17,6 +17,7 @@ import { useToast } from "../components/Toast";
 import { TextField } from "../components/TextField";
 import { call, message, openFolder, runJob, type EditorInfo, type EnvShow, type GitBranches, type Instance, type LogSources, type RequestsList, type PhpList, type ServicesList, type Site, type SitesList } from "./api";
 import { useChanges } from "./Change";
+import { downLabel } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
@@ -301,7 +302,7 @@ function SiteServices({ site, go }: { site: Site; go: (page: string) => void }) 
           <span className="figures text-[12.5px] text-text-2">
             {i.kind} {i.version}
           </span>
-          <span className="text-right text-[12.5px]">{i.running ? "Running" : i.enabled ? "Not running" : "Stopped"}</span>
+          <span className="text-right text-[12.5px]">{i.running ? "Running" : i.enabled ? downLabel(i) : "Stopped"}</span>
         </Row>
       ))}
     </Section>
@@ -356,6 +357,8 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
           .filter((x) => x.instance.kind === p.kind)
           .map((x) => x.instance);
         const instance = all[0];
+        // Workers the supervisor keeps restarting (I-94): any of them, not only the first.
+        const crashing = all.filter((w) => w.failing).length;
         const port = instance && Object.values(instance.ports)[0];
         const lower = p.label.toLowerCase();
         const toggle = instance
@@ -442,7 +445,7 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
             </span>
             <span className="flex items-center justify-end gap-3">
               {instance ? (
-                <Status state={instance.running ? "running" : instance.enabled ? "attention" : "stopped"} label={instance.enabled && !instance.running ? "Not running" : undefined} />
+                <Status state={instance.running && !crashing ? "running" : instance.enabled ? "attention" : "stopped"} label={processLabel(instance, crashing, all.length)} />
               ) : (
                 <span className="text-[12.5px] text-text-3">Off</span>
               )}
@@ -463,6 +466,12 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
 export function workersText(host: string, count: number, running: boolean): string {
   const workers = `${count} queue worker${count === 1 ? "" : "s"}`;
   return running ? `${host} runs ${workers} now.` : `${host} has ${workers}, stopped: Start runs them.`;
+}
+
+/** A dev process row's state words: who keeps crashing (I-94), else whether it should run but doesn't. */
+export function processLabel(first: Instance, crashing: number, count: number): string | undefined {
+  if (crashing) return crashing === count ? "Keeps crashing" : `${crashing} of ${count} keep crashing`;
+  return first.enabled && !first.running ? downLabel(first) : undefined;
 }
 
 /** One toast for starting or stopping a process's instances: by name for one, counted for more. */

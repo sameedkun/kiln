@@ -23,7 +23,7 @@ import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
 import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
-import { mainPort, serviceState } from "./Home";
+import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
 import { useProgress } from "./RuntimePages";
 import { Meter } from "../components/Meter";
@@ -135,7 +135,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
         <Detail mono>{mainPort(i) ? `:${mainPort(i)}` : ""}</Detail>
         <Detail title={i.used_by.join(", ")}>{i.used_by.length ? `used by ${fewNames(i.used_by)}` : i.project ? "for its project" : "no site uses it"}</Detail>
         <span className="flex justify-end">
-          <Status state={state} label={state === "attention" ? "Not running" : undefined} />
+          <Status state={state} label={state === "attention" ? downLabel(i) : undefined} />
         </span>
       </Row>
     );

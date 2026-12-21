@@ -12,7 +12,7 @@ import { TextField } from "../components/TextField";
 import { type Instance, type LogSources, type ServiceSnapshotsList, type ServiceDatabases, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { ConfigEditor } from "./ConfigEditor";
-import { mainPort, serviceState } from "./Home";
+import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
 import { LogPanel } from "./LogsPage";
 import { databaseName, DumpDialog, JobDialog, PortsDialog, RemoveDialog, RestoreDialog, WireDialog } from "./ServicesPage";
@@ -83,7 +83,7 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
         <>
           <span className="figures text-[13px] text-text-3">{i.version}</span>
           {port && <Tag>{`:${port}`}</Tag>}
-          <Status state={state} label={state === "attention" ? "Not running" : undefined} />
+          <Status state={state} label={state === "attention" ? downLabel(i) : undefined} />
         </>
       }
       actions={

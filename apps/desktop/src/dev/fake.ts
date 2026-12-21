@@ -130,7 +130,8 @@ function world(scenario: Scenario, dns: boolean): World {
       }),
       instance("mailpit-1", "mailpit", { version: "1.27.10", ports: { smtp: 1025, http: 8025 }, main_port: 1025, web: "mailpit.test" }),
       instance("queue-shopchan", "queue", { version: "13.2.0", project: SHOP, running: false }),
-      instance("queue-shopchan-2", "queue", { version: "13.2.0", project: SHOP, running: false }),
+      // Its artisan exits at once, so the supervisor keeps restarting it (I-94).
+      instance("queue-shopchan-2", "queue", { version: "13.2.0", project: SHOP, running: false, failing: true }),
       instance("scheduler-shopchan", "scheduler", { version: "13.2.0", project: SHOP }),
     ],
     hosts: ["shopchan.test", "admin.shopchan.test", "mailpit.test"],

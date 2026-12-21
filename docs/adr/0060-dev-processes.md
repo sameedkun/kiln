@@ -43,8 +43,9 @@ worker or Vite could follow the same path. Two things didn't fit yet:
      "run `npm install` there first".
 2. **A process may listen on nothing.** The queue worker and the scheduler have no port:
    the supervisor runs them on port 0, waits for no address before counting them started,
-   and Kiln counts them running while the supervisor that keeps them up runs
-   ([I-94](../issues.md#i-94): a crash loop shows as running). The supervisor logs
+   and Kiln counts them running when the supervisor's `status.json` says their worker is up
+   and not crash-looping; one that is says "keeps crashing" and points at its log
+   ([I-94](../issues.md#i-94)). The supervisor logs
    `<name> :0 started` and `<name> :0 stopped` for them, and `kiln service add`, `stop` and
    `remove` wait for those lines, so a stop has ended the process (and its children) before
    the command returns. Only a process in a project may have no port (the contract tests

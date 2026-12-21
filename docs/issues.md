@@ -1343,7 +1343,7 @@ commits and PRs.
   otherwise, so URLs only change for the better. A port the user chose (`--http-port`) never
   moves.
 
-### I-94: A crash-looping queue worker or scheduler still shows "Running" (open)
+### I-94: A crash-looping queue worker or scheduler still shows "Running" (fixed)
 
 - **Seen:** 2026-11-13, in review of P4-09 ([ADR 0060](adr/0060-dev-processes.md)).
 - **Cause:** a process on no port can't be checked by connecting to it, so Kiln counts it
@@ -1354,6 +1354,12 @@ commits and PRs.
   supervisor's restart lines.
 - **Fix later:** the supervisor writes each worker's state (running since, restarts) beside
   `pools.json`, and Kiln reads it instead of guessing.
+- **Fixed** in two steps. The third run's point 17 had the supervisor write `status.json`
+  (each worker up or not, and `failing` when its last runs crashed quickly), and Kiln counts
+  a process on no port as running only when its worker is up and not failing. On
+  2026-12-22, `kiln service list` says "keeps crashing (`kiln service logs <name>` says
+  why)", and its JSON has `failing`. The app shows "Keeps crashing" in place of "Not
+  running", and "1 of 2 keep crashing" for a queue's workers.
 
 ### I-95: A script edit pasted copies of the Scenario into itself (fixed)
 
@@ -1436,7 +1442,7 @@ commits and PRs.
 - **Fix:** History describes it in words ("every .test name answered by Kiln (Windows name
   resolution policy)", or the rule's removal), as for every other kind.
 
-### I-102: Kiln reads the first of a key set twice in `.env`; Laravel reads the last (open)
+### I-102: Kiln reads the first of a key set twice in `.env`; Laravel reads the last (fixed)
 
 - **Found:** writing the site doctor (P4E-02), 2026-11-15, from phpdotenv's own code in a
   Laravel project's `vendor/`: Laravel's repository is immutable only toward variables set
@@ -1448,6 +1454,9 @@ commits and PRs.
   site doctor read the last.
 - **Rule meanwhile:** the site doctor reports every key set twice, by line ("Laravel reads the
   last"). To fix: `value_of` and `settings` read the last, and `set` changes that line.
+- **Fixed** 2026-12-21: `value_of` and `settings` read the last line (`settings` keeps each key
+  where it first appears, with its last value), and `set` rewrites the last line, leaving the
+  earlier one as it was. The site doctor still reports a key set twice.
 
 ### I-103: Every `kiln` command overflowed its stack after P4E-10 to P4E-12 (fixed)
 
