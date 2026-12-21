@@ -435,7 +435,7 @@ Check 'rustfs.test serves its web console (P4D-05)' {
     $page = curl.exe -sS -L --max-time 30 -A 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Edge/130' -w "`nlanded at %{url_effective}" --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
     if ($page -notmatch '<title>RustFS' -or $page -notmatch 'landed at https?://rustfs\.test(:\d+)?/rustfs/console/') { throw "no console page at $($url):`n$($page.Substring(0, [Math]::Min(300, $page.Length)))`n$(($page -split "`n")[-1])" }
 }
-Check 'a request the console signs for rustfs.test passes through Kiln's proxy (I-107)' {
+Check 'a request the console signs for rustfs.test passes through the proxy (I-107)' {
     # The console signs its S3 calls for the name in the browser; a proxy that hands RustFS
     # 127.0.0.1:<port> as Host makes every one fail (SignatureDoesNotMatch, so no sign-in).
     $uri = [Uri] $script:consoleUrl
@@ -769,7 +769,8 @@ $script:beforeRedis = EnvHash
 $script:redisOp = ''; $script:mailOp = ''
 Check 'kiln env use redis-8.10 --cache --session --queue: old and new values shown, then journaled' {
     $out = Kiln env use redis-8.10 --project $shop --cache --session --queue --yes
-    Expect 'REDIS_CLIENT' $out
+    # Only keys that change are shown (P4H-04): the cache store does; REDIS_CLIENT may not.
+    Expect 'CACHE_STORE' $out
     # phpredis when the site's PHP loads it (P4G-04), else predis and how to add it.
     $client = [regex]::Match((Get-Content $envFile -Raw), '(?m)^REDIS_CLIENT=(\w+)').Groups[1].Value
     if ($client -eq 'predis') { Expect 'composer require predis/predis' $out }
