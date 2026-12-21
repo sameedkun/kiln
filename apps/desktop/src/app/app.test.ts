@@ -473,7 +473,8 @@ describe("how a site's command ended (ADR 0084)", async () => {
 });
 
 describe("the fourth run's wording (P4G-08, P4G-09)", async () => {
-  const { workersText, toggledText } = await import("./SitePage");
+  const { workersText, toggledText, processLabel } = await import("./SitePage");
+  const { downLabel } = await import("./Home");
   const { signIn } = await import("./ServicePage");
   it("says a stopped queue's new worker waits for Start", () => {
     expect(workersText("blatui.test", 2, true)).toBe("blatui.test runs 2 queue workers now.");
@@ -482,6 +483,13 @@ describe("the fourth run's wording (P4G-08, P4G-09)", async () => {
     // Start on two workers: one toast, not one each (the fifth run's point 9).
     expect(toggledText("Started", ["queue-blatui", "queue-blatui-2"], "queue worker", "blatui.test")).toBe("Started blatui.test's 2 queue workers.");
     expect(toggledText("Stopped", ["queue-blatui"], "queue worker", "blatui.test")).toBe("Stopped queue-blatui.");
+    // A worker the supervisor keeps restarting says so (I-94).
+    const worker = { name: "queue-blatui", kind: "queue", version: "13", ports: {}, main_port: null, used_by: [], web: null, databases: false, enabled: true, running: false, project: null, env: [] };
+    expect(downLabel({ ...worker, failing: true })).toBe("Keeps crashing");
+    expect(downLabel(worker)).toBe("Not running");
+    expect(processLabel({ ...worker, running: true }, 1, 2)).toBe("1 of 2 keep crashing");
+    expect(processLabel(worker, 2, 2)).toBe("Keeps crashing");
+    expect(processLabel({ ...worker, running: true }, 0, 2)).toBeUndefined();
   });
   it("shows a console's sign-in only where the keys are its login", () => {
     expect(signIn([["AWS_ACCESS_KEY_ID", "rustfsadmin"], ["AWS_SECRET_ACCESS_KEY", "rustfsadmin"]])).toEqual([["Console sign-in", "rustfsadmin / rustfsadmin"]]);

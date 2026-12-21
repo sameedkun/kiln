@@ -1,5 +1,8 @@
 //! Setting keys in a project's `.env` ([ADR 0045]): the wiring `kiln env use` does.
 //!
+//! A key set twice counts as Laravel counts it: the last line wins (phpdotenv lets a later
+//! line replace one it loaded itself, I-102), so Kiln reads and rewrites the last one.
+//!
 //! Each key is edited where it is: its line is rewritten in place, a commented-out example of
 //! it (`# DB_HOST=127.0.0.1`, as Laravel ships for databases other than SQLite) is turned
 //! into the setting, and a new key goes after the last key of its group (`DB_`, `REDIS_`…)
@@ -111,10 +114,10 @@ fn write_value(value: &str) -> String {
     out
 }
 
-/// The value `text` gives `key`: its first setting line, as dotenv loaders keep the first.
+/// The value `text` gives `key`: its last setting line, the one Laravel uses (I-102).
 #[must_use]
 pub fn value_of(text: &str, key: &str) -> Option<String> {
-    lines(text).into_iter().find_map(|line| {
+    lines(text).into_iter().rev().find_map(|line| {
         let (body, _) = split_ending(line);
         setting(body)
             .filter(|(k, _)| *k == key)
@@ -122,8 +125,8 @@ pub fn value_of(text: &str, key: &str) -> Option<String> {
     })
 }
 
-/// Every setting in `text`, in order, each key once (its first, as dotenv loaders read it):
-/// what `kiln env show` lists ([ADR 0056] §2).
+/// Every setting in `text`, each key once, where it first appears, with the value of its
+/// last line, the one Laravel uses (I-102): what `kiln env show` lists ([ADR 0056] §2).
 ///
 /// [ADR 0056]: ../../../docs/adr/0056-services-page.md
 #[must_use]
@@ -131,10 +134,12 @@ pub fn settings(text: &str) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     for line in lines(text) {
         let (body, _) = split_ending(line);
-        if let Some((key, raw)) = setting(body)
-            && !out.iter().any(|(k, _)| k == key)
-        {
-            out.push((key.to_owned(), read_value(raw)));
+        if let Some((key, raw)) = setting(body) {
+            let value = read_value(raw);
+            match out.iter_mut().find(|(k, _)| k == key) {
+                Some((_, seen)) => *seen = value,
+                None => out.push((key.to_owned(), value)),
+            }
         }
     }
     out
@@ -153,7 +158,11 @@ pub fn set(text: &str, key: &str, value: &str) -> String {
     let mut all: Vec<String> = lines(text).into_iter().map(str::to_owned).collect();
     let keyed =
         |pick: &dyn Fn(&str) -> bool| all.iter().position(|line| pick(split_ending(line).0));
-    if let Some(i) = keyed(&|body| setting(body).is_some_and(|(k, _)| k == key)) {
+    // The last setting line, the one Laravel reads (I-102); an earlier one stays as it is.
+    let last_setting = all
+        .iter()
+        .rposition(|line| setting(split_ending(line).0).is_some_and(|(k, _)| k == key));
+    if let Some(i) = last_setting {
         let (body, ending) = split_ending(&all[i]);
         let indent = &body[..body.len() - body.trim_start().len()];
         let export = if body.trim_start().starts_with("export ") {
@@ -399,14 +408,26 @@ mod tests {
 
     #[test]
     fn settings_come_in_order_each_key_once() {
-        let text = "APP_NAME=\"My Shop\"\n# DB_HOST=commented\nDB_PORT=3306 # mysql\nDB_PORT=9999\r\nEMPTY=\n";
+        let text = "APP_NAME=\"My Shop\"\n# DB_HOST=commented\nDB_PORT=3306 # mysql\nEMPTY=\nDB_PORT=9999\r\n";
+        // DB_PORT where it first appears, with its last value: Laravel's (I-102).
         assert_eq!(
             settings(text),
             vec![
                 ("APP_NAME".to_owned(), "My Shop".to_owned()),
-                ("DB_PORT".to_owned(), "3306".to_owned()),
+                ("DB_PORT".to_owned(), "9999".to_owned()),
                 ("EMPTY".to_owned(), String::new()),
             ]
+        );
+    }
+
+    #[test]
+    fn a_key_set_twice_is_read_and_set_at_its_last_line() {
+        let text = "DB_HOST=first\nDB_PORT=3306\nDB_HOST=last\n";
+        assert_eq!(value_of(text, "DB_HOST").as_deref(), Some("last"));
+        // The line Laravel reads changes; the earlier one stays as it was.
+        assert_eq!(
+            set(text, "DB_HOST", "127.0.0.1"),
+            "DB_HOST=first\nDB_PORT=3306\nDB_HOST=127.0.0.1\n"
         );
     }
 

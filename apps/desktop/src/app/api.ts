@@ -73,6 +73,8 @@ export interface Instance {
   databases: boolean;
   enabled: boolean;
   running: boolean;
+  /** It keeps exiting soon after each start, and the supervisor keeps restarting it (I-94); absent from an older kiln. */
+  failing?: boolean;
   project: string | null;
   /** A tunnel's public address, once it's up (ADR 0076). */
   shared_url?: string | null;

@@ -1370,11 +1370,27 @@ pub fn catalog() {
     say!("Add one with `kiln service add <kind> [--version X]`.");
 }
 
+/// The instances whose process keeps exiting soon after each start (I-94): the supervisor
+/// restarts them after a growing pause, so a list can say "keeps crashing", not only "not
+/// running". None when the supervisor's status can't be read.
+fn crashing() -> Vec<String> {
+    supervisor()
+        .ok()
+        .and_then(|s| s.workers().ok().flatten())
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|w| w.failing)
+        .map(|w| w.pool)
+        .collect()
+}
+
 /// `kiln service list`.
 pub fn list() -> Result<(), String> {
     let store = crate::web::open_store()?;
     let records = store.services().map_err(|e| e.to_string())?;
     let external = crate::external::all(&store);
+    let crashing = crashing();
+    let failing = |name: &str| crashing.iter().any(|n| n == name);
     if crate::out::json() {
         let projects = site_projects(&store);
         let proxies = crate::web::proxy_specs(&store).unwrap_or_default();
@@ -1406,6 +1422,7 @@ pub fn list() -> Result<(), String> {
                     .and_then(|role| r.ports.get(role.role).copied()),
                 "enabled": r.enabled,
                 "running": r.enabled && running && answers(r, &listeners),
+                "failing": r.enabled && running && failing(&r.name),
                 "project": r.project,
             })).chain(external.iter().map(|(name, e)| {
                 let r = crate::external::record(name, e);
@@ -1454,11 +1471,8 @@ pub fn list() -> Result<(), String> {
         ProcStatus::Running { .. }
     );
     for record in &records {
-        let state = match (record.enabled, running && answers(record, &listeners)) {
-            (true, true) => "running",
-            (true, false) => "not running (`kiln services up` starts it)",
-            (false, _) => "stopped",
-        };
+        let up = running && answers(record, &listeners);
+        let state = state_text(record, up, running && failing(&record.name));
         let ports = kiln_services::provider(&record.kind).map_or_else(
             || format!("{:?}", record.ports),
             |p| describe_ports(p, &record.ports),
@@ -1471,6 +1485,19 @@ pub fn list() -> Result<(), String> {
         );
     }
     Ok(())
+}
+
+/// An instance's state in `kiln service list`'s text: what to run when it isn't up.
+fn state_text(record: &ServiceRecord, up: bool, crashing: bool) -> String {
+    match (record.enabled, up) {
+        (true, true) => "running".to_owned(),
+        (true, false) if crashing => format!(
+            "keeps crashing (`kiln service logs {}` says why)",
+            record.name
+        ),
+        (true, false) => "not running (`kiln services up` starts it)".to_owned(),
+        (false, _) => "stopped".to_owned(),
+    }
 }
 
 fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
@@ -1874,6 +1901,27 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_crash_looping_instance_says_so_and_where_to_look() {
+        let mut queue = ServiceRecord {
+            name: "queue-shop".into(),
+            kind: "queue".into(),
+            version: "13.0.0".into(),
+            ports: BTreeMap::new(),
+            enabled: true,
+            project: None,
+            data_root: None,
+        };
+        assert_eq!(
+            state_text(&queue, false, true),
+            "keeps crashing (`kiln service logs queue-shop` says why)"
+        );
+        assert!(state_text(&queue, false, false).starts_with("not running"));
+        assert_eq!(state_text(&queue, true, false), "running");
+        queue.enabled = false;
+        assert_eq!(state_text(&queue, false, true), "stopped");
+    }
 
     #[test]
     fn a_dev_process_made_before_adr_0092_moves_to_processes_once() {

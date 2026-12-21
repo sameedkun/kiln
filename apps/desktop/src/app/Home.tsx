@@ -18,6 +18,11 @@ export function serviceState(i: Instance): StatusState {
   return i.enabled ? "attention" : "stopped";
 }
 
+/** Why an instance that should run doesn't: it keeps crashing (I-94), or it just isn't up. */
+export function downLabel(i: Instance): string {
+  return i.failing ? "Keeps crashing" : "Not running";
+}
+
 export function mainPort(i: Instance): number | undefined {
   return i.main_port ?? Object.values(i.ports)[0];
 }
@@ -73,7 +78,7 @@ export function Home({ go }: { go: (page: string) => void }) {
             </Button>
           }
         >
-          {down.map((d) => d.name).join(", ")} should be running but {down.length === 1 ? "doesn't" : "don't"} answer.
+          {down.map((d) => d.name).join(", ")} should be running but {down.length === 1 ? "doesn't" : "don't"} answer.{down.some((d) => d.failing) ? " One that keeps crashing says why in its log (Logs)." : ""}
         </Notice>
       )}
 
@@ -130,7 +135,7 @@ export function Home({ go }: { go: (page: string) => void }) {
               <Detail mono>{mainPort(i) ? `:${mainPort(i)}` : ""}</Detail>
               <Detail>{i.project ? `runs in ${i.project}` : i.kind}</Detail>
               <span className="flex items-center justify-end gap-2">
-                <Status state={state} label={state === "attention" ? "Not running" : undefined} />
+                <Status state={state} label={state === "attention" ? downLabel(i) : undefined} />
                 <Button
                   variant="quiet"
                   aria-label={`${running ? "Stop" : "Start"} ${i.name}`}
