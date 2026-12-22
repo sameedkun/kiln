@@ -1041,6 +1041,11 @@ Check 'service add stripe --project shop: refused without a key, then stripe lis
         if (-not $line) { throw "never saw kiln-stripe.exe's command line:`n$(Kiln service logs stripe-shop)" }
         if ($line -match [regex]::Escape($fake)) { throw "the key is on its command line: $line" }
         Expect '/stripe/webhook' $line
+        # It gets as far as Stripe refusing the key: arguments the CLI rejects end it before
+        # that, every time (I-108), and this check used to pass if it glimpsed one such run.
+        Start-Sleep -Seconds 3
+        $said = Kiln service logs stripe-shop
+        if ($said -match 'must specify|unknown flag|no longer supported') { throw "the Stripe CLI rejects its arguments:`n$said" }
         if ((Kiln service logs stripe-shop) -match [regex]::Escape($fake)) { throw 'the key is in its log' }
     } finally {
         # Always: a listener left crash-looping on a fake key would fail the service counts later.

@@ -115,7 +115,9 @@ impl ServiceProvider for Stripe {
         }
     }
 
-    /// `stripe listen --forward-to <APP_URL>/stripe/webhook`. The secret key goes in the
+    /// `stripe listen --all-snapshot --forward-to <APP_URL>/stripe/webhook`: to forward, the
+    /// CLI must be told which events, and snapshot events are the ones Cashier handles (I-108).
+    /// The secret key goes in the
     /// process's environment (`STRIPE_API_KEY`), read from the project's `.env` at each start:
     /// never on the command line, in Kiln's state or in History. Local certificates are
     /// Kiln's own, so an HTTPS site is forwarded to without checking them.
@@ -126,7 +128,12 @@ impl ServiceProvider for Stripe {
         _ports: &BTreeMap<String, u16>,
     ) -> Option<Launch> {
         let to = forward_to(project);
-        let mut args = vec!["listen".to_owned(), "--forward-to".to_owned(), to.clone()];
+        let mut args = vec![
+            "listen".to_owned(),
+            "--all-snapshot".to_owned(),
+            "--forward-to".to_owned(),
+            to.clone(),
+        ];
         if to.starts_with("https://") {
             args.push("--skip-verify".to_owned());
         }
@@ -164,6 +171,7 @@ mod tests {
             launch.args,
             [
                 "listen",
+                "--all-snapshot",
                 "--forward-to",
                 "https://shop.test:8443/stripe/webhook",
                 "--skip-verify"
