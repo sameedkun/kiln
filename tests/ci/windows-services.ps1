@@ -1539,17 +1539,18 @@ public static class KilnSession {
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
-    public static bool End(uint pid) {
+    // Text, not bool: Windows PowerShell's binder fails on a bool here.
+    public static string End(uint pid) {
         IntPtr window = IntPtr.Zero, result;
         while ((window = FindWindowEx(IntPtr.Zero, window, "KilnSessionEnd", null)) != IntPtr.Zero) {
             uint owner; GetWindowThreadProcessId(window, out owner);
             if (owner != pid) continue;
             SendMessageTimeout(window, 0x11, IntPtr.Zero, IntPtr.Zero, 0, 5000, out result);
-            if (result == IntPtr.Zero) return false;
+            if (result == IntPtr.Zero) return "it stood in the way";
             SendMessageTimeout(window, 0x16, (IntPtr)1, IntPtr.Zero, 0, 60000, out result);
-            return true;
+            return "heard";
         }
-        return false;
+        return "it has no window that hears it";
     }
 }
 '@
@@ -1561,7 +1562,8 @@ public static class KilnSession {
         ForEach-Object { Get-ChildItem $_.FullName -File -Filter '*.log' }
     $sizes = @{}
     foreach ($file in $logs) { $sizes[$file.FullName] = $file.Length }
-    if (-not [KilnSession]::End($supervisor.Id)) { throw 'the services supervisor has no window that hears Windows shut down' }
+    $heard = [KilnSession]::End($supervisor.Id)
+    if ($heard -ne 'heard') { throw "Windows shutting down, to the services supervisor: $heard" }
     if (-not $supervisor.WaitForExit(10000)) { throw 'the supervisor did not end' }
     $said = @(Get-Content $log) | Select-Object -Skip $from
     $said | ForEach-Object { Say "     $_" }
