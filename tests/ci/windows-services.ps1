@@ -627,8 +627,13 @@ Check 'kiln share shop (ADR 0076): a trycloudflare.com address that serves the s
         $out = Kiln share shop
         $url = [regex]::Match($out, 'https://[a-z0-9-]+\.trycloudflare\.com').Value
         if (-not $url) { throw "no address in:`n$out" }
-        # The tunnel's name takes a little while to resolve publicly.
-        $deadline = (Get-Date).AddSeconds(90)
+        # The tunnel's name takes a little while to be published. Asked too early, a resolver
+        # remembers "no such name" for a minute, so ask Cloudflare's own server until it's there.
+        $name = ([uri] $url).Host
+        $server = (Resolve-DnsName trycloudflare.com -Type NS -DnsOnly -ErrorAction SilentlyContinue | Where-Object NameHost | Select-Object -First 1).NameHost
+        $deadline = (Get-Date).AddSeconds(60)
+        while ($server -and (Get-Date) -lt $deadline -and -not (Resolve-DnsName $name -Type A -Server $server -DnsOnly -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
+        $deadline = (Get-Date).AddSeconds(120)
         do { Start-Sleep -Seconds 3; $page = curl.exe -sS -L --max-time 20 $url 2>&1 | Out-String } until ($page -match 'Laravel' -or (Get-Date) -gt $deadline)
         if ($page -notmatch 'Laravel') { throw "$url didn't serve the shop:`n$($page.Substring(0, [Math]::Min(300, $page.Length)))" }
         $after = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
