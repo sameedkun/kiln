@@ -14,8 +14,9 @@ import type {
   SetupStatus,
   Site,
 } from "../app/api";
+import { demoEnvUse, demoHistory, demoInstances, demoProxies, demoReads, demoSites } from "./demo";
 
-type Scenario = "shopchan" | "fresh";
+type Scenario = "shopchan" | "demo" | "fresh";
 
 interface World {
   parked: string[];
@@ -49,16 +50,16 @@ interface Script {
   fail?: string;
 }
 
-const DIR = "C:\\Users\\Kaoruko\\AppData\\Local\\Kiln";
+const DIR = "C:\\Users\\you\\AppData\\Local\\Kiln";
 const SHOP = "D:\\Code\\shopchan";
 const PATH_BEFORE = [
-  "C:\\Users\\Kaoruko\\AppData\\Local\\Microsoft\\WindowsApps",
-  "C:\\Users\\Kaoruko\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
-  "C:\\Users\\Kaoruko\\AppData\\Roaming\\npm",
-  "C:\\Users\\Kaoruko\\.cargo\\bin",
-  "C:\\Users\\Kaoruko\\AppData\\Local\\Programs\\Git\\cmd",
-  "C:\\Users\\Kaoruko\\.dotnet\\tools",
-  "C:\\Users\\Kaoruko\\go\\bin",
+  "C:\\Users\\you\\AppData\\Local\\Microsoft\\WindowsApps",
+  "C:\\Users\\you\\AppData\\Local\\Programs\\Microsoft VS Code\\bin",
+  "C:\\Users\\you\\AppData\\Roaming\\npm",
+  "C:\\Users\\you\\.cargo\\bin",
+  "C:\\Users\\you\\AppData\\Local\\Programs\\Git\\cmd",
+  "C:\\Users\\you\\.dotnet\\tools",
+  "C:\\Users\\you\\go\\bin",
 ];
 
 function site(host: string, project: string, extra: Partial<Site> = {}): Site {
@@ -108,6 +109,10 @@ function world(scenario: Scenario, dns: boolean): World {
   };
   if (scenario === "fresh") return base;
   const now = Date.now();
+  const ready = { web: { installed: true, running: true }, composer: true, ca: { exists: true, trusted: true }, shims: true, login: "app" as const };
+  if (scenario === "demo") {
+    return { ...base, ...ready, sites: demoSites(site), proxies: demoProxies, instances: demoInstances(instance), php: ["8.5.1", "8.4.29", "8.3.36"], history: demoHistory(now) };
+  }
   return {
     ...base,
     sites: [
@@ -239,6 +244,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       return i >= 0 ? args[i + 1] : undefined;
     };
     if (a === "hosts" && b === "sync") return hostsSync();
+    if (scenario === "demo" && a === "env" && b === "use") return { preview: demoEnvUse, question: "Change the .env?" };
     if (a === "dns") {
       const on = b === "on";
       return {
@@ -505,6 +511,8 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       return { job: id };
     },
   };
+
+  if (scenario === "demo") Object.assign(reads, demoReads(DIR));
 
   const commands: Record<string, (p: Record<string, unknown>) => unknown> = {
     daemon_state: () => "running",

@@ -1595,3 +1595,19 @@ commits and PRs.
   snapshots from 0.1.0 work. A rollback that fails puts back what the database held, checks
   the file before dropping anything, and never deletes it to make room. The Scenario turns
   GTIDs on and checks all of it.
+
+### I-113: Three checks failed the 0.1.2 pull request for reasons of their own (fixed)
+
+- **Found:** `main` after #22 and #23's runs, 2026-12-22.
+- **Causes:**
+  - Two unit tests expected a port they had just closed to stay unused, while tests beside
+    them are given free ports. They ask on port 1 now, which is never handed out.
+  - The installer check read each program's path twice, and one ended in between.
+  - The `kiln share` check needed Cloudflare to publish the tunnel's name within 90 seconds.
+    That afternoon it took longer than 3 minutes: the names didn't exist on Cloudflare's own
+    name server while the check ran, and did later. The check now has to see cloudflared
+    connected, and the page once the name is published; a name that isn't published in 90
+    seconds is a warning on the run, not a failure.
+- **Outside Kiln:** PostgreSQL's download host refused one runner (403), once.
+- **Open:** a person who shares a site at such a time gets an address that doesn't open for
+  minutes, and Kiln doesn't say why. It could wait for the name, or say it isn't there yet.

@@ -46,7 +46,7 @@ jobs:
         run: |
           $setup = Get-Item target\release\bundle\nsis\*-setup.exe
           tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: kiln-setup
           path: |

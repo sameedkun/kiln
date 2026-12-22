@@ -1,68 +1,332 @@
 # Kiln
 
 [![CI](https://github.com/sameedkun/kiln/actions/workflows/ci.yml/badge.svg)](https://github.com/sameedkun/kiln/actions/workflows/ci.yml)
+[![Licence: Apache-2.0](https://img.shields.io/badge/licence-Apache--2.0-blue)](LICENSE)
 
-> **Alpha, Windows first.** Sites, PHP and Node versions, services and the desktop app work on
-> Windows and are in daily use by the author; the command line also runs on Linux. macOS is not
-> supported yet. There is no published release yet: build it from source. "Kiln" is a working
-> name.
+**A free, open-source PHP development environment for Windows.** Kiln serves your projects at
+names like `https://shop.test`, each with its own PHP and Node version, and runs the databases,
+cache, mail catcher and queue workers they need. No Docker, no config files to write, and
+every change it makes to your PC can be undone.
 
-Kiln is a free, open-source, cross-platform local development environment for PHP. It serves
-your projects at `https://<name>.test`, with per-project PHP versions, trusted local HTTPS, and
-managed services. It is built for Windows, Linux and macOS, in that order.
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/images/home-light.png">
+  <img alt="Kiln's Home page: six sites and five running services" src="docs/images/home.png">
+</picture>
 
-## Principles
+**[Download Kiln for Windows](https://github.com/sameedkun/kiln/releases/latest)** ·
+[Install](#install) · [First run](#first-run) · [Guide](#guide) ·
+[Commands](#command-line) · [Troubleshooting](#troubleshooting) · [Uninstall](#uninstall)
 
-- **Every system change is explicit and reversible.** DNS, certificates, PATH and service
-  registrations go through one operation engine that previews, journals, verifies and can
-  undo each change. `kiln uninstall` restores what was there before.
-- **Unprivileged by default.** The few operations that need admin rights go through a tiny,
-  auditable helper with a fixed list of operations. There is no generic "run as admin".
-- **Loopback only.** Nothing listens beyond `127.0.0.1` / `::1` unless you opt in per site.
-- **Coexistence.** Kiln never stops, modifies or deletes PHP, nginx, databases or other dev
-  tools it did not install.
+> **Kiln is an alpha.** It's in daily use by its author on Windows 11, but it's young: keep
+> backups of databases you care about, and please [report what breaks](https://github.com/sameedkun/kiln/issues).
+> The pictures here show sample projects.
 
-## Repository layout
+## What it does
 
-| Path | Contents |
+- **Sites:** park a folder and every project in it gets a `.test` name. Laravel, Symfony,
+  WordPress (Bedrock too), Drupal, Craft, plain PHP and static sites are recognised.
+- **HTTPS without warnings,** from a certificate authority that is only valid for `.test` names.
+- **PHP and Node versions side by side,** chosen per project. `php`, `composer`, `node` and `npm`
+  in a terminal follow the project you're in. Kiln offers PHP 7.4 to 8.6 from windows.php.net;
+  8.4 and 8.5 are the ones used and tested most.
+- **Services in one click:** MySQL, MariaDB, PostgreSQL, Redis, MongoDB, Meilisearch,
+  OpenSearch, Elasticsearch, Mailpit and RustFS (S3 storage), and phpMyAdmin, Adminer and
+  pgAdmin to look inside them.
+- **Laravel's helpers kept running:** queue workers, the scheduler, Vite, Reverb, Stripe
+  webhooks and a `dump()` collector.
+- **What a site is doing:** its requests, slow pages, logs, dumps, `.env`, Artisan and Composer
+  commands, and Tinker, all on its page.
+- **Database snapshots** to roll back to.
+- **Xdebug on demand:** only requests that ask for it are slowed down.
+- **Sharing** through a public link, or with phones on your Wi-Fi.
+- **History:** everything Kiln changed on your PC, each with an Undo.
+
+## Install
+
+**You need** 64-bit Windows 11 and an internet connection. Windows 10 should work too, but hasn't
+been tested. Installing doesn't need an administrator account.
+
+1. Open the [latest release](https://github.com/sameedkun/kiln/releases/latest) and download
+   `Kiln_<version>_x64-setup.exe`.
+2. Optional, but a good habit: check the file is the one that was released. Run this in
+   PowerShell and compare the result with the `.sha256` file next to the download:
+
+   ```powershell
+   Get-FileHash "$HOME\Downloads\Kiln_*_x64-setup.exe"
+   ```
+
+3. Run it. Kiln isn't code-signed yet, so Windows may say **"Windows protected your PC"** with
+   an unknown publisher. If the file came from this page, choose **More info**, then
+   **Run anyway**.
+4. Follow the installer and leave **Run Kiln** ticked at the end.
+
+Kiln goes in `%LOCALAPPDATA%\Programs\Kiln`, with a Start menu entry. PHP, databases and the
+rest aren't in the installer: Kiln downloads each one when you ask for it, from its own
+publisher, and checks it before using it.
+
+> **Smart App Control:** if it's on (Windows Security → App & browser control), Windows 11
+> blocks unsigned apps without offering "Run anyway", and Kiln can't be installed on that PC
+> for now.
+
+## First run
+
+Kiln opens on a short set-up. Each step says what it will change and waits for you, and you can
+leave any of them for later (**Settings → Set up Kiln** opens it again).
+
+![The set-up: Welcome, Web server, PHP, HTTPS, Site names, Projects, Terminal, Sign-in](docs/images/onboarding.png)
+
+| Step | What happens | What Windows asks |
+|---|---|---|
+| Web server | Installs and starts Caddy, as you, not as an administrator | Nothing |
+| PHP | Installs the version you pick | Nothing |
+| HTTPS | Makes Kiln's certificate authority and trusts it for your account | A security prompt: check that it says **Kiln**, then Yes |
+| Site names | Lets Kiln answer every `.test` name on this PC | One administrator prompt |
+| Projects | Park a folder of projects, or link one | Nothing |
+| Terminal | Puts `php`, `composer`, `node` and `npm` on your PATH | Nothing |
+| Sign-in | Starts Kiln in the tray when you sign in | Nothing |
+
+Then open one of your sites from **Sites**. That's all it takes.
+
+## Guide
+
+### Add a site
+
+On **Sites**, press **Add a site**:
+
+- **Park a folder of projects…** serves every folder inside it: `D:\Code\shop` becomes
+  `shop.test`, and so does any project you add there later.
+- **Link a folder…** serves one project, from anywhere.
+- **New site from a template…** creates a Laravel (with React, Vue or Livewire if you like),
+  Symfony, WordPress or empty PHP project.
+- **Set up a cloned project…** takes a project you got from Git and does the rest: Composer and
+  npm installs, `.env` and its key, a database, migrations and the front-end build.
+- **Proxy to a port…** gives a local dev server a `.test` name.
+
+### A site's page
+
+![The page of shop.test: requests today, response times and requests by hour](docs/images/site.png)
+
+The Overview has the site's PHP version, HTTPS switch, other names (such as `admin.shop.test`),
+Git branch, services and dev processes. The tabs hold the rest:
+
+| Tab | For |
 |---|---|
-| `crates/kiln-core` | Domain types (validated TLDs and host names; sites, runtimes and services next) |
-| `crates/kiln-ops` | Operation engine: prepare → journal → apply → verify, batch rollback, undo, crash recovery |
-| `crates/kiln-platform` | Platform adapter interfaces, plus the portable hosts-file block editor |
-| `crates/kiln-cli` | The `kiln` command: sites, HTTPS, PHP, Node, services, projects, history and undo |
-| `crates/kiln-daemon` | `kilnd`, the daemon: the local API, and keeping the web server and services running |
-| `crates/kiln-services` | The services Kiln can run (MySQL, PostgreSQL, Redis, Mailpit and more) |
-| `apps/desktop` | The desktop app (Tauri and React), Windows only for now |
-| `docs/` | **Start here:** [plan](docs/plan.md), [progress](docs/progress.md), [issues log](docs/issues.md), [dev setup](docs/dev-setup.md) |
-| `docs/adr` | Architecture decision records |
-| `docs/spikes` | Phase 0 spike plans and their results |
+| Requests | How fast the site answers, and its slowest requests |
+| Logs | Its log, by level, followed live |
+| Dumps | `dump()` output, collected here instead of in the page |
+| .env | Reading and editing its settings, with a backup of each change |
+| Commands | Artisan, Composer and the project's own tools |
+| Check | What's wrong with this project: `.env`, packages, database, PHP |
+| Tinker | Running PHP inside a Laravel app |
 
-## Building
+![A site's log with a warning and an error](docs/images/logs.png)
 
-Requires the Rust toolchain pinned in `rust-toolchain.toml` (rustup installs it automatically).
-On Windows, use the MSVC host with Visual Studio Build Tools.
+### PHP and Node versions
+
+Install versions on the **PHP** and **Node** pages, and choose the default there. A project can
+use another version: pick it on the site's page, or write it in the project so your team gets
+the same one:
+
+```toml
+# kiln.toml, in the project's folder (every line is optional)
+[site]
+name = "shop"
+secure = true
+aliases = ["admin", "api"]
+
+[php]
+version = "8.4"
+
+[node]
+version = "22"
+```
+
+Extensions are switches on the PHP page. Xdebug can stay on: a request reaches the debug worker
+only when it carries an Xdebug trigger (your browser's Xdebug helper sets it), and every other
+request stays fast.
+
+![PHP versions, debugging switches and extensions](docs/images/php.png)
+
+### Databases, Redis, mail and storage
+
+On **Services**, press **Add a service** and pick one. Its page shows its address, databases,
+logs and tools. Services only listen on this PC.
+
+![Five services and the sites that use them](docs/images/services.png)
+
+To connect a Laravel site, open the site, press **Use a service…** and choose it. Kiln creates
+the database if it's missing, and shows you what it will change in `.env` before it does:
+
+![The change to .env, with each value before and after](docs/images/preview.png)
+
+Good to know:
+
+- **Mail:** with Mailpit in use, everything the site sends lands in Mailpit instead of a real
+  inbox. Open it at `mailpit.test`.
+- **A database server you already have** (Herd's, XAMPP's, a Windows service) can be used too:
+  **Attach a server…**. Kiln never starts, stops or changes it.
+- **Snapshots:** a database service's **Snapshots** tab keeps copies to roll back to. In
+  Settings, Kiln can also take one before risky steps, or every day. They're on this PC, so
+  they don't replace a backup.
+
+### Queue workers, scheduler, Vite and Stripe
+
+A site's page lists its **Dev processes** with a Start button each. Kiln keeps the ones you
+start running, and brings them back after a restart until you stop them.
+
+**Stripe webhooks** needs `STRIPE_SECRET` (a test key) and `APP_URL` in the site's `.env`. Start
+it, then copy the signing secret from its log into `.env` as `STRIPE_WEBHOOK_SECRET`.
+
+### Share a site
+
+On the site's page, under **Sharing**:
+
+- **Share…** gives it a public `https://….trycloudflare.com` address, without an account.
+  Anyone with the address can open the site until you stop sharing. A new address usually works
+  within a minute, but Cloudflare sometimes takes several.
+- **Share on the network…** lets phones and PCs on the same Wi-Fi open it.
+
+### The tray
+
+<img alt="Kiln's tray window with sites and services" src="docs/images/tray.png" width="255">
+
+Click Kiln's tray icon for your sites and services. **Quit** closes the app only: your sites and
+services keep running. To stop everything, run `kiln shutdown`; opening Kiln brings it all back.
+
+### Undo something
+
+**History** lists everything Kiln changed on your PC: PATH, certificates, site names, `.env`
+files. Point at a line and press **Undo**. Kiln shows what it will put back first.
+
+![History, with Undo on a change to a .env file](docs/images/history.png)
+
+### Next to Herd, XAMPP or Laragon
+
+Kiln never stops, changes or removes another tool. If one already uses ports 80 and 443, Kiln
+serves on 8080 and 8443 instead, so addresses get a port, as in `http://shop.test:8080`. Quit
+the other tool to use the plain addresses. A service whose usual port is taken gets the next
+free one.
+
+Coming from Herd? In a project with a `herd.yml`, `kiln import herd` writes the matching
+`kiln.toml` and links the folder.
+
+### AI assistants
+
+`kiln mcp` is an MCP server that lets an assistant read your sites, services, logs and history.
+It can't change anything unless you allow it in **Settings → AI assistants**. For Claude Code:
+
+```powershell
+claude mcp add kiln -- kiln mcp
+```
+
+## Command line
+
+The app and the `kiln` command do the same things. The installer puts `kiln` on your PATH; open
+a new terminal to use it.
+
+| Command | What it does |
+|---|---|
+| `kiln park D:\Code` | Serve every project in a folder |
+| `kiln link shop --secure` | Serve the current folder at `https://shop.test` |
+| `kiln new shop --template react --secure` | Create a Laravel project and serve it |
+| `kiln init --db mysql` | Set up the cloned project you're in |
+| `kiln proxy app 5173` | Give a local dev server a name |
+| `kiln sites` | List the sites |
+| `kiln php install 8.4` | Install a PHP version |
+| `kiln isolate 8.3 shop` | Use another PHP for one site |
+| `kiln node install lts` | Install Node |
+| `kiln service catalog` | List the services Kiln can run |
+| `kiln service add mysql` | Install and start one |
+| `kiln env use mysql-9.7` | Point this project's `.env` at a service |
+| `kiln db snapshot mysql-9.7 shop` | Keep a snapshot of a database |
+| `kiln db dump mysql-9.7 shop` | Write a database to a `.sql` file |
+| `kiln tool add phpmyadmin` | Serve phpMyAdmin at `pma.test` |
+| `kiln run shop artisan migrate` | Run a command with the site's PHP |
+| `kiln share shop` | Share a site publicly; `--stop` ends it |
+| `kiln logs` | List the logs Kiln knows of |
+| `kiln doctor` | Check everything, or one site: `kiln doctor shop` |
+| `kiln history` and `kiln undo` | See what changed, and undo it |
+| `kiln shutdown` | Stop everything Kiln runs |
+
+`kiln --help` lists all of them, and `kiln <command> --help` explains one. `--json` gives output
+for scripts.
+
+## Troubleshooting
+
+Start with **Doctor** in the app. It checks the web server, PHP, names, certificates, ports and
+services, and offers to fix what it can. `kiln doctor` does the same checks in a terminal and
+changes nothing.
+
+| What you see | What to do |
+|---|---|
+| The browser can't find `shop.test` | Settings → Site names, or run `kiln dns on`. A VPN or a browser's own "secure DNS" can also get in the way |
+| A certificate warning | Set up HTTPS in Settings → Set up Kiln, then restart the browser |
+| The address needs `:8080` | Another program has port 80. Doctor names it |
+| `php` or `kiln` isn't found, or is the wrong version | Open a new terminal. `kiln which` says what runs in a folder, and why |
+| A page without styles | Start Vite on the site's page, or run `npm run build` in the project |
+| A service won't start | Its page has its log. Often another program has its port, and the message names it |
+
+Still stuck? [Open an issue](https://github.com/sameedkun/kiln/issues) with what `kiln doctor`
+says. Read it before you post it: it can contain your project names and folder paths.
+
+## Update
+
+Kiln doesn't update itself yet. Download the new installer and run it over the old one: your
+sites, services, databases and settings stay. To be told when there's a new version, turn on
+**Settings → Check GitHub for a new Kiln**.
+
+## Uninstall
+
+Use **Windows Settings → Apps → Installed apps → Kiln**. The uninstaller asks what to remove:
+
+- **Kiln's programs only:** sites, services, databases and settings stay, and installing Kiln
+  again carries on where you left off.
+- **Everything Kiln set up:** also undoes its changes to your PC and deletes its settings,
+  services and downloads. It keeps a copy of your databases and caught mail in your home folder,
+  unless you clear that box.
+
+Your projects' files are never deleted.
+
+## Privacy and safety
+
+- **No account and no telemetry.** Kiln goes online for what you ask it to: downloads, version
+  lists, new projects and sharing. Checking for a new Kiln is off until you turn it on.
+- **It runs as you.** The few changes that need an administrator go through a small helper with
+  a fixed list of things it can do, one Windows prompt at a time.
+- **It listens on this PC only,** unless you share a site.
+- **Downloads are checked** against published or pinned checksums before they're used.
+
+Found a security problem? Please follow [SECURITY.md](SECURITY.md) instead of opening an issue.
+
+## Linux and macOS
+
+Kiln is built for Windows first. The command line also builds and is tested on Linux, without
+the desktop app or a package. macOS isn't supported yet.
+
+## Build it yourself
+
+You need Rust through [rustup](https://rustup.rs) (the repository pins the version) and, on
+Windows, the Visual Studio Build Tools with the C++ workload. The desktop app also needs Node.
 
 ```sh
 cargo build --workspace
 cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
 ```
 
-Try the read-only preview (nothing is written):
+[docs/dev-setup.md](docs/dev-setup.md) covers the desktop app and the installer.
 
-```sh
-cargo run -p kiln-cli -- plan hosts blog shop
-```
+| Path | Contents |
+|---|---|
+| `crates/` | The `kiln` command, the `kilnd` daemon, and the libraries behind them |
+| `apps/desktop` | The desktop app (Tauri and React) |
+| `docs/adr` | Why things are the way they are, one decision per file |
+| `docs/` | [Plan](docs/plan.md), [progress](docs/progress.md) and [known issues](docs/issues.md) |
 
-On Windows, Kiln can already manage its hosts block for real. It shows a preview, asks for
-confirmation, then shows one administrator prompt, and every change can be undone:
+Contributions are welcome: read [CONTRIBUTING.md](CONTRIBUTING.md) first.
 
-```sh
-cargo build -p kiln-cli -p kiln-helper
-target/debug/kiln hosts set blog shop      # blog.test, shop.test -> 127.0.0.1
-target/debug/kiln undo <number-it-printed> # back to the exact previous bytes
-```
+## Licence
 
-## License
-
-Apache-2.0. See [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+[Apache-2.0](LICENSE). Third-party parts are listed in
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). The services and runtimes Kiln downloads have
+their own licences, which `kiln service catalog` shows. Kiln is an independent project, not
+affiliated with Laravel, Herd or the other products named here.

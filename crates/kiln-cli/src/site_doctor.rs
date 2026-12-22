@@ -352,13 +352,11 @@ fn tls(
     roots
         .add(rustls_pki_types::CertificateDer::from(root.der))
         .map_err(|e| e.to_string())?;
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::ring::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(|e| e.to_string())?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(kiln_fetch::tls_provider()))
+        .with_safe_default_protocol_versions()
+        .map_err(|e| e.to_string())?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
     let name =
         rustls_pki_types::ServerName::try_from(host.to_owned()).map_err(|e| e.to_string())?;
     let mut conn =

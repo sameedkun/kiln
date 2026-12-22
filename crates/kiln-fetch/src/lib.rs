@@ -144,6 +144,16 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(io::Error) -> FetchError {
     move |source| FetchError::Io { context, source }
 }
 
+/// The cryptography Kiln's TLS uses. rustls deprecates ring's provider for having no
+/// post-quantum key exchange. That protects secrets recorded today from a future computer;
+/// Kiln downloads public files, each checked against a known hash. The other provider needs a
+/// C toolchain and NASM to build.
+#[must_use]
+#[expect(deprecated, reason = "no secrets are sent; see above")]
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    rustls::crypto::ring::default_provider()
+}
+
 /// Downloads into a cache folder.
 #[derive(Debug, Clone)]
 pub struct Fetcher {
@@ -172,7 +182,7 @@ impl Fetcher {
         let tls = ureq::tls::TlsConfig::builder()
             .provider(ureq::tls::TlsProvider::Rustls)
             .root_certs(ureq::tls::RootCerts::PlatformVerifier)
-            .unversioned_rustls_crypto_provider(Arc::new(rustls::crypto::ring::default_provider()))
+            .unversioned_rustls_crypto_provider(Arc::new(tls_provider()))
             .build();
         let agent = ureq::Agent::config_builder()
             .https_only(https_only)

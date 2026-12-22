@@ -13,6 +13,7 @@
     "test": "vitest run",
     "check:offline": "node scripts/check-offline.mjs",
     "e2e": "playwright test",
+    "screenshots": "node scripts/screenshots.mjs",
     "e2e:app": "playwright test -c playwright.app.config.ts"
   },
   "dependencies": {
