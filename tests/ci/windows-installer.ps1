@@ -48,11 +48,15 @@ function Running { @(Get-Process -Name $programs -ErrorAction SilentlyContinue |
 function RunningIn($folder) { @(Running | Where-Object { $_.StartsWith("$folder\", 'OrdinalIgnoreCase') }) }
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 function OnUserPath($folder = $shims) { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $folder }
-# The uninstaller copies itself to TEMP and returns at once, so its own file going is the end.
+# The uninstaller copies itself to TEMP and returns at once, so wait for what it does last.
 function Uninstall($arguments) {
     Silent (Join-Path $installed 'uninstall.exe') $arguments
     Wait-For 'the uninstaller done' { -not (Test-Path (Join-Path $installed 'uninstall.exe')) } 180
     Wait-For "$installed gone" { -not (Test-Path $installed) } 10
+    # After the folder it still removes the shortcuts, then the Apps & features entry; an
+    # install started before it ends would lose its own.
+    Wait-For 'the uninstaller''s copy in TEMP ended' { -not (Get-Process -Name 'Un_?', 'Au_' -ErrorAction SilentlyContinue) } 30
+    Wait-For 'Kiln gone from Apps & features' { -not (Test-Path $uninstallKey) } 10
 }
 
 if ((Test-Path $state) -or (Test-Path $installed)) { throw 'Kiln is already set up here' }
