@@ -31,6 +31,11 @@ pub trait Worker {
     /// `None` while running; `Some(true)` after a clean exit (php-cgi exits 0 when it reaches
     /// `PHP_FCGI_MAX_REQUESTS`), `Some(false)` after a failure or crash. Non-blocking.
     fn exit_status(&mut self) -> Option<bool>;
+    /// Asks it to stop by itself, without waiting and without starting anything; whether it
+    /// could be asked. [`Self::stop`] then waits for it.
+    fn ask_to_stop(&mut self) -> bool {
+        false
+    }
     /// Ends it and waits for it.
     fn stop(&mut self);
 }
@@ -247,6 +252,21 @@ impl<L: Launcher> Supervisor<L> {
     pub fn stop_all(&mut self) -> Vec<Event> {
         self.reconcile(&Pools::default(), Instant::now())
     }
+
+    /// Every worker stopped because the Windows session ends: those that can be asked are all
+    /// asked first, so they close side by side, and nothing is started to do it. Also returns
+    /// the pools that were asked; the others are just ended.
+    pub fn stop_for_session_end(&mut self) -> (Vec<Event>, Vec<String>) {
+        let asked = self
+            .slots
+            .iter_mut()
+            .filter_map(|((pool, _), slot)| {
+                let worker = slot.worker.as_mut()?;
+                worker.ask_to_stop().then(|| pool.clone())
+            })
+            .collect();
+        (self.stop_all(), asked)
+    }
 }
 
 fn identity(pool: &PoolSpec, worker: WorkerSpec) -> Identity {
@@ -273,6 +293,7 @@ mod tests {
         /// `None` while running, else whether it exited cleanly.
         exits: BTreeMap<u16, Option<bool>>,
         stopped: Vec<u16>,
+        asked: Vec<u16>,
         fail_next: bool,
     }
 
@@ -297,6 +318,15 @@ mod tests {
     impl Worker for FakeWorker {
         fn exit_status(&mut self) -> Option<bool> {
             self.0.borrow().exits.get(&self.1).copied().flatten()
+        }
+        fn ask_to_stop(&mut self) -> bool {
+            let mut world = self.0.borrow_mut();
+            assert!(
+                world.stopped.is_empty(),
+                "all are asked before any is waited for"
+            );
+            world.asked.push(self.1);
+            true
         }
         fn stop(&mut self) {
             let mut world = self.0.borrow_mut();
@@ -337,6 +367,19 @@ mod tests {
             ]
         );
         assert_eq!(sup.running(), 3);
+    }
+
+    #[test]
+    fn at_the_sessions_end_every_worker_is_asked_then_stopped_and_none_restarted() {
+        let (world, mut sup) = setup();
+        sup.reconcile(&pools("8.4", &[9101, 9102]), Instant::now());
+        let (events, asked) = sup.stop_for_session_end();
+        assert_eq!(events.len(), 2);
+        assert_eq!(asked, ["8.4", "8.4"]);
+        assert_eq!(world.borrow().asked, [9101, 9102]);
+        assert_eq!(world.borrow().stopped, [9101, 9102]);
+        assert_eq!(world.borrow().launched.len(), 2, "nothing started again");
+        assert_eq!(sup.running(), 0);
     }
 
     #[test]

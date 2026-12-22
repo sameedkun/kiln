@@ -115,6 +115,10 @@ impl Postgres {
 }
 
 impl ServiceProvider for Postgres {
+    fn stop_signal(&self, _ports: &BTreeMap<String, u16>) -> Option<crate::StopSignal> {
+        Some(crate::StopSignal::PostgresPipe)
+    }
+
     fn kind(&self) -> &'static str {
         "postgres"
     }

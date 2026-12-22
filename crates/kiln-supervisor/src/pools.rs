@@ -50,6 +50,19 @@ pub enum PoolKind {
     Program,
 }
 
+/// How a program is asked to stop without starting another one: once Windows is shutting down,
+/// none can be started (ADR 0094).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StopSignal {
+    /// A named event it waits on: the first of these it has made. `{pid}` is its process ID.
+    Event(Vec<String>),
+    /// A line sent to a port of its own on 127.0.0.1.
+    Line { port: u16, text: String },
+    /// `PostgreSQL`'s signal pipe: a fast shutdown, as `pg_ctl stop -m fast` asks for.
+    PostgresPipe,
+}
+
 /// How a [`PoolKind::Program`] runs.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProgramSpec {
@@ -66,6 +79,9 @@ pub struct ProgramSpec {
     /// Run first when it has to stop, e.g. `mysqladmin shutdown`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stop_command: Option<Vec<String>>,
+    /// What asks it to stop when the Windows session ends, in place of `stop_command`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_signal: Option<StopSignal>,
     /// Ports it opens besides the worker's, all of which must accept connections before it
     /// counts as started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

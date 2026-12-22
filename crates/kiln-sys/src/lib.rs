@@ -4,6 +4,7 @@
 
 pub mod background;
 mod replace;
+pub mod session;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod win;

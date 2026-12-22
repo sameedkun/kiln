@@ -223,6 +223,18 @@ pub struct Launch {
     pub stop_command: Option<Vec<String>>,
 }
 
+/// How a service is asked to stop without starting its own tool for it, once Windows is
+/// shutting down (ADR 0094 §3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum StopSignal {
+    /// A named event it waits on: the first of these it has made. `{pid}` is its process ID.
+    Event(Vec<String>),
+    /// A line sent to a port of its own on 127.0.0.1.
+    Line { port: u16, text: String },
+    /// `PostgreSQL`'s signal pipe.
+    PostgresPipe,
+}
+
 /// What a service that runs in a project runs on ([ADR 0060] §1).
 ///
 /// [ADR 0060]: ../../../docs/adr/0060-dev-processes.md
@@ -454,6 +466,12 @@ pub trait ServiceProvider: Sync {
     /// for the name in the browser fails when the proxy hands it `127.0.0.1:<port>` (I-107).
     fn web_ui_keeps_host(&self) -> bool {
         false
+    }
+
+    /// How it is asked to stop when Windows shuts down. None: its `stop_command` is tried,
+    /// and it is ended if that can't run.
+    fn stop_signal(&self, _ports: &BTreeMap<String, u16>) -> Option<StopSignal> {
+        None
     }
 
     /// The service's own tool writing `database`, or every database, as SQL to standard

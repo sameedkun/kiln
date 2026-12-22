@@ -1531,6 +1531,61 @@ Check 'after a reboot (daemon and supervisor gone, daemon started as at login): 
     Expect 'Services: 12 of 12 running' $status
     if ((MailTotal) -ne 2) { throw "Mailpit is back with $(MailTotal) message(s)" }
 }
+Check 'Windows shutting down (ADR 0094): the databases close by themselves, nothing is restarted meanwhile, and all come back' {
+    # A runner has no desktop session to end: its supervisor's hidden window is sent what Windows sends.
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+public static class KilnSession {
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr SendMessageTimeout(IntPtr window, uint message, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
+    public static bool End(uint pid) {
+        IntPtr window = IntPtr.Zero, result;
+        while ((window = FindWindowEx(IntPtr.Zero, window, "KilnSessionEnd", null)) != IntPtr.Zero) {
+            uint owner; GetWindowThreadProcessId(window, out owner);
+            if (owner != pid) continue;
+            SendMessageTimeout(window, 0x11, IntPtr.Zero, IntPtr.Zero, 0, 5000, out result);
+            if (result == IntPtr.Zero) return false;
+            SendMessageTimeout(window, 0x16, (IntPtr)1, IntPtr.Zero, 0, 60000, out result);
+            return true;
+        }
+        return false;
+    }
+}
+'@
+    $services = "$env:LOCALAPPDATA\Kiln\services"
+    $log = "$services\supervisor\supervisor.log"
+    $supervisor = Get-Process -Id ([int](Get-Content "$services\supervisor\supervisor.pid" -TotalCount 1))
+    $from = @(Get-Content $log).Count
+    $logs = Get-ChildItem $services -Directory | Where-Object Name -match '^(mysql|mariadb|postgres|redis)-' |
+        ForEach-Object { Get-ChildItem $_.FullName -File -Filter '*.log' }
+    $sizes = @{}
+    foreach ($file in $logs) { $sizes[$file.FullName] = $file.Length }
+    if (-not [KilnSession]::End($supervisor.Id)) { throw 'the services supervisor has no window that hears Windows shut down' }
+    if (-not $supervisor.WaitForExit(10000)) { throw 'the supervisor did not end' }
+    $said = @(Get-Content $log) | Select-Object -Skip $from
+    $said | ForEach-Object { Say "     $_" }
+    $all = $said -join "`n"
+    if ($all -match 'restarting in') { throw 'something was restarted while Windows shut down' }
+    # Each database's own words for a clean stop, in what it logged since.
+    $words = @{ mysql = 'Shutdown complete'; mariadb = 'Shutdown complete'; postgres = 'database system is shut down'; redis = 'ready to exit' }
+    foreach ($group in ($logs | Group-Object { $_.Directory.Name })) {
+        $new = ($group.Group | ForEach-Object {
+                $stream = [IO.File]::Open($_.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+                try { [void]$stream.Seek([Math]::Min($sizes[$_.FullName], $stream.Length), 'Begin'); (New-Object IO.StreamReader $stream).ReadToEnd() } finally { $stream.Dispose() }
+            }) -join "`n"
+        $kind = ($group.Name -split '-')[0]
+        if ($new -notmatch $words[$kind]) { throw "$($group.Name) didn't close by itself; it said:`n$new" }
+    }
+    # Not a stop by the user: the daemon brings them back, as at the next sign-in.
+    $deadline = (Get-Date).AddSeconds(150)
+    do {
+        Start-Sleep -Seconds 3
+        $status = Kiln daemon status
+    } until ($status -match 'Services restarted by the daemon: 2' -or (Get-Date) -gt $deadline)
+    Expect 'Services restarted by the daemon: 2' $status
+    Expect 'Services: 12 of 12 running' $status
+}
 Check 'daemon stop' { Kiln daemon stop | Out-Null }
 
 Say '== Data safety: dump and restore (ADR 0049)'

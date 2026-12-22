@@ -476,11 +476,22 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
                 cwd: launch.cwd,
                 log: dirs.log,
                 stop_command: launch.stop_command,
+                stop_signal: provider.stop_signal(&record.ports).map(stop_signal),
                 also_listens,
             },
         ));
     }
     Ok(Pools { pools })
+}
+
+/// A service's stop signal as the supervisor reads it.
+fn stop_signal(signal: kiln_services::StopSignal) -> kiln_supervisor::pools::StopSignal {
+    use kiln_supervisor::pools::StopSignal as To;
+    match signal {
+        kiln_services::StopSignal::Event(names) => To::Event(names),
+        kiln_services::StopSignal::Line { port, text } => To::Line { port, text },
+        kiln_services::StopSignal::PostgresPipe => To::PostgresPipe,
+    }
 }
 
 /// Brings the running services in line with the enabled instances: starts or updates the

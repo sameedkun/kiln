@@ -2113,7 +2113,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-core"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "thiserror 2.0.21",
@@ -2121,7 +2121,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-daemon"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kiln-pki",
  "kiln-services",
@@ -2137,7 +2137,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-desktop"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kiln-daemon",
  "kiln-sys",
@@ -2153,7 +2153,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-ops"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "serde",
  "serde_json",
@@ -2162,7 +2162,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-pki"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "futures-core",
  "getrandom 0.4.3",
@@ -2179,7 +2179,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-services"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "kiln-sys",
@@ -2193,7 +2193,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-state"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kiln-ops",
  "kiln-sys",
@@ -2205,7 +2205,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-supervisor"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "kiln-sys",
  "serde",
@@ -2215,7 +2215,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-sys"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -2223,7 +2223,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-web"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "flate2",
  "kiln-core",
