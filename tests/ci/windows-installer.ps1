@@ -44,7 +44,8 @@ function Wait-For($what, [scriptblock] $test, $seconds = 60) {
     }
 }
 # Kiln's own programs that run now, by path (not the services they run).
-function Running { @(Get-Process -Name $programs -ErrorAction SilentlyContinue | Where-Object Path | ForEach-Object Path) }
+# Each path is read once: a process that ends in between has none the second time.
+function Running { @(Get-Process -Name $programs -ErrorAction SilentlyContinue | ForEach-Object { $_.Path } | Where-Object { $_ }) }
 function RunningIn($folder) { @(Running | Where-Object { $_.StartsWith("$folder\", 'OrdinalIgnoreCase') }) }
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 function OnUserPath($folder = $shims) { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $folder }
