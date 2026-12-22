@@ -184,4 +184,6 @@ Kiln service add queue --project $project
 Kiln service add dumps --project $project
 $dumps = (Instances | Where-Object { $_.kind -eq 'dumps' -and $_.project -eq $project }).name
 Kiln env use $dumps --yes
+$mailpit = (Instances | Where-Object { $_.kind -eq 'mailpit' } | Select-Object -First 1).name
+if ($mailpit) { Kiln env use $mailpit --project $project --yes }
 "Ready: $url"

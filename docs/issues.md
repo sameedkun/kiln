@@ -1575,3 +1575,20 @@ commits and PRs.
 - **To fix:** the supervisor hears that the session is ending and stops its programs as
   `kiln services down` does, within the few seconds Windows gives. It needs its own
   decision record.
+
+### I-112: Rolling back a snapshot on MySQL 9.7 failed and left the database empty (fixed)
+
+- **Found:** the exit run, 2026-12-22, on the test project's own database: "ERROR 3546 …
+  @@GLOBAL.GTID_PURGED cannot be changed: the added gtid set must not overlap".
+- **Cause:** MySQL 9.7 numbers its transactions (GTIDs) out of the box. `mysqldump` then writes
+  the server's numbers into every dump, and a server that already has them refuses the dump.
+  So no dump or snapshot of a 9.7 database could be loaded back into the server it came from.
+  A rollback drops the database first, and nothing put it back. The Scenario runs MySQL 8.4,
+  where GTIDs are off.
+- **Also:** the snapshot a rollback takes first could push out the oldest automatic one, even
+  when that was the one being rolled back to, after which the database was dropped with
+  nothing to load.
+- **Fix:** dumps leave the numbers out (`--set-gtid-purged=OFF`). Loading one skips them, so
+  snapshots from 0.1.0 work. A rollback that fails puts back what the database held, checks
+  the file before dropping anything, and never deletes it to make room. The Scenario turns
+  GTIDs on and checks all of it.
