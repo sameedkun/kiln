@@ -6,13 +6,13 @@
 //! [ADR 0036]: ../../../docs/adr/0036-service-framework.md
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
 use std::thread::JoinHandle;
 
 use crate::logfile::{self, RotatingLog};
-use crate::pools::{PoolKind, PoolSpec, WorkerSpec};
+use crate::pools::{PoolKind, PoolSpec, StopSignal, WorkerSpec};
 use crate::reconcile::{Launcher, Worker};
 
 /// Starts `php-cgi -b 127.0.0.1:<port> -c <php.ini>` with the worker's recycle limit. On
@@ -130,6 +130,7 @@ impl PhpCgiLauncher {
             cwd,
             log,
             pumps,
+            asked: false,
             #[cfg(windows)]
             tree,
         }))
@@ -260,6 +261,8 @@ struct ProgramWorker {
     log: RotatingLog,
     /// The threads copying its output into the log.
     pumps: Vec<JoinHandle<()>>,
+    /// Asked to stop by its [`StopSignal`]: it is only waited for.
+    asked: bool,
     /// Its process tree: closed after it stops, ending anything it left running.
     #[cfg(windows)]
     tree: Option<kiln_sys::win::KillOnCloseJob>,
@@ -271,6 +274,45 @@ const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 /// How long a program gets to exit after each way of asking it to.
 const PROGRAM_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// The same once the Windows session is ending, for a stop command, which Windows most likely
+/// won't start.
+const LATE_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Asks the program with `pid` to stop.
+fn send(signal: &StopSignal, pid: u32) -> io::Result<()> {
+    match signal {
+        StopSignal::Event(names) => {
+            let mut result = Err(io::ErrorKind::NotFound.into());
+            for name in names {
+                result = kiln_sys::session::set_event(&name.replace("{pid}", &pid.to_string()));
+                if result.is_ok() {
+                    break;
+                }
+            }
+            result
+        }
+        StopSignal::Line { port, text } => {
+            let address = (std::net::Ipv4Addr::LOCALHOST, *port).into();
+            let mut stream = std::net::TcpStream::connect_timeout(
+                &address,
+                std::time::Duration::from_millis(500),
+            )?;
+            stream.write_all(text.as_bytes())?;
+            stream.write_all(b"\r\n")
+        }
+        StopSignal::PostgresPipe => {
+            // What pg_ctl sends for a fast shutdown: SIGINT's number, answered with itself.
+            const SIGINT: u8 = 2;
+            let mut pipe = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(format!(r"\\.\pipe\pgsignal_{pid}"))?;
+            pipe.write_all(&[SIGINT])?;
+            pipe.read_exact(&mut [0])
+        }
+    }
+}
+
 impl Worker for ProgramWorker {
     fn exit_status(&mut self) -> Option<bool> {
         match self.child.try_wait() {
@@ -278,6 +320,15 @@ impl Worker for ProgramWorker {
             Ok(Some(status)) => Some(status.success()),
             Err(_) => Some(false),
         }
+    }
+
+    fn ask_to_stop(&mut self) -> bool {
+        self.asked = self
+            .spec
+            .stop_signal
+            .as_ref()
+            .is_some_and(|signal| send(signal, self.child.id()).is_ok());
+        self.asked
     }
 
     fn stop(&mut self) {
@@ -298,6 +349,14 @@ impl ProgramWorker {
         if !matches!(self.child.try_wait(), Ok(None)) {
             return;
         }
+        if self.asked && exits_within(&mut self.child, PROGRAM_STOP_TIMEOUT) {
+            return;
+        }
+        let patience = if kiln_sys::session::ending() {
+            LATE_STOP_TIMEOUT
+        } else {
+            PROGRAM_STOP_TIMEOUT
+        };
         if let Some((program, args)) = self
             .spec
             .stop_command
@@ -320,12 +379,12 @@ impl ProgramWorker {
             }
             if let Ok(mut stopper) = command.spawn() {
                 let mut pumps = pump_output(&mut stopper, &self.log);
-                if !exits_within(&mut stopper, PROGRAM_STOP_TIMEOUT) {
+                if !exits_within(&mut stopper, patience) {
                     let _ = stopper.kill();
                     let _ = stopper.wait();
                 }
                 logfile::drain(&mut pumps, OUTPUT_DRAIN);
-                if exits_within(&mut self.child, PROGRAM_STOP_TIMEOUT) {
+                if exits_within(&mut self.child, patience) {
                     return;
                 }
             }
@@ -411,6 +470,24 @@ mod tests {
         let text = wait_for(&log, "failed");
         assert!(text.contains("processed"), "{text}");
         worker.stop();
+    }
+
+    #[test]
+    fn a_line_asks_a_program_to_stop_on_its_port() {
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let signal = StopSignal::Line {
+            port: server.local_addr().unwrap().port(),
+            text: "SHUTDOWN".into(),
+        };
+        send(&signal, 1).unwrap();
+        let mut got = String::new();
+        server.accept().unwrap().0.read_to_string(&mut got).unwrap();
+        assert_eq!(got, "SHUTDOWN\r\n");
+        drop(server);
+        assert!(send(&signal, 1).is_err(), "nobody there: not asked");
+        // Programs that aren't running have made no event and no pipe.
+        assert!(send(&StopSignal::Event(vec!["kiln-none{pid}".into()]), 1).is_err());
+        assert!(send(&StopSignal::PostgresPipe, 0).is_err());
     }
 
     #[test]

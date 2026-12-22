@@ -189,7 +189,8 @@ pub fn follow(
                 }
                 Err(_) => set(DaemonState::Unreachable),
             },
-            Err(ClientError::NotRunning) if !tried_start => {
+            // Not while Windows shuts down, when it ends kilnd too (ADR 0094).
+            Err(ClientError::NotRunning) if !tried_start && !kiln_sys::session::ending() => {
                 tried_start = true;
                 set(DaemonState::Starting);
                 if start_daemon(&bridge.kiln).is_err() {

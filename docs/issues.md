@@ -1565,16 +1565,19 @@ commits and PRs.
 - **Left:** a command stopped with Stop in the app can still leave the file; the site's check
   says so.
 
-### I-111: Windows ends the services at shutdown instead of letting them stop (open)
+### I-111: Windows ends the services at shutdown instead of letting them stop (fixed)
 
 - **Found:** the exit run's logs, 2026-12-22. At a restart MySQL and RustFS "failed (non-zero
   exit)" and MySQL recovered at the next start; it wrote no shutdown of its own.
 - **Effect:** databases recover, as after a power cut. Redis keeps what its last save had
   (after 60 s with 10,000 changes, 5 min with 100, 1 h with one), so queued jobs and sessions
   since then are lost.
-- **To fix:** the supervisor hears that the session is ending and stops its programs as
-  `kiln services down` does, within the few seconds Windows gives. It needs its own
-  decision record.
+- **Also:** an error box at every shutdown, "php-cgi.exe - Application Error (0xc0000142)",
+  four at a time in Windows' event log: the PHP supervisor started its workers again as Windows
+  ended them, and Windows refuses new programs by then.
+- **Fixed** in 0.1.2 ([ADR 0094](adr/0094-when-windows-shuts-down.md)): `kilnd` and the
+  supervisors hear the session end before what they run is ended. The databases are asked
+  directly to close and waited for, and nothing is started again until the next sign-in.
 
 ### I-112: Rolling back a snapshot on MySQL 9.7 failed and left the database empty (fixed)
 

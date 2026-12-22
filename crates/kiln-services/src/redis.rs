@@ -82,6 +82,14 @@ fn client_args(ports: &BTreeMap<String, u16>) -> Vec<String> {
 }
 
 impl ServiceProvider for Redis {
+    /// Redis' own command, as `redis-cli shutdown` sends it: it saves first.
+    fn stop_signal(&self, ports: &BTreeMap<String, u16>) -> Option<crate::StopSignal> {
+        Some(crate::StopSignal::Line {
+            port: port_of(ports),
+            text: "SHUTDOWN".to_owned(),
+        })
+    }
+
     fn kind(&self) -> &'static str {
         "redis"
     }

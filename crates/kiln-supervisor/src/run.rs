@@ -15,7 +15,9 @@ use crate::reconcile::{Event, Launcher, Supervisor, WorkerState};
 pub const TICK: Duration = Duration::from_millis(100);
 const RELOAD_EVERY: Duration = Duration::from_millis(250);
 
-/// Runs until `pools_file` is deleted or `stop` is set, then stops every worker.
+/// Runs until `pools_file` is deleted, or `stop` is set because the Windows session ends, then
+/// stops every worker. At the session's end the PID file stays, as after a crash, so `kilnd`
+/// starts everything again at the next sign-in (ADR 0094).
 pub fn run<L: Launcher>(
     pools_file: &Path,
     log_file: &Path,
@@ -40,8 +42,13 @@ pub fn run<L: Launcher>(
     );
 
     loop {
-        if stop.load(Ordering::Relaxed) {
+        if stop.load(Ordering::SeqCst) {
             break;
+        }
+        // Windows ends the workers from here on; one started now would only fail.
+        if kiln_sys::session::ending() {
+            std::thread::sleep(TICK);
+            continue;
         }
         if last_check.elapsed() >= RELOAD_EVERY {
             last_check = Instant::now();
@@ -84,7 +91,27 @@ pub fn run<L: Launcher>(
         );
         std::thread::sleep(TICK);
     }
-    for event in supervisor.stop_all() {
+    let events = if stop.load(Ordering::SeqCst) {
+        write_line(&mut log, "the Windows session is ending: stopping");
+        let began = Instant::now();
+        let (events, asked) = supervisor.stop_for_session_end();
+        write_line(
+            &mut log,
+            &format!(
+                "everything stopped in {} ms (asked to close: {})",
+                began.elapsed().as_millis(),
+                if asked.is_empty() {
+                    "none".to_owned()
+                } else {
+                    asked.join(", ")
+                }
+            ),
+        );
+        events
+    } else {
+        supervisor.stop_all()
+    };
+    for event in events {
         log_event(&mut log, &event);
     }
     let _ = std::fs::remove_file(&status_file);

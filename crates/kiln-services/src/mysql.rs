@@ -284,6 +284,15 @@ impl Flavor {
 }
 
 impl ServiceProvider for Flavor {
+    /// The event `mysqld` makes at its start and shuts down on, as MySQL spells it (seen on 9.7)
+    /// and as MariaDB does.
+    fn stop_signal(&self, _ports: &BTreeMap<String, u16>) -> Option<crate::StopSignal> {
+        Some(crate::StopSignal::Event(vec![
+            "MYSQLShutdown{pid}".to_owned(),
+            "MySQLShutdown{pid}".to_owned(),
+        ]))
+    }
+
     fn kind(&self) -> &'static str {
         self.kind
     }
