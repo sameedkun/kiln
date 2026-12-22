@@ -184,7 +184,12 @@ fn keep_count() -> usize {
 fn take(name: &str, database: &str, kind: Kind, spare: Option<&str>) -> Result<PathBuf, String> {
     let dir = folder(name)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let file = dir.join(file_name(database, kind));
+    let mut file = dir.join(file_name(database, kind));
+    // Named to the second: a second one of the same kind in it takes the next.
+    while file.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        file = dir.join(file_name(database, kind));
+    }
     crate::dump::dump(name, Some(database), Some(file.clone()))?;
     if matches!(kind, Kind::Auto(_)) {
         let all: Vec<String> = files(&dir).into_iter().map(|(f, _)| f).collect();
