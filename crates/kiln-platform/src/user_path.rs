@@ -29,13 +29,22 @@ pub trait PathStore: std::fmt::Debug {
 }
 
 /// Entries compare case-insensitively and ignore a trailing backslash, as Windows does.
-fn same_entry(a: &str, b: &str) -> bool {
+#[must_use]
+pub fn same_entry(a: &str, b: &str) -> bool {
     let norm = |s: &str| s.trim().trim_end_matches(['\\', '/']).to_lowercase();
     !a.trim().is_empty() && norm(a) == norm(b)
 }
 
 fn entries(value: &str) -> Vec<&str> {
     value.split(';').filter(|e| !e.trim().is_empty()).collect()
+}
+
+/// Whether `entry` is on the user `PATH` that `store` holds, anywhere in it.
+pub fn on_user_path(store: &dyn PathStore, entry: &Path) -> Result<bool, OpError> {
+    let entry = entry.display().to_string();
+    Ok(store
+        .read()?
+        .is_some_and(|path| entries(&path.value).iter().any(|e| same_entry(e, &entry))))
 }
 
 /// Puts `entry` first on the user `PATH` (if it isn't there already).
@@ -292,6 +301,16 @@ mod tests {
             format!(r"{SHIMS};C:\Tools"),
             "was there before Kiln"
         );
+    }
+
+    #[test]
+    fn an_entry_is_found_anywhere_on_the_user_path() {
+        let (store, _) = setup(Some(r"C:\Tools;c:\users\DEV\programs\kiln\"));
+        let on = |entry: &str| on_user_path(&*store, Path::new(entry)).unwrap();
+        assert!(on(r"C:\Users\dev\Programs\Kiln"));
+        assert!(!on(r"C:\Users\dev\Programs"));
+        let (empty, _) = setup(None);
+        assert!(!on_user_path(&*empty, Path::new(SHIMS)).unwrap());
     }
 
     #[test]

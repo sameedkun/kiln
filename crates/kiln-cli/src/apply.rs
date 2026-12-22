@@ -409,6 +409,74 @@ mod system {
         Ok(())
     }
 
+    /// `kiln path on` (ADR 0093 §8): this Kiln's folder on the user PATH, so every new
+    /// terminal has `kiln`. Journaled and undoable, as the shims' entry is.
+    #[cfg(windows)]
+    pub fn path_on(yes: bool) -> Result<(), String> {
+        let folder = program_folder()?;
+        if kiln_platform::user_path::on_user_path(&RegistryPath, &folder)
+            .map_err(|e| e.to_string())?
+        {
+            say!("{} is already on your user PATH.", folder.display());
+            return Ok(());
+        }
+        let mut ctx = open()?;
+        let op: Box<dyn Operation> = Box::new(UserPathOp::new(&folder, Rc::new(RegistryPath)));
+        print_preview(&op.preview().map_err(|e| e.to_string())?, "(empty)");
+        if !yes && !confirm("Change your user PATH? (`kiln path off` puts it back)") {
+            say!("Nothing was changed.");
+            return Ok(());
+        }
+        ctx.engine.apply(&[op]).map_err(|e| e.to_string())?;
+        ctx.session.finish().map_err(|e| e.to_string())?;
+        say!("`kiln` works in new terminals now; terminals already open keep their old PATH.");
+        Ok(())
+    }
+
+    /// `kiln path off`: undoes what `kiln path on` did for this Kiln's folder; the shims'
+    /// entry stays.
+    #[cfg(windows)]
+    pub fn path_off(yes: bool) -> Result<(), String> {
+        use kiln_platform::user_path::{USER_PATH_KIND, same_entry};
+        let folder = program_folder()?.display().to_string();
+        let mut ctx = open()?;
+        let ids: Vec<u64> = kiln_ops::Journal::entries(ctx.engine.journal())
+            .map_err(|e| e.to_string())?
+            .iter()
+            .rev()
+            .filter(|e| e.kind == USER_PATH_KIND && e.state == kiln_ops::OpState::Applied)
+            .filter(|e| {
+                e.params["entry"]
+                    .as_str()
+                    .is_some_and(|entry| same_entry(entry, &folder))
+            })
+            .map(|e| e.id)
+            .collect();
+        if ids.is_empty() {
+            say!("Kiln didn't put {folder} on your PATH.");
+            return Ok(());
+        }
+        if !yes && !confirm("Take Kiln's folder off your user PATH?") {
+            say!("Nothing was changed.");
+            return Ok(());
+        }
+        for id in ids {
+            ctx.engine.revert(id, false).map_err(|e| e.to_string())?;
+        }
+        ctx.session.finish().map_err(|e| e.to_string())?;
+        say!("{folder} is off your user PATH; terminals already open keep their old PATH.");
+        Ok(())
+    }
+
+    /// The folder this `kiln` runs from.
+    #[cfg(windows)]
+    fn program_folder() -> Result<PathBuf, String> {
+        let me = std::env::current_exe().map_err(|e| e.to_string())?;
+        me.parent()
+            .map(std::path::Path::to_path_buf)
+            .ok_or_else(|| "cannot tell which folder kiln runs from".to_owned())
+    }
+
     #[cfg(windows)]
     /// `kiln shims install` ([ADR 0016] §8, §11, [ADR 0028] §6): copies `kiln-shim` in as
     /// `php.exe`, `composer.exe` and the Node commands, then puts their folder first on the user
@@ -889,12 +957,12 @@ pub fn ca_info() -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(windows)]
-pub use system::dns_set;
 pub use system::{
     LoginWords, apply_quietly, autostart_disable, autostart_enable, ca_trust, hosts_set,
     login_item_enable, revert_quietly, shims_install, undo,
 };
+#[cfg(windows)]
+pub use system::{dns_set, path_off, path_on};
 
 /// Where `name` resolves on `path` (a `PATH` value), trying `PATHEXT` like a Windows shell.
 #[cfg(windows)]

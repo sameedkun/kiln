@@ -357,6 +357,16 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
     Ok(kept)
 }
 
+/// `kiln shutdown` (ADR 0093 §4): everything that runs from Kiln's programs stops, and what
+/// should run stays as it was, so an installer can replace the files and start it all again.
+pub fn shutdown() -> Result<(), String> {
+    stop_everything()?;
+    say!(
+        "Kiln is stopped; nothing was marked stopped. Opening the app, or `kiln services resume`, starts it again."
+    );
+    Ok(())
+}
+
 /// Stops what Kiln runs: the daemon first, so it doesn't restart what is stopped next.
 fn stop_everything() -> Result<(), String> {
     // The app first: it would start the daemon again (ADR 0054 §2).
@@ -369,13 +379,17 @@ fn stop_everything() -> Result<(), String> {
     if let Some(pid) = crate::web::server()?.stop().map_err(|e| e.to_string())? {
         say!("Stopped the web server (PID {pid}).");
     }
+    // Whichever copy of Kiln started them: an installed Kiln takes over from a build in
+    // `target`, whose supervisors would hold the ports (ADR 0093 §4).
     if let Some(pid) = crate::pool::supervisor()?
+        .of_any_copy()
         .stop()
         .map_err(|e| e.to_string())?
     {
         say!("Stopped the PHP workers (supervisor PID {pid}).");
     }
     if let Some(pid) = crate::service::supervisor()?
+        .of_any_copy()
         .stop()
         .map_err(|e| e.to_string())?
     {

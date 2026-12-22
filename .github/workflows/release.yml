@@ -1,0 +1,31 @@
+name: Release
+
+# A tag v<version> builds and tests the installer, then makes a DRAFT GitHub release with it,
+# which the owner publishes by hand (ADR 0093 §3).
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    uses: ./.github/workflows/installer.yml
+
+  draft:
+    name: draft release
+    needs: installer
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: kiln-setup
+          path: setup
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: gh release create "$TAG" setup/* --draft --verify-tag --title "Kiln ${TAG#v}" --generate-notes

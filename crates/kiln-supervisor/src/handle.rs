@@ -149,6 +149,14 @@ impl SupervisorHandle {
         PidFile::new(self.dir.join(PID_FILE), self.exe.clone())
     }
 
+    /// This supervisor as whichever copy of Kiln started it, for stopping it (ADR 0093 §4):
+    /// see [`PidFile::of_any_copy`].
+    #[must_use]
+    pub fn of_any_copy(self) -> Self {
+        let exe = self.pid_file().of_any_copy().exe().to_owned();
+        Self { exe, ..self }
+    }
+
     pub fn status(&self) -> io::Result<ProcStatus> {
         self.pid_file().status()
     }

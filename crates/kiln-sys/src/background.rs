@@ -50,6 +50,22 @@ impl PidFile {
         &self.exe
     }
 
+    /// This file, for whichever copy of the program wrote it: the executable it names, if that
+    /// has the same file name as ours (an installed Kiln and a build in `target` share one
+    /// data folder, ADR 0093 §4). Only for stopping: everything else treats another copy's
+    /// process as not ours. The process is still checked to run that executable.
+    #[must_use]
+    pub fn of_any_copy(self) -> Self {
+        let recorded = fs::read_to_string(&self.path)
+            .ok()
+            .and_then(|text| text.lines().nth(1).map(PathBuf::from))
+            .filter(|exe| exe.is_absolute() && exe.file_name() == self.exe.file_name());
+        match recorded {
+            Some(exe) => Self { exe, ..self },
+            None => self,
+        }
+    }
+
     /// The recorded PID. `Some(0)` stands for an unreadable file or one written for another
     /// executable, which is always stale.
     pub fn read(&self) -> io::Result<Option<u32>> {
@@ -385,6 +401,26 @@ mod tests {
         assert_eq!(b.read().unwrap(), Some(0));
         fs::write(dir.path().join("x.pid"), "garbage").unwrap();
         assert_eq!(a.read().unwrap(), Some(0));
+    }
+
+    #[test]
+    fn another_copy_of_the_same_program_is_found_only_when_asked_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pid");
+        let me = std::env::current_exe().unwrap();
+        let pid = std::process::id();
+        PidFile::new(path.clone(), me.clone()).write(pid).unwrap();
+        // The same program name in another folder: an installed Kiln beside a build.
+        let installed = dir.path().join(me.file_name().unwrap());
+        let file = PidFile::new(path.clone(), installed);
+        assert_eq!(file.status().unwrap(), ProcStatus::Stale { pid: 0 });
+        assert_eq!(
+            file.of_any_copy().status().unwrap(),
+            ProcStatus::Running { pid }
+        );
+        // Another program's file is never taken for ours.
+        let other = PidFile::new(path, dir.path().join("other")).of_any_copy();
+        assert_eq!(other.status().unwrap(), ProcStatus::Stale { pid: 0 });
     }
 
     #[test]

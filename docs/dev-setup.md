@@ -73,6 +73,17 @@ cd apps/desktop && npm run build      # the pages the app embeds
 cd src-tauri && cargo build           # target/debug/kiln-desktop.exe
 ```
 
+The Windows installer ([ADR 0093](adr/0093-windows-release-and-installer.md)) is
+`target\release\bundle\nsis\Kiln_<version>_x64-setup.exe`:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\release.ps1
+```
+
+To release: set the same version in `Cargo.toml`, `apps/desktop/src-tauri/Cargo.toml`,
+`tauri.conf.json` and `package.json`, merge that, then push the tag `v<version>`. The Release
+workflow builds and tests the installer and makes a draft GitHub release, to publish by hand.
+
 `cargo build --no-default-features` in `src-tauri` makes an app that loads the dev server
 (`npm run dev`) instead. The app's pages are `index.html` (the main window, and `#tray` for
 the popup); the design gallery is `gallery.html`.

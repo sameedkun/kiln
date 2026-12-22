@@ -22,7 +22,9 @@ publishes a SHA-256 for each build (`stripe-windows-checksums.txt`, and GitHub's
    `.env`, read at each start and given to the process as `STRIPE_API_KEY` in its
    environment, so it's never on a command line, in Kiln's state or in History. A project
    without `STRIPE_SECRET` or `APP_URL` is refused, saying which is missing.
-3. **Forwarded to the site:** `<APP_URL>/stripe/webhook`; `--skip-verify` for an HTTPS
+3. **Forwarded to the site:** every snapshot event (`--all-snapshot`, the kind Cashier
+   handles; the CLI doesn't start without being told which, [I-108](../issues.md#i-108)), to
+   `<APP_URL>/stripe/webhook`; `--skip-verify` for an HTTPS
    `APP_URL`, whose certificate is Kiln's own local one. Stripe's telemetry is off
    (`STRIPE_CLI_TELEMETRY_OPTOUT`).
 4. **The signing secret** (`whsec_…`) is what `stripe listen` prints when it starts, so it's

@@ -1,0 +1,55 @@
+name: Installer
+
+# Kiln's Windows installer (ADR 0093): built, then installed, upgraded and uninstalled on a
+# clean runner. Called by the Scenario (pull requests that touch it, and nightly) and by
+# Release (tags); by hand it makes the installer as an artifact.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  installer:
+    name: build, install, upgrade, uninstall (windows-latest)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - run: npm ci
+        working-directory: apps/desktop
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      # Not for a tag: what is published is built from the source alone.
+      - uses: Swatinem/rust-cache@v2
+        if: github.ref_type != 'tag'
+        with:
+          workspaces: |
+            .
+            apps/desktop/src-tauri -> ../../../target
+      - name: build the installer
+        shell: powershell
+        env:
+          TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
+        run: scripts\release.ps1 -Tag "$env:TAG"
+      - name: install, upgrade, uninstall
+        shell: powershell
+        run: |
+          $setup = Get-Item target\release\bundle\nsis\*-setup.exe
+          tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kiln-setup
+          path: |
+            target/release/bundle/nsis/*-setup.exe
+            target/release/bundle/nsis/*-setup.exe.sha256
+          if-no-files-found: error

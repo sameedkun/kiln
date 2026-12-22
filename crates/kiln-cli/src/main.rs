@@ -287,6 +287,13 @@ enum Command {
         #[command(subcommand)]
         action: ShimsAction,
     },
+    /// The `kiln` command itself in every terminal: its folder on your user PATH. The Windows
+    /// installer turns it on.
+    #[cfg(windows)]
+    Path {
+        #[command(subcommand)]
+        action: PathAction,
+    },
     /// PHP runtimes from windows.php.net (verified downloads, into Kiln's own folder).
     Php {
         #[command(subcommand)]
@@ -403,6 +410,11 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Stop everything that runs from Kiln's programs: the app, the daemon, the web server
+    /// and PHP, and the services. Nothing is marked stopped, so the next start brings it all
+    /// back (`kiln services resume`, or opening the app). Installers run this before
+    /// replacing Kiln's files (ADR 0093).
+    Shutdown,
     /// Remove Kiln: stop it, undo every system change (newest first), delete its folders.
     /// Always shows the full plan first; your projects and other tools are never touched.
     Uninstall {
@@ -885,6 +897,23 @@ enum ComposerAction {
     Install,
 }
 
+#[cfg(windows)]
+#[derive(Debug, Subcommand)]
+enum PathAction {
+    /// Put this Kiln's folder on your user PATH (asks first; undoable).
+    On {
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Take it off again. The shims' own entry stays.
+    Off {
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+}
+
 #[derive(Debug, Subcommand)]
 enum ShimsAction {
     /// Install the `php`, `composer`, `node`, `npm`, `npx` and `corepack` shims and put them
@@ -1253,6 +1282,7 @@ fn changes_state(command: &Command) -> bool {
                 action: EnvAction::Show { .. }
             }
             | Command::Uninstall { .. }
+            | Command::Shutdown
             | Command::Daemon {
                 action: DaemonAction::Start
                     | DaemonAction::Stop
@@ -1601,6 +1631,7 @@ fn run(command: Command) -> Result<(), String> {
             ..uninstall::Options::default()
         }),
         Command::History { all } => history::history(all),
+        Command::Shutdown => uninstall::shutdown(),
         Command::Uninstall { options } => uninstall::uninstall(options),
         Command::Service { action } => run_service(action),
         Command::Db {
@@ -1645,6 +1676,11 @@ fn run(command: Command) -> Result<(), String> {
         Command::Composer {
             action: ComposerAction::Install,
         } => php::composer_install(),
+        #[cfg(windows)]
+        Command::Path { action } => match action {
+            PathAction::On { yes } => apply::path_on(yes),
+            PathAction::Off { yes } => apply::path_off(yes),
+        },
         Command::Shims {
             action: ShimsAction::Install { yes },
         } => apply::shims_install(yes),

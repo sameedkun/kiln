@@ -1520,3 +1520,16 @@ commits and PRs.
 - **Fix:** a service whose console signs requests says so (`web_ui_keeps_host`, RustFS only),
   and its proxy passes the site's name as `Host`. Other proxies are unchanged. The Scenario
   sends a signed ListBuckets through rustfs.test.
+
+### I-108: Stripe webhooks never started: `stripe listen` wasn't told which events (fixed)
+
+- **Found:** PR #20's Scenario, 2026-12-22, by reading a failure instead of re-running it. One of
+  the two jobs failed, with the CLI's log saying "must specify events to forward using
+  --events, --all-snapshot, or --all-thin".
+- **Cause:** the pinned Stripe CLI (1.55.11) refuses `--forward-to` without one of these.
+  Kiln passed none, so the process ended at once and was started again, for everyone.
+- **Why it went unseen:** the check only looked for the process's command line. It passed when
+  it caught one of the short runs, and failed when it didn't. That was put down to Stripe
+  being unreachable (I-105).
+- **Fix:** `--all-snapshot`, the events Cashier handles. An instance already added gets it at
+  its next start. The check now also fails if the CLI rejects its arguments.
