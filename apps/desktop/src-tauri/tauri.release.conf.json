@@ -1,7 +1,9 @@
 {
   "bundle": {
     "active": true,
-    "targets": ["nsis"],
+    "targets": [
+      "nsis"
+    ],
     "publisher": "Kiln",
     "shortDescription": "Kiln: local PHP development on Windows",
     "externalBin": [
@@ -12,11 +14,18 @@
       "binaries/kiln-shim"
     ],
     "windows": {
-      "webviewInstallMode": { "type": "downloadBootstrapper", "silent": true },
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
       "nsis": {
         "installMode": "currentUser",
-        "template": "installer.nsi"
-      }
-    }
+        "template": "installer.nsi",
+        "installerIcon": "icons/icon.ico",
+        "installerHooks": "installer-hooks.nsh"
+      },
+      "allowDowngrades": false
+    },
+    "useLocalToolsDir": true
   }
 }

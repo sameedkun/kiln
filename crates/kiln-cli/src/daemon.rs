@@ -104,6 +104,7 @@ pub fn stop_quietly() -> Result<bool, String> {
     let Some(mut client) = connect(&paths)? else {
         return Ok(false);
     };
+    let pid = pid_of(&mut client)?;
     client
         .call("daemon.shutdown", Value::Null)
         .map_err(|e| e.to_string())?;
@@ -115,7 +116,28 @@ pub fn stop_quietly() -> Result<bool, String> {
         }
         std::thread::sleep(Duration::from_millis(100));
     }
+    // It stops answering a moment before it ends, and Windows keeps its file locked until
+    // then: an installer replaces the file next (ADR 0093 §4).
+    while still_running(pid) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(50));
+    }
     Ok(true)
+}
+
+/// Whether the daemon with `pid` is still a process.
+#[cfg(windows)]
+fn still_running(pid: u64) -> bool {
+    kiln_sys::win::processes().is_ok_and(|all| {
+        all.iter().any(|(id, name)| {
+            u64::from(*id) == pid && name.eq_ignore_ascii_case(kiln_daemon::EXE_NAME)
+        })
+    })
+}
+
+/// Elsewhere a running program's file can be replaced, so nothing waits for its end.
+#[cfg(not(windows))]
+fn still_running(_pid: u64) -> bool {
+    false
 }
 
 pub fn stop() -> Result<(), String> {

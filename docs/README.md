@@ -108,7 +108,7 @@ working name). Start here.
 | [0090](adr/0090-service-updates.md) | Service updates: the patch Kiln pins for an instance's series when newer; `kiln service update` (data stays, a database snapshotted first, back to the old version if it won't start), `kiln service rollback`; the Services page's Update all | accepted (Phase 4e) |
 | [0091](adr/0091-database-servers-kiln-doesnt-run.md) | Database servers Kiln doesn't run (Herd's, XAMPP's, a Windows service): `kiln service attach/detach` by port and login; wiring, database operations, dumps and snapshots on request, the password only in the environment; never started, stopped, changed or snapshotted on its own | accepted (Phase 4e) |
 | [0092](adr/0092-process-logs-and-folders.md) | Process logs bounded (the supervisor reads programs' output from pipes and rotates it at 10 MB), dev processes in their own folder and apart from services in the app, a data folder for new services; moving an existing instance's data proposed | accepted §1–5, §6 proposed (Phase 4f) |
-| [0093](adr/0093-windows-release-and-installer.md) | A Windows release: a per-user Setup.exe (Kiln's copy of Tauri's NSIS template, into %LOCALAPPDATA%\Programs\Kiln), one version from Git tags, draft GitHub releases, `kiln shutdown` around file changes, an uninstaller that asks: programs only or everything | proposed (release build) |
+| [0093](adr/0093-windows-release-and-installer.md) | A Windows release: a per-user Setup.exe (Kiln's copy of Tauri's NSIS template, into %LOCALAPPDATA%\Programs\Kiln), one version from Git tags, draft GitHub releases, `kiln shutdown` around file changes, an uninstaller that asks: programs only or everything | accepted (release build) |
 
 ## Conventions
 

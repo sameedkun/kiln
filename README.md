@@ -2,11 +2,14 @@
 
 [![CI](https://github.com/sameedkun/kiln/actions/workflows/ci.yml/badge.svg)](https://github.com/sameedkun/kiln/actions/workflows/ci.yml)
 
-> **Pre-alpha. Phase 0 (foundations).** Not usable yet. "Kiln" is a working name.
+> **Alpha, Windows first.** Sites, PHP and Node versions, services and the desktop app work on
+> Windows and are in daily use by the author; the command line also runs on Linux. macOS is not
+> supported yet. There is no published release yet: build it from source. "Kiln" is a working
+> name.
 
 Kiln is a free, open-source, cross-platform local development environment for PHP. It serves
 your projects at `https://<name>.test`, with per-project PHP versions, trusted local HTTPS, and
-managed services. It runs on Windows, Linux and macOS.
+managed services. It is built for Windows, Linux and macOS, in that order.
 
 ## Principles
 
@@ -26,7 +29,10 @@ managed services. It runs on Windows, Linux and macOS.
 | `crates/kiln-core` | Domain types (validated TLDs and host names; sites, runtimes and services next) |
 | `crates/kiln-ops` | Operation engine: prepare → journal → apply → verify, batch rollback, undo, crash recovery |
 | `crates/kiln-platform` | Platform adapter interfaces, plus the portable hosts-file block editor |
-| `crates/kiln-cli` | The `kiln` binary. Currently only `kiln plan hosts` (read-only preview) |
+| `crates/kiln-cli` | The `kiln` command: sites, HTTPS, PHP, Node, services, projects, history and undo |
+| `crates/kiln-daemon` | `kilnd`, the daemon: the local API, and keeping the web server and services running |
+| `crates/kiln-services` | The services Kiln can run (MySQL, PostgreSQL, Redis, Mailpit and more) |
+| `apps/desktop` | The desktop app (Tauri and React), Windows only for now |
 | `docs/` | **Start here:** [plan](docs/plan.md), [progress](docs/progress.md), [issues log](docs/issues.md), [dev setup](docs/dev-setup.md) |
 | `docs/adr` | Architecture decision records |
 | `docs/spikes` | Phase 0 spike plans and their results |

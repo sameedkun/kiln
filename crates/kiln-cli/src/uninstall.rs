@@ -379,13 +379,17 @@ fn stop_everything() -> Result<(), String> {
     if let Some(pid) = crate::web::server()?.stop().map_err(|e| e.to_string())? {
         say!("Stopped the web server (PID {pid}).");
     }
+    // Whichever copy of Kiln started them: an installed Kiln takes over from a build in
+    // `target`, whose supervisors would hold the ports (ADR 0093 §4).
     if let Some(pid) = crate::pool::supervisor()?
+        .of_any_copy()
         .stop()
         .map_err(|e| e.to_string())?
     {
         say!("Stopped the PHP workers (supervisor PID {pid}).");
     }
     if let Some(pid) = crate::service::supervisor()?
+        .of_any_copy()
         .stop()
         .map_err(|e| e.to_string())?
     {

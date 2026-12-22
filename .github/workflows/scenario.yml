@@ -40,6 +40,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.diff.outputs.run }}
+      installer: ${{ steps.diff.outputs.installer }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -55,6 +56,16 @@ jobs:
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
+          fi
+          # The installer (ADR 0093): what it is made of, and what stops, starts and removes Kiln.
+          if [ "$EVENT" = "push" ]; then
+            echo "installer=false" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" != "pull_request" ]; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(apps/desktop/(src-tauri/|package-lock\.json$)|Cargo\.toml$|scripts/release\.ps1$|crates/kiln-cli/src/(uninstall|daemon)\.rs$|crates/kiln-supervisor/src/handle\.rs$|crates/kiln-sys/src/background\.rs$|tests/ci/windows-installer\.ps1$|\.github/workflows/(installer|scenario)\.yml$)'; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installer=false" >> "$GITHUB_OUTPUT"
           fi
 
   windows:
@@ -82,17 +93,26 @@ jobs:
           name: windows-scenario-${{ matrix.uninstall }}
           path: ${{ runner.temp }}/kiln-ci
 
-  # The one check `main` requires of this workflow: both Windows jobs passed, or a pull request
-  # had nothing for them to test.
+  installer:
+    name: installer
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
+    uses: ./.github/workflows/installer.yml
+
+  # The one check `main` requires of this workflow: both Windows jobs and the installer's
+  # passed, or a pull request had nothing for them to test.
   done:
     name: scenario passed
-    needs: [changes, windows]
+    needs: [changes, windows, installer]
     if: always()
     runs-on: ubuntu-latest
     steps:
       - env:
           CHANGES: ${{ needs.changes.result }}
           WINDOWS: ${{ needs.windows.result }}
+          INSTALLER: ${{ needs.installer.result }}
         run: |
-          echo "changes: $CHANGES, windows: $WINDOWS"
-          [ "$CHANGES" = "success" ] && { [ "$WINDOWS" = "success" ] || [ "$WINDOWS" = "skipped" ]; }
+          echo "changes: $CHANGES, windows: $WINDOWS, installer: $INSTALLER"
+          [ "$CHANGES" = "success" ] &&
+            { [ "$WINDOWS" = "success" ] || [ "$WINDOWS" = "skipped" ]; } &&
+            { [ "$INSTALLER" = "success" ] || [ "$INSTALLER" = "skipped" ]; }

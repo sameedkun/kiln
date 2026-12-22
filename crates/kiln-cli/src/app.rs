@@ -65,7 +65,7 @@ pub fn disable(yes: bool) -> Result<(), String> {
     crate::apply::autostart_disable(yes)
 }
 
-/// Stops the app if it runs (for uninstall, before the daemon: the app would start `kilnd`
+/// Stops the app if it runs, whichever copy of Kiln it's from (for uninstall, before the daemon: the app would start `kilnd`
 /// again). Returns its PID if it was running.
 pub fn stop_quietly() -> Result<Option<u32>, String> {
     let Some(local) = kiln_state::default_local_dir() else {
@@ -73,6 +73,7 @@ pub fn stop_quietly() -> Result<Option<u32>, String> {
     };
     let me = std::env::current_exe().map_err(|e| e.to_string())?;
     pid_file(&local, me.with_file_name(APP_EXE))
+        .of_any_copy()
         .terminate(Duration::from_secs(5))
         .map_err(|e| format!("cannot stop Kiln's app: {e}"))
 }

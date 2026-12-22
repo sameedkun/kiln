@@ -1,7 +1,7 @@
 # 0093. A Windows release: a per-user installer on GitHub Releases
 
-- **Status:** proposed. The user chose a per-user Setup.exe, GitHub Releases, and an uninstaller
-  that asks (2026-12-22). §5's wording waits for the user's yes.
+- **Status:** accepted. The user chose a per-user Setup.exe, GitHub Releases, and an uninstaller
+  that asks (2026-12-22); the user hasn't seen §5's page yet.
 - **Date:** 2026-12-22
 - **Task:** the release build before the Phase 4 exit run (P4-14) · Builds on
   [ADR 0018](0018-history-undo-uninstall.md), [0050](0050-desktop-app.md),
@@ -26,17 +26,23 @@ Tauri builds an NSIS installer. Three things it does by default don't fit Kiln:
   `%LOCALAPPDATA%\Kiln`: Kiln's own data folder, which `kiln uninstall` deletes.
 - **Its uninstaller offers "Delete app data"**, meaning Tauri's identifier folders. Kiln
   keeps nothing there. Its data, its system changes and the user's databases are elsewhere.
-- **An upgrade runs the old uninstaller (`/UPDATE`)** before copying the new files. It knows
-  only about the app's own process, not the daemon or the supervisors still running from the
-  folder.
+- **An upgrade offers "uninstall before installing" first**, as its default choice: with an
+  uninstaller that asks what to remove, an ordinary upgrade would be one click from
+  deleting everything. And it knows only about the app's own process, not the daemon or the
+  supervisors still running from the folder.
+- **Its uninstaller deletes the login item named after the product.** Kiln's is called
+  `Kiln` too, and is one of the changes Kiln journals.
 
 ## Decision
 
 1. **Kiln's own copy of Tauri's NSIS template** (`apps/desktop/src-tauri/installer.nsi`,
-   from Tauri CLI 2.12.4, which the lockfile pins). It changes three things and nothing
-   else: the per-user folder, the uninstall question (§5) and the stop and start around file
-   changes (§4). Updating the Tauri CLI means comparing the template again; a comment at its
-   top says so.
+   from Tauri CLI 2.12.4, which the lockfile pins). It changes only the points above: the
+   per-user folder (and a folder page that refuses Kiln's data folders), upgrades that
+   install over the old version, the uninstall question (§5), and the login item left alone.
+   Each change is marked `Kiln:`. What runs around the file changes (§4) is in Tauri's
+   hooks file, `installer-hooks.nsh`. Updating the Tauri CLI means comparing the template
+   again; a comment at its top says so. Installing an older version over a newer one is
+   refused: its state could be one the older Kiln can't read.
 2. **Per user, no administrator prompt.** The installer puts Kiln in
    `%LOCALAPPDATA%\Programs\Kiln`, where Windows keeps per-user apps. It adds a Start menu
    entry and an Apps & features entry with an uninstaller, and installs WebView2 if it's
@@ -44,8 +50,8 @@ Tauri builds an NSIS installer. Three things it does by default don't fit Kiln:
    The installer is unsigned for now, so SmartScreen says "unknown publisher" once.
    Signing is Phase 5's.
 3. **One version, from Git tags.** The workspace's `Cargo.toml` holds it (`0.1.0` first),
-   and `tauri.conf.json`, the app's `Cargo.toml` and `package.json` carry the same number. A
-   CI job fails a tag `v<x.y.z>` that differs from them. On a tag, the release workflow
+   and `tauri.conf.json`, the app's `Cargo.toml` and `package.json` carry the same number.
+   `scripts/release.ps1` stops if they differ, or if a tag `v<x.y.z>` does. On a tag, the release workflow
    builds the installer and its SHA-256 on the Windows runner. It attaches both to a GitHub
    release created as a **draft**, which the user publishes. ADR 0064's "check for a new
    Kiln" (off by default) reads `releases/latest`, which skips drafts, so nobody is told
@@ -54,40 +60,57 @@ Tauri builds an NSIS installer. Three things it does by default don't fit Kiln:
    runs from Kiln's folder: the app, the daemon, the web server with PHP, and the services
    supervisor. It doesn't change what should run, so no service is marked stopped. The
    installer runs it before copying files (an upgrade, or a reinstall over a running Kiln),
-   and so does the uninstaller before deleting them. After installing, the installer runs
-   `kiln services resume` so services come back without the app. The web server comes back
-   when the app opens (P4H-01). The finish page's "Run Kiln" is ticked.
+   and so does the uninstaller before deleting them.
+
+   It also stops **another copy of Kiln**. Kiln knows its processes by their full path, so an
+   installed Kiln took a supervisor from `target\debug` for one that had exited, and would
+   have started a second one on the same ports. For stopping only, a PID file that names the
+   same program in another folder counts; the process is still checked to run that file. The
+   installer therefore runs `kiln shutdown` once more after copying, on a PC that already
+   uses Kiln, and then `kiln services resume`, so services come back without the app. The
+   web server comes back when the app opens (P4H-01). The finish page's "Run Kiln" is ticked.
 5. **The uninstaller asks what to remove.** This replaces Tauri's "Delete app data" box.
    Uninstalling with the Windows uninstaller asks:
 
    > **What should be removed?**
-   > (•) **Kiln's programs only.** Your sites, services, databases, settings and the changes
-   >     Kiln made to this PC stay, so reinstalling carries on where you left off.
-   > ( ) **Everything Kiln set up.** Undo Kiln's changes to this PC (hosts file entries,
-   >     its certificate's trust, the `.test` name rule, PATH) and delete its folders. Your
-   >     projects are never touched.
-   >     [x] Keep a copy of databases and caught mail in "Kiln data (date)" in your home
-   >         folder (otherwise they're deleted)
+   > (•) **Kiln's programs only.** Your sites, services, databases and settings stay, and so
+   >     do the changes Kiln made to this PC. Installing Kiln again carries on where you left
+   >     off.
+   > ( ) **Everything Kiln set up.** Undoes Kiln's changes to this PC (hosts file entries,
+   >     its certificate, the .test name rule, PATH) and deletes its settings, services and
+   >     downloads. Windows may ask you to approve. Your projects' files are never touched.
+   >     [x] Keep a copy of my databases and caught mail, in a "Kiln data" folder in my home
+   >         folder
+
+   Clearing the box asks once more before anything is deleted. A silent run answers with
+   `/EVERYTHING` and `/DELETEDATA`.
 
    "Programs only" is the default and the only thing an upgrade or a silent uninstall does.
    "Everything" runs `kiln uninstall --yes --keep-data` (or `--delete-data` when the box is
-   cleared) before the files go, in a window that shows its plan and progress. Windows asks
+   cleared) before the files go, with its output in the uninstaller's details list. Windows asks
    for administrator rights for the changes that need them, as `kiln uninstall` does today.
    If it fails, the uninstaller stops before deleting the programs, so `kiln uninstall` can
    be run again.
 6. **Moving from a debug build.** Both builds use the same state, so the installed Kiln sees
-   the same sites and services. Three things still point at `target\debug`, and the release
-   notes say what to run once:
-   - the login item: Settings → "Start Kiln when you sign in" again;
-   - the shims: `kiln shims install` from the installed Kiln;
-   - a daemon or supervisor still running from the debug build: `kiln shutdown` from
-     the debug build first.
-7. **Checked on CI**, on the Windows runner:
-   - The installer is installed silently.
-   - `kiln --version` and the app's first reads run from the installed folder.
-   - A second install goes over a running Kiln, and its services are still running after.
-   - "Programs only" leaves Kiln's state.
-   - "Everything" leaves nothing of Kiln's on the PC.
+   the same sites and services, and the installer stops the debug build's processes (§4).
+   Two things still come from `target\debug` until they are set again from the installed
+   Kiln: the login item (Settings, "Start Kiln when you sign in") and the shims
+   (`kiln shims install`).
+7. **Checked on CI** (`installer.yml`, `tests/ci/windows-installer.ps1`), on a clean Windows
+   runner: on every tag, nightly, and on every pull request that touches the installer, as
+   part of the required check "scenario passed". A build in another folder runs a service
+   and the daemon; then:
+   - A silent install puts the programs in place and takes over: nothing runs from the other
+     folder, and the service runs from the installed one with its data.
+   - The same setup over a running Kiln (app, daemon, service) stops it, and the service
+     comes back.
+   - "Programs only" leaves Kiln's state and its change to PATH, and installing again
+     carries on.
+   - "Everything" leaves no folder, PATH entry or Apps & features entry, and a copy of the
+     data in the home folder.
+
+   The uninstaller's page itself, SmartScreen's warning and the administrator prompts need a
+   desktop session, and are checked by hand.
 
 ## Consequences
 

@@ -1,5 +1,11 @@
 ; Kiln's copy of Tauri CLI 2.12.4's NSIS template (ADR 0093). Changed from Tauri's:
-;  - per user, Kiln goes in %LOCALAPPDATA%\Programs\Kiln, not %LOCALAPPDATA%\Kiln (Kiln's data folder).
+;  - per user, Kiln goes in %LOCALAPPDATA%\Programs\Kiln, not %LOCALAPPDATA%\Kiln (Kiln's data
+;    folder), and the folder page refuses Kiln's data folders;
+;  - an upgrade installs over the old version, without offering to uninstall it first;
+;  - the uninstaller asks "programs only or everything" (/EVERYTHING and /DELETEDATA answer it
+;    for a silent run) in place of Tauri's confirm page and its "Delete app data" box;
+;  - the login item named Kiln stays: Kiln journals it, and kiln uninstall undoes it.
+; Each change is marked "Kiln:". What runs around the file changes is in installer-hooks.nsh.
 ; After updating the Tauri CLI, compare this file with its new template again.
 Unicode true
 ManifestDPIAware true
@@ -260,10 +266,8 @@ Function PageReinstall
     !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$(chooseMaintenanceOption)"
   ; Upgrading
   ${ElseIf} $R0 = 1
-    StrCpy $R1 "$(olderOrUnknownVersionInstalled)"
-    StrCpy $R2 "$(uninstallBeforeInstalling)"
-    StrCpy $R3 "$(dontUninstall)"
-    !insertmacro MUI_HEADER_TEXT "$(alreadyInstalled)" "$R5"
+    ; Kiln: installed over the old version; uninstalling first would ask what to remove.
+    Abort
   ; Downgrading
   ${ElseIf} $R0 = -1
     StrCpy $R1 "$(newerVersionInstalled)"
@@ -415,7 +419,16 @@ FunctionEnd
 
 ; 5. Choose install directory page
 !define MUI_PAGE_CUSTOMFUNCTION_PRE SkipIfPassive
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE RefuseDataFolder
 !insertmacro MUI_PAGE_DIRECTORY
+; Kiln: its data folders are deleted by "everything", so the programs never go in them.
+Function RefuseDataFolder
+  ${If} $INSTDIR == "$LOCALAPPDATA\Kiln"
+  ${OrIf} $INSTDIR == "$APPDATA\Kiln"
+    MessageBox MB_ICONEXCLAMATION "Kiln keeps its data in this folder. Choose another one for its programs."
+    Abort
+  ${EndIf}
+FunctionEnd
 
 ; 6. Start menu shortcut page
 Var AppStartMenuFolder
@@ -450,46 +463,64 @@ Function RunMainBinary
 FunctionEnd
 
 ; Uninstaller Pages
-; 1. Confirm uninstall page
-Var DeleteAppDataCheckbox
-Var DeleteAppDataCheckboxState
-!define /ifndef WS_EX_LAYOUTRTL         0x00400000
-!define MUI_PAGE_CUSTOMFUNCTION_SHOW un.ConfirmShow
-Function un.ConfirmShow ; Add add a `Delete app data` check box
-  ; $1 inner dialog HWND
-  ; $2 window DPI
-  ; $3 style
-  ; $4 x
-  ; $5 y
-  ; $6 width
-  ; $7 height
-  FindWindow $1 "#32770" "" $HWNDPARENT ; Find inner dialog
-  System::Call "user32::GetDpiForWindow(p r1) i .r2"
-  ${If} $(^RTL) = 1
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE} | ${WS_EX_LAYOUTRTL}"
-    IntOp $4 50 * $2
+; 1. Kiln: what to remove (ADR 0093 §5)
+Var RemoveEverything ; 1: undo and delete all of Kiln's; else its programs only
+Var KeepData ; 1: with everything, databases and mail are copied to the home folder first
+Var ProgramsRadio
+Var EverythingRadio
+Var KeepDataCheckbox
+UninstPage custom un.WhatToRemove un.WhatToRemoveLeave
+
+Function un.WhatToRemove
+  ${IfThen} $PassiveMode = 1 ${|} Abort ${|}
+  !insertmacro MUI_HEADER_TEXT "Uninstall Kiln" "What should be removed?"
+  nsDialogs::Create 1018
+  Pop $0
+  ${IfThen} $0 == error ${|} Abort ${|}
+
+  ${NSD_CreateRadioButton} 0 0 100% 10u "Kiln's &programs only"
+  Pop $ProgramsRadio
+  ${NSD_OnClick} $ProgramsRadio un.WhatToRemoveChanged
+  ${NSD_CreateLabel} 12u 12u -12u 26u "Your sites, services, databases and settings stay, and so do the changes Kiln made to this PC. Installing Kiln again carries on where you left off."
+  Pop $0
+
+  ${NSD_CreateRadioButton} 0 44u 100% 10u "&Everything Kiln set up"
+  Pop $EverythingRadio
+  ${NSD_OnClick} $EverythingRadio un.WhatToRemoveChanged
+  ${NSD_CreateLabel} 12u 56u -12u 36u "Undoes Kiln's changes to this PC (hosts file entries, its certificate, the .test name rule, PATH) and deletes its settings, services and downloads. Windows may ask you to approve. Your projects' files are never touched."
+  Pop $0
+  ${NSD_CreateCheckbox} 12u 94u -12u 20u "&Keep a copy of my databases and caught mail, in a $\"Kiln data$\" folder in my home folder"
+  Pop $KeepDataCheckbox
+
+  ${If} $RemoveEverything = 1
+    ${NSD_Check} $EverythingRadio
   ${Else}
-    StrCpy $3 "${__NSD_CheckBox_EXSTYLE}"
-    IntOp $4 0 * $2
+    ${NSD_Check} $ProgramsRadio
+    EnableWindow $KeepDataCheckbox 0
   ${EndIf}
-  IntOp $5 100 * $2
-  IntOp $6 400 * $2
-  IntOp $7 25 * $2
-  IntOp $4 $4 / 96
-  IntOp $5 $5 / 96
-  IntOp $6 $6 / 96
-  IntOp $7 $7 / 96
-  System::Call 'user32::CreateWindowEx(i r3, w "${__NSD_CheckBox_CLASS}", w "$(deleteAppData)", i ${__NSD_CheckBox_STYLE}, i r4, i r5, i r6, i r7, p r1, i0, i0, i0) i .s'
-  Pop $DeleteAppDataCheckbox
-  SendMessage $HWNDPARENT ${WM_GETFONT} 0 0 $1
-  SendMessage $DeleteAppDataCheckbox ${WM_SETFONT} $1 1
+  ${IfThen} $KeepData = 1 ${|} ${NSD_Check} $KeepDataCheckbox ${|}
+
+  ; This page starts the uninstall, so its button says so.
+  GetDlgItem $0 $HWNDPARENT 1
+  SendMessage $0 ${WM_SETTEXT} 0 "STR:$(^UninstallBtn)"
+  nsDialogs::Show
 FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_LEAVE un.ConfirmLeave
-Function un.ConfirmLeave
-  SendMessage $DeleteAppDataCheckbox ${BM_GETCHECK} 0 0 $DeleteAppDataCheckboxState
+
+Function un.WhatToRemoveChanged
+  Pop $0
+  ${NSD_GetState} $EverythingRadio $0
+  EnableWindow $KeepDataCheckbox $0
 FunctionEnd
-!define MUI_PAGE_CUSTOMFUNCTION_PRE un.SkipIfPassive
-!insertmacro MUI_UNPAGE_CONFIRM
+
+Function un.WhatToRemoveLeave
+  ${NSD_GetState} $EverythingRadio $RemoveEverything
+  ${NSD_GetState} $KeepDataCheckbox $KeepData
+  ${If} $RemoveEverything = 1
+  ${AndIf} $KeepData <> 1
+    MessageBox MB_ICONEXCLAMATION|MB_YESNO|MB_DEFBUTTON2 "Your databases and caught mail in Kiln's services will be deleted for good. Continue?" IDYES +2
+    Abort
+  ${EndIf}
+FunctionEnd
 
 ; 2. Uninstalling Page
 !insertmacro MUI_UNPAGE_INSTFILES
@@ -810,6 +841,18 @@ Function un.onInit
 
   !insertmacro MUI_UNGETLANGUAGE
 
+  ; Kiln: programs only unless told otherwise, and data is kept unless told otherwise.
+  StrCpy $RemoveEverything 0
+  StrCpy $KeepData 1
+  ${GetOptions} $CMDLINE "/EVERYTHING" $0
+  ${IfNot} ${Errors}
+    StrCpy $RemoveEverything 1
+  ${EndIf}
+  ${GetOptions} $CMDLINE "/DELETEDATA" $0
+  ${IfNot} ${Errors}
+    StrCpy $KeepData 0
+  ${EndIf}
+
   ${GetOptions} $CMDLINE "/P" $PassiveMode
   ${IfNot} ${Errors}
     StrCpy $PassiveMode 1
@@ -905,30 +948,12 @@ Section Uninstall
     DeleteRegKey HKCU "${UNINSTKEY}"
   !endif
 
-  ; Removes the Autostart entry for ${PRODUCTNAME} from the HKCU Run key if it exists.
-  ; This ensures the program does not launch automatically after uninstallation if it exists.
-  ; If it doesn't exist, it does nothing.
-  ; We do this when not updating (to preserve the registry value on updates)
-  ${If} $UpdateMode <> 1
-    DeleteRegValue HKCU "Software\Microsoft\Windows\CurrentVersion\Run" "${PRODUCTNAME}"
-  ${EndIf}
-
-  ; Delete app data if the checkbox is selected
-  ; and if not updating
-  ${If} $DeleteAppDataCheckboxState = 1
+  ; Kiln: the login item (HKCU Run) stays with the rest of Kiln's changes; with everything,
+  ; kiln uninstall has undone it. Then nothing remembers the folder and language either.
+  ${If} $RemoveEverything = 1
   ${AndIf} $UpdateMode <> 1
-    ; Clear the install location $INSTDIR from registry
     DeleteRegKey SHCTX "${MANUPRODUCTKEY}"
     DeleteRegKey /ifempty SHCTX "${MANUKEY}"
-
-    ; Clear the install language from registry
-    DeleteRegValue HKCU "${MANUPRODUCTKEY}" "Installer Language"
-    DeleteRegKey /ifempty HKCU "${MANUPRODUCTKEY}"
-    DeleteRegKey /ifempty HKCU "${MANUKEY}"
-
-    SetShellVarContext current
-    RmDir /r "$APPDATA\${BUNDLEID}"
-    RmDir /r "$LOCALAPPDATA\${BUNDLEID}"
   ${EndIf}
 
   !ifmacrodef NSIS_HOOK_POSTUNINSTALL
