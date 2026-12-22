@@ -74,6 +74,7 @@ fn http_get(port: u16, host: &str) -> (u16, String) {
     get(stream, host)
 }
 
+#[expect(deprecated, reason = "as kiln_fetch::tls_provider: ring stays")]
 fn https_get(port: u16, host: &str, root_der: &[u8]) -> Result<(u16, String), rustls::Error> {
     let mut roots = rustls::RootCertStore::empty();
     roots
