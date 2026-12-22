@@ -22,6 +22,7 @@
         "installMode": "currentUser",
         "template": "installer.nsi",
         "installerIcon": "icons/icon.ico",
+        "uninstallerIcon": "icons/icon.ico",
         "installerHooks": "installer-hooks.nsh"
       },
       "allowDowngrades": false

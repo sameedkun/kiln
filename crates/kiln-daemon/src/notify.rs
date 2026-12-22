@@ -159,7 +159,15 @@ pub struct Watch {
     log_at: Option<u64>,
     /// When each program's failure was last told.
     told: BTreeMap<String, Instant>,
+    /// Each worker of the services supervisor, and whether it was running.
+    workers: Option<Vec<(String, u16, bool)>>,
+    /// Looks left in which readers are told again.
+    settling: u8,
 }
+
+/// How many looks tell readers after a worker's state changed: its process is up a moment
+/// before it answers on its port, which is what "running" means to them.
+const SETTLE: u8 = 3;
 
 impl Watch {
     /// A Mailpit's count now: the notification to give, if it went up since the last look.
@@ -177,6 +185,23 @@ impl Watch {
             format!("{more} emails caught; the newest: {subject}")
         };
         Some((title, format!("From {from} to {to}, in {instance}")))
+    }
+
+    /// Whether readers should look at the services again: a worker started, stopped, failed or
+    /// came back since the last look, or did so just before (I-109). The first look only notes
+    /// how things are.
+    pub fn workers(&mut self, now: &[kiln_supervisor::WorkerState]) -> bool {
+        let now: Vec<_> = now
+            .iter()
+            .map(|w| (w.pool.clone(), w.port, w.running()))
+            .collect();
+        if self.workers.as_ref().is_some_and(|before| *before != now) {
+            self.settling = SETTLE;
+        }
+        self.workers = Some(now);
+        let tell = self.settling > 0;
+        self.settling = self.settling.saturating_sub(1);
+        tell
     }
 
     /// The supervisor log's new part: the failures to tell (each program once in
@@ -286,6 +311,31 @@ mod tests {
             "3 emails caught; the newest: Hi"
         );
         assert_eq!(w.mail("mailpit-1", mail(0)), None, "emptied: nothing new");
+    }
+
+    #[test]
+    fn readers_are_told_when_a_worker_comes_or_goes_and_until_it_settles() {
+        let worker = |pool: &str, up| kiln_supervisor::WorkerState {
+            pool: pool.into(),
+            port: 3306,
+            up,
+            up_for_ms: up.then_some(10),
+            failing: false,
+        };
+        let mut w = Watch::default();
+        // As after a restart of the PC: nothing yet, then the services come up.
+        assert!(!w.workers(&[]), "the first look");
+        assert!(!w.workers(&[]));
+        let up = [worker("mysql", true)];
+        assert!(w.workers(&up));
+        assert!(w.workers(&up), "it may not have answered yet");
+        assert!(w.workers(&up));
+        assert!(!w.workers(&up), "settled");
+        // Only its time up moved on: nothing to tell.
+        let mut later = worker("mysql", true);
+        later.up_for_ms = Some(9_000);
+        assert!(!w.workers(&[later]));
+        assert!(w.workers(&[worker("mysql", false)]));
     }
 
     #[test]

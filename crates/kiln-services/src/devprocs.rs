@@ -202,11 +202,6 @@ fn vite_port(ports: &BTreeMap<String, u16>) -> u16 {
         .unwrap_or(VITE_PORTS[0].usual)
 }
 
-/// The address Vite serves on, as Laravel's Vite plugin writes it to `public/hot`.
-fn vite_url(ports: &BTreeMap<String, u16>) -> String {
-    format!("http://127.0.0.1:{}", vite_port(ports))
-}
-
 impl ServiceProvider for Vite {
     fn kind(&self) -> &'static str {
         "vite"
@@ -301,11 +296,14 @@ impl ServiceProvider for Vite {
 
     /// Laravel's Vite plugin removes `public/hot` when Vite exits cleanly; ended on Windows,
     /// it can't, and the site would keep asking a stopped server for its scripts. Only a
-    /// `hot` naming this instance's address is removed.
+    /// `hot` on this instance's port is removed, and only once nothing answers there. Its host
+    /// is no guide: with a certificate the plugin writes the site's name (I-110).
     fn after_stop(&self, project: &Path, ports: &BTreeMap<String, u16>) {
-        let hot = project.join("public").join("hot");
-        if fs::read_to_string(&hot).is_ok_and(|text| text.trim() == vite_url(ports)) {
-            let _ = fs::remove_file(hot);
+        let mine = crate::hot::address(project)
+            .and_then(|url| crate::hot::host_and_port(&url))
+            .is_some_and(|(_, port)| port == vite_port(ports));
+        if mine {
+            let _ = crate::hot::remove_if_dead(project, std::time::Duration::from_secs(2));
         }
     }
 }
@@ -539,15 +537,27 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let public = dir.path().join("public");
         fs::create_dir_all(&public).unwrap();
-        let ports = BTreeMap::from([("vite".to_owned(), 5173)]);
-        // Another dev server's: kept.
-        fs::write(public.join("hot"), "http://[::1]:5173").unwrap();
+        // Another dev server on the same port, still running: kept.
+        let other = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = other.local_addr().unwrap().port();
+        let ports = BTreeMap::from([("vite".to_owned(), port)]);
+        fs::write(public.join("hot"), format!("http://localhost:{port}")).unwrap();
         Vite.after_stop(dir.path(), &ports);
         assert!(public.join("hot").exists());
-        // Its own: removed.
-        fs::write(public.join("hot"), "http://127.0.0.1:5173\n").unwrap();
-        Vite.after_stop(dir.path(), &ports);
-        assert!(!public.join("hot").exists());
+        drop(other);
+        // On another port: not this instance's to judge.
+        let elsewhere = BTreeMap::from([("vite".to_owned(), port ^ 1)]);
+        Vite.after_stop(dir.path(), &elsewhere);
+        assert!(public.join("hot").exists());
+        // Its own, by address or by the site's name (with a certificate): removed.
+        for own in [
+            format!("http://127.0.0.1:{port}\n"),
+            format!("https://localhost:{port}"),
+        ] {
+            fs::write(public.join("hot"), own).unwrap();
+            Vite.after_stop(dir.path(), &ports);
+            assert!(!public.join("hot").exists());
+        }
         // Nothing to remove: nothing happens.
         Vite.after_stop(dir.path(), &ports);
     }

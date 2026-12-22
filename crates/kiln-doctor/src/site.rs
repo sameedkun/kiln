@@ -49,6 +49,15 @@ pub enum Answer {
     Failed(String),
 }
 
+/// A `public/hot` left by a Vite that no longer runs (I-110).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HotFacts {
+    /// The address it names, where nothing answers.
+    pub url: String,
+    /// Kiln's own Vite process for the site, if it has one.
+    pub vite: Option<String>,
+}
+
 /// Everything the site rules look at.
 #[allow(clippy::struct_excessive_bools)] // each is one thing seen in the folder
 #[derive(Debug, Clone, Default)]
@@ -86,6 +95,7 @@ pub struct SiteFacts {
     /// Ports on 127.0.0.1 that answered (of those [`ports_to_probe`] asked for).
     pub listening: Vec<u16>,
     pub answer: Answer,
+    pub dead_hot: Option<HotFacts>,
     /// The last error line of `storage/logs/laravel.log`.
     pub log_line: Option<String>,
 }
@@ -972,6 +982,25 @@ fn answer(f: &SiteFacts, out: &mut Vec<Finding>) {
     });
 }
 
+/// Pages whose CSS and scripts come from a Vite that isn't there: they answer 200, bare.
+fn front_end(f: &SiteFacts, out: &mut Vec<Finding>) {
+    let Some(hot) = &f.dead_hot else { return };
+    let bare = finding(
+        Area::Answer,
+        Status::Fail,
+        format!(
+            "its pages ask Vite at {} for their CSS and scripts, and nothing runs there: public/hot was left behind. Start Vite, or delete public/hot to use the built files",
+            hot.url
+        ),
+    );
+    out.push(if let Some(name) = &hot.vite {
+        runs(bare, &["service", "start", name])
+    } else {
+        let folder = f.folder.to_string_lossy();
+        runs(bare, &["service", "add", "vite", "--project", &folder])
+    });
+}
+
 /// The findings for one site.
 #[must_use]
 pub fn diagnose(f: &SiteFacts) -> Report {
@@ -987,6 +1016,7 @@ pub fn diagnose(f: &SiteFacts) -> Report {
         }
     }
     answer(f, &mut out);
+    front_end(f, &mut out);
     Report { findings: out }
 }
 
@@ -1145,6 +1175,32 @@ mod tests {
         let report = diagnose(&facts);
         assert_eq!(problems(&report), Vec::<&Finding>::new());
         assert!(report.render().contains("https://admin.test answers 200"));
+    }
+
+    #[test]
+    fn a_hot_file_without_its_vite_is_a_problem_with_a_fix() {
+        let mut facts = laravel();
+        let hot = |facts: &SiteFacts| {
+            diagnose(facts)
+                .findings
+                .into_iter()
+                .find(|f| f.message.contains("public/hot"))
+        };
+        assert_eq!(hot(&facts), None);
+        facts.dead_hot = Some(HotFacts {
+            url: "https://shop.test:5173".into(),
+            vite: Some("vite-shop".into()),
+        });
+        let found = hot(&facts).unwrap();
+        assert_eq!(found.status, Status::Fail);
+        assert!(found.message.contains("https://shop.test:5173"));
+        assert_eq!(found.run.unwrap(), ["service", "start", "vite-shop"]);
+        // No Vite of Kiln's yet: the fix adds one.
+        facts.dead_hot.as_mut().unwrap().vite = None;
+        assert_eq!(
+            hot(&facts).unwrap().run.unwrap()[..4],
+            ["service", "add", "vite", "--project"]
+        );
     }
 
     fn mysql_site(enabled: bool, databases: Option<Vec<String>>, listening: bool) -> SiteFacts {
