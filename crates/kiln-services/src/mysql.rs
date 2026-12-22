@@ -609,6 +609,12 @@ impl ServiceProvider for Flavor {
             "--events".to_owned(),
             "--triggers".to_owned(),
         ];
+        // MySQL 9.7 numbers its transactions (GTIDs) out of the box, and a dump that sets those
+        // numbers can't be loaded where they already are: on the server it came from (I-112).
+        // MariaDB's tool has no such option.
+        if self.oracle {
+            args.push("--set-gtid-purged=OFF".to_owned());
+        }
         match database {
             Some(name) => args.push(name.to_owned()),
             None => args.push("--all-databases".to_owned()),

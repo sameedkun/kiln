@@ -1401,6 +1401,22 @@ Check 'kiln run (ADR 0084): a site''s artisan with its PHP, nothing but its own 
     $global:LASTEXITCODE = 0
     Expect 'has ended' $again
 }
+Check 'public/hot without its Vite (I-110): a command that leaves it takes it away again, and the site check reports one' {
+    $hot = Join-Path $shop 'public\hot'
+    if (Test-Path $hot) { throw 'the shop already has a public/hot' }
+    try {
+        $out = Kiln run shop artisan tinker --execute 'file_put_contents(public_path(chr(104).chr(111).chr(116)), chr(104).chr(116).chr(116).chr(112).chr(58).chr(47).chr(47).chr(49).chr(50).chr(55).chr(46).chr(48).chr(46).chr(48).chr(46).chr(49).chr(58).chr(53).chr(57).chr(57).chr(57));'
+        Expect 'http://127.0.0.1:5999) was removed' $out
+        if (Test-Path $hot) { throw 'public/hot was left behind' }
+        [IO.File]::WriteAllText($hot, 'https://shop.test:5999')
+        $report = & $Kiln doctor shop 2>&1 | Out-String
+        $global:LASTEXITCODE = 0
+        Expect 'ask Vite at https://shop.test:5999' $report
+        # One that was there before a command isn't that command's to remove.
+        Kiln run shop artisan about | Out-Null
+        if (-not (Test-Path $hot)) { throw 'a public/hot from before the command was removed' }
+    } finally { Remove-Item $hot -ErrorAction SilentlyContinue }
+}
 Check 'kiln code (ADR 0085): an editor found on PATH, chosen, opening a file at a line; nothing outside the site opens' {
     # A stand-in "Zed": a harmless Windows program under Zed's name, first on PATH.
     $fake = Join-Path $env:RUNNER_TEMP 'fake-editor'
@@ -1580,6 +1596,44 @@ Check 'kiln db snapshot and rollback (ADR 0079): a table deleted after the snaps
         Expect "isn't one of Kiln's snapshots" $refused
     } finally {
         & $Kiln --json --confirmed db drop mysql-8.4 kiln_snap 2>&1 | Out-Null
+        $global:LASTEXITCODE = 0
+    }
+}
+Check 'rollback with GTIDs on, as in MySQL 9.7 (I-112): a new snapshot, one from an older Kiln, and one that does not load' {
+    $work = Join-Path $env:RUNNER_TEMP 'kiln-gtid'
+    New-Item -ItemType Directory -Force $work | Out-Null
+    [IO.File]::WriteAllText((Join-Path $work 'my.cnf'), "[mysqld]`ngtid_mode=ON`nenforce_gtid_consistency=ON`n")
+    [IO.File]::WriteAllText((Join-Path $work 'none.cnf'), "[mysqld]`n")
+    Kiln config save service:mysql-8.4 --from (Join-Path $work 'my.cnf') --yes | Out-Null
+    try {
+        Kiln db create mysql-8.4 kiln_gtid | Out-Null
+        Client 'mysql-8.4' 'kiln_gtid' 'CREATE TABLE t (v VARCHAR(20)); INSERT INTO t VALUES (''kept'');' | Out-Null
+        $ids = [regex]::Match((Client 'mysql-8.4' 'kiln_gtid' 'SELECT @@GLOBAL.gtid_executed;'), '[0-9a-f-]{36}:[0-9-]+').Value
+        if (-not $ids) { throw 'the server gives its transactions no numbers' }
+        $out = Kiln db snapshot mysql-8.4 kiln_gtid
+        $file = Get-Item ([regex]::Match($out, 'kept as (.+\.sql)\.').Groups[1].Value)
+        $sql = [IO.File]::ReadAllText($file.FullName)
+        if ($sql -match 'GTID_PURGED') { throw 'the snapshot sets transaction numbers' }
+        Client 'mysql-8.4' 'kiln_gtid' 'DROP TABLE t;' | Out-Null
+        Expect 'is back as of' (Kiln --json --confirmed db rollback mysql-8.4 $file.Name)
+        Expect 'kept' (Client 'mysql-8.4' 'kiln_gtid' 'SELECT v FROM t;')
+        # As Kiln 0.1.0 wrote them.
+        [IO.File]::WriteAllText($file.FullName, "SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ '$ids';`n" + $sql)
+        Client 'mysql-8.4' 'kiln_gtid' 'DROP TABLE t;' | Out-Null
+        Expect 'is back as of' (Kiln --json --confirmed db rollback mysql-8.4 $file.Name)
+        Expect 'kept' (Client 'mysql-8.4' 'kiln_gtid' 'SELECT v FROM t;')
+        # One that fails half way: the database is put back as it was.
+        [IO.File]::WriteAllText($file.FullName, $sql + "`nTHIS IS NOT SQL;`n")
+        Client 'mysql-8.4' 'kiln_gtid' 'UPDATE t SET v = ''newer'';' | Out-Null
+        $failed = & $Kiln --json --confirmed db rollback mysql-8.4 $file.Name 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        $global:LASTEXITCODE = 0
+        if ($code -eq 0) { throw "a broken snapshot was rolled back:`n$failed" }
+        Expect 'is as it was before' $failed
+        Expect 'newer' (Client 'mysql-8.4' 'kiln_gtid' 'SELECT v FROM t;')
+    } finally {
+        & $Kiln --json --confirmed db drop mysql-8.4 kiln_gtid 2>&1 | Out-Null
+        & $Kiln config save service:mysql-8.4 --from (Join-Path $work 'none.cnf') --yes 2>&1 | Out-Null
         $global:LASTEXITCODE = 0
     }
 }

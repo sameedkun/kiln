@@ -79,21 +79,26 @@ pub fn call(socket: &Path, method: &str, params: Value) -> Result<Value, String>
     client.call(method, params).map_err(describe)
 }
 
-/// Whether `setup.status` says the web server is installed but stopped.
+/// Whether the web server is installed (`setup.status`) and was stopped (`web.status`). One
+/// that `exited`, as after a restart of the PC, is `kilnd`'s to start: asking for it too made
+/// a job that failed on "already running" (I-109).
 #[must_use]
-pub fn web_stopped(status: &Value) -> bool {
-    status["web"]["installed"].as_bool() == Some(true)
-        && status["web"]["running"].as_bool() == Some(false)
+pub fn web_stopped(setup: &Value, web: &Value) -> bool {
+    setup["web"]["installed"].as_bool() == Some(true)
+        && web["server"]["state"].as_str() == Some("stopped")
 }
 
 /// Opening the app starts the web server if it's stopped, as Herd does (the fifth run):
 /// a `kiln web stop` lasts until the app opens again, not forever. Kiln's own job, so it
 /// shows in the pages like any other; a site's pages hear `state.changed` when it's done.
 pub fn start_web_if_stopped(socket: &Path) {
-    let Ok(status) = call(socket, "setup.status", Value::Null) else {
+    let (Ok(setup), Ok(web)) = (
+        call(socket, "setup.status", Value::Null),
+        call(socket, "web.status", Value::Null),
+    ) else {
         return;
     };
-    if web_stopped(&status) {
+    if web_stopped(&setup, &web) {
         let _ = call(
             socket,
             "jobs.start",
@@ -204,12 +209,15 @@ mod tests {
 
     #[test]
     fn only_an_installed_stopped_web_server_is_started() {
-        let status = |installed, running| serde_json::json!({ "web": { "installed": installed, "running": running } });
-        assert!(web_stopped(&status(true, false)));
-        assert!(!web_stopped(&status(true, true)));
+        let setup = |installed| serde_json::json!({ "web": { "installed": installed } });
+        let web = |state| serde_json::json!({ "server": { "state": state } });
+        assert!(web_stopped(&setup(true), &web("stopped")));
+        assert!(!web_stopped(&setup(true), &web("running")));
+        // After a restart of the PC: kilnd starts it.
+        assert!(!web_stopped(&setup(true), &web("exited")));
         // Not installed yet: onboarding's to do, not the app's.
-        assert!(!web_stopped(&status(false, false)));
-        assert!(!web_stopped(&Value::Null));
+        assert!(!web_stopped(&setup(false), &web("stopped")));
+        assert!(!web_stopped(&Value::Null, &Value::Null));
     }
 
     #[test]

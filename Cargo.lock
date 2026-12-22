@@ -694,7 +694,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "clap",
  "getrandom 0.4.3",
@@ -725,7 +725,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-coexist"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-platform",
  "tempfile",
@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -743,7 +743,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-pki",
  "kiln-services",
@@ -761,7 +761,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-doctor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -769,7 +769,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-fetch"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-sys",
  "rustls",
@@ -781,7 +781,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-helper"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "getrandom 0.4.3",
  "hmac",
@@ -801,7 +801,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-node"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "flate2",
@@ -819,7 +819,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-ops"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "proptest",
  "serde",
@@ -830,7 +830,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-php"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "kiln-fetch",
@@ -845,7 +845,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-pki"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "futures-core",
  "getrandom 0.4.3",
@@ -865,7 +865,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-platform"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-core",
  "kiln-ops",
@@ -881,7 +881,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-core",
  "kiln-node",
@@ -895,7 +895,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-services"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "kiln-sys",
@@ -910,7 +910,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-sites"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-core",
  "tempfile",
@@ -920,7 +920,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-state"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-ops",
  "kiln-sys",
@@ -933,7 +933,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-supervisor"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "kiln-sys",
  "serde",
@@ -944,7 +944,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-sys"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "tempfile",
@@ -953,7 +953,7 @@ dependencies = [
 
 [[package]]
 name = "kiln-web"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "flate2",
  "kiln-core",

@@ -203,6 +203,18 @@ fn instances(store: &StateStore, db_port: Option<u16>, up: &[u16]) -> Vec<Instan
         .collect()
 }
 
+/// The site's `public/hot`, if it names a dev server that isn't there.
+fn dead_hot(store: &StateStore, folder: &Path) -> Option<site::HotFacts> {
+    let url = kiln_services::hot::dead(folder)?;
+    let vite = store
+        .services()
+        .unwrap_or_default()
+        .into_iter()
+        .find(|r| r.kind == "vite" && r.project.as_deref() == Some(folder))
+        .map(|r| r.name);
+    Some(site::HotFacts { url, vite })
+}
+
 /// The PHP for the folder, its loaded and shipped extensions.
 fn php(store: &StateStore, folder: &Path) -> (Option<String>, Option<Vec<String>>, Vec<String>) {
     let Some(record) = kiln_runtime::php_for_dir(store, folder)
@@ -280,6 +292,7 @@ fn gather(target: &str) -> Result<SiteFacts, String> {
                 let exists = p.is_file();
                 (p, exists)
             }),
+        dead_hot: dead_hot(&store, &folder),
         instances: instances(&store, db_port, &up),
         main_url: main_url(&store, &name),
         listening: up,

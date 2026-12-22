@@ -149,8 +149,9 @@ fn files(dir: &Path) -> Vec<(String, u64)> {
         .unwrap_or_default()
 }
 
-/// The automatic snapshots of `database` beyond the newest `keep`: the ones to delete.
-fn beyond(files: &[String], database: &str, keep: usize) -> Vec<String> {
+/// The automatic snapshots of `database` beyond the newest `keep`: the ones to delete, never
+/// `spare` (the one being rolled back to, I-112).
+fn beyond(files: &[String], database: &str, keep: usize, spare: Option<&str>) -> Vec<String> {
     let mut auto: Vec<&String> = files
         .iter()
         .filter(|f| {
@@ -158,7 +159,11 @@ fn beyond(files: &[String], database: &str, keep: usize) -> Vec<String> {
         })
         .collect();
     auto.sort_by_key(|f| std::cmp::Reverse(parse(f).map(|n| n.stamp.to_owned())));
-    auto.into_iter().skip(keep).cloned().collect()
+    auto.into_iter()
+        .skip(keep)
+        .filter(|f| Some(f.as_str()) != spare)
+        .cloned()
+        .collect()
 }
 
 fn setting(key: &str) -> Option<String> {
@@ -175,15 +180,20 @@ fn keep_count() -> usize {
 }
 
 /// Dumps `database` as a snapshot of `kind`; after an automatic one, prunes older automatic
-/// ones of that database.
-fn take(name: &str, database: &str, kind: Kind) -> Result<PathBuf, String> {
+/// ones of that database, except `spare`.
+fn take(name: &str, database: &str, kind: Kind, spare: Option<&str>) -> Result<PathBuf, String> {
     let dir = folder(name)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let file = dir.join(file_name(database, kind));
+    let mut file = dir.join(file_name(database, kind));
+    // Named to the second: a second one of the same kind in it takes the next.
+    while file.exists() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        file = dir.join(file_name(database, kind));
+    }
     crate::dump::dump(name, Some(database), Some(file.clone()))?;
     if matches!(kind, Kind::Auto(_)) {
         let all: Vec<String> = files(&dir).into_iter().map(|(f, _)| f).collect();
-        for old in beyond(&all, database, keep_count()) {
+        for old in beyond(&all, database, keep_count(), spare) {
             let _ = std::fs::remove_file(dir.join(&old));
         }
     }
@@ -192,7 +202,7 @@ fn take(name: &str, database: &str, kind: Kind) -> Result<PathBuf, String> {
 
 /// `kiln db snapshot <instance> <database>`.
 pub fn snapshot(name: &str, database: &str) -> Result<(), String> {
-    let file = take(name, database, Kind::Taken)?;
+    let file = take(name, database, Kind::Taken, None)?;
     say!("Snapshot of {database} kept as {}.", file.display());
     Ok(())
 }
@@ -209,7 +219,7 @@ pub(crate) fn auto(name: &str, database: &str, reason: Reason) -> Option<Result<
     if !auto_on() {
         return None;
     }
-    let taken = take(name, database, Kind::Auto(reason));
+    let taken = take(name, database, Kind::Auto(reason), None);
     if let Ok(file) = &taken {
         say!(
             "Kept a snapshot of {database} first ({}): `kiln db rollback {name} {}` goes back to it.",
@@ -318,9 +328,23 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
         return Ok(());
     }
     // Always, whatever `snapshots.auto` says: the user was told it would be kept.
-    take(name, &database, Kind::Auto(Reason::BeforeRollback))
-        .map_err(|e| format!("couldn't keep a snapshot first, so nothing was rolled back: {e}"))?;
-    crate::dump::replace(name, &database, &path)?;
+    let before = take(
+        name,
+        &database,
+        Kind::Auto(Reason::BeforeRollback),
+        Some(file),
+    )
+    .map_err(|e| format!("couldn't keep a snapshot first, so nothing was rolled back: {e}"))?;
+    // The database is gone by the time a snapshot turns out not to load: put it back.
+    if let Err(e) = crate::dump::replace(name, &database, &path) {
+        return Err(match crate::dump::replace(name, &database, &before) {
+            Ok(()) => format!("{file} couldn't be loaded, so {database} is as it was before: {e}"),
+            Err(again) => format!(
+                "{file} couldn't be loaded, and {database} couldn't be put back either; what it held is in {}: {e}\n{again}",
+                before.display()
+            ),
+        });
+    }
     say!("{database} on {name} is back as of {file}.");
     Ok(())
 }
@@ -375,7 +399,7 @@ pub fn due() -> Result<(), String> {
             if newest.is_some_and(|s| s > day_ago) {
                 continue;
             }
-            match take(&record.name, &database, Kind::Auto(Reason::Daily)) {
+            match take(&record.name, &database, Kind::Auto(Reason::Daily), None) {
                 Ok(file) => {
                     taken += 1;
                     say!(
@@ -500,13 +524,16 @@ mod tests {
         .map(String::from)
         .to_vec();
         assert_eq!(
-            beyond(&files, "shop", 2),
+            beyond(&files, "shop", 2, None),
             [
                 "shop--20261102-000000--before-migrate.sql",
                 "shop--20261101-000000--daily.sql"
             ]
         );
-        assert_eq!(beyond(&files, "shop", 10), Vec::<String>::new());
-        assert_eq!(beyond(&files, "blog", 1), Vec::<String>::new());
+        assert_eq!(beyond(&files, "shop", 10, None), Vec::<String>::new());
+        assert_eq!(beyond(&files, "blog", 1, None), Vec::<String>::new());
+        // The one being rolled back to stays, however old.
+        let oldest = beyond(&files, "shop", 2, None).pop().unwrap();
+        assert!(!beyond(&files, "shop", 2, Some(&oldest)).contains(&oldest));
     }
 }

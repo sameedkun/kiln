@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod devprocs;
+pub mod hot;
 pub mod install;
 mod mailpit;
 mod meilisearch;

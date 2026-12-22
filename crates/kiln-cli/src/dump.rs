@@ -4,6 +4,7 @@
 //! [ADR 0049]: ../../../docs/adr/0049-data-safety.md
 
 use std::fs::File;
+use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -140,14 +141,60 @@ fn default_output(instance: &str, database: Option<&str>) -> Result<PathBuf, Str
         )))
 }
 
-/// Runs `launch`'s program with standard input and output given, without a console window;
-/// on failure, the error is the last lines it printed.
-fn run(launch: &kiln_services::Launch, stdin: Stdio, stdout: Stdio) -> Result<(), String> {
+/// Whether `line` still belongs to a dump's header, before its first table or database.
+fn is_header(line: &[u8]) -> bool {
+    let body: [&[u8]; 5] = [
+        b"CREATE ",
+        b"DROP ",
+        b"INSERT ",
+        b"USE ",
+        b"-- Table structure",
+    ];
+    !body.iter().any(|with| line.starts_with(with))
+}
+
+/// `dump` without the `GTID_PURGED` statement in its header (I-112): snapshots MySQL 9.7's tool
+/// wrote before Kiln told it to leave that out couldn't be loaded back into their own server.
+fn without_gtids(dump: impl Read + Send + 'static) -> std::io::Result<Box<dyn Read + Send>> {
+    let mut dump = BufReader::new(dump);
+    let mut header = Vec::new();
+    let mut skipping = false;
+    loop {
+        let mut line = Vec::new();
+        if dump.read_until(b'\n', &mut line)? == 0 {
+            break;
+        }
+        skipping |= line.starts_with(b"SET @@GLOBAL.GTID_PURGED=");
+        if skipping {
+            // The list of numbers may go on over several lines.
+            skipping = !line.trim_ascii_end().ends_with(b";");
+            continue;
+        }
+        let more = is_header(&line);
+        header.extend_from_slice(&line);
+        if !more {
+            break;
+        }
+    }
+    Ok(Box::new(std::io::Cursor::new(header).chain(dump)))
+}
+
+/// Runs `launch`'s program with `input` on its standard input, without a console window; on
+/// failure, the error is the last lines it printed.
+fn run(
+    launch: &kiln_services::Launch,
+    input: Option<Box<dyn Read + Send>>,
+    stdout: Stdio,
+) -> Result<(), String> {
     let mut command = Command::new(&launch.program);
     command
         .args(&launch.args)
         .envs(&launch.env)
-        .stdin(stdin)
+        .stdin(if input.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(stdout)
         .stderr(Stdio::piped());
     #[cfg(windows)]
@@ -156,11 +203,20 @@ fn run(launch: &kiln_services::Launch, stdin: Stdio, stdout: Stdio) -> Result<()
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run {}: {e}", launch.program.display()))?;
+    let cannot = |e: std::io::Error| format!("cannot run {}: {e}", launch.program.display());
+    let mut child = command.spawn().map_err(cannot)?;
+    let feeding = input
+        .zip(child.stdin.take())
+        .map(|(mut from, mut to)| std::thread::spawn(move || std::io::copy(&mut from, &mut to)));
+    let output = child.wait_with_output().map_err(cannot)?;
+    let fed = feeding.map(std::thread::JoinHandle::join);
     if output.status.success() {
-        return Ok(());
+        // The program took a file that stopped short for a whole one.
+        return match fed {
+            Some(Ok(Err(e))) => Err(format!("the file couldn't be read to its end: {e}")),
+            Some(Err(_)) => Err("the file couldn't be read to its end".into()),
+            Some(Ok(Ok(_))) | None => Ok(()),
+        };
     }
     let errors = String::from_utf8_lossy(&output.stderr);
     let tail: Vec<&str> = errors.lines().filter(|l| !l.trim().is_empty()).collect();
@@ -217,7 +273,7 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
     // Never over an existing file: it may be an earlier dump.
     let file =
         File::create_new(&output).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
-    if let Err(e) = run(&launch, Stdio::null(), Stdio::from(file)) {
+    if let Err(e) = run(&launch, None, Stdio::from(file)) {
         let _ = std::fs::remove_file(&output);
         return Err(e);
     }
@@ -241,6 +297,8 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
 pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), String> {
     strict_name(database)?;
     let (record, provider, dirs) = running(name)?;
+    // Readable before anything is dropped.
+    File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     provider
         .drop_database(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
@@ -253,7 +311,13 @@ pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), Str
 pub fn restore(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
     check_name(database)?;
     let (record, provider, dirs) = running(name)?;
-    let input = File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
+    let input = File::open(file).map_err(unreadable)?;
+    let input: Box<dyn Read + Send> = if matches!(provider.kind(), "mysql" | "mariadb") {
+        without_gtids(input).map_err(unreadable)?
+    } else {
+        Box::new(input)
+    };
     let launch = provider
         .restore(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no restore in Kiln", provider.display_name()))?;
@@ -264,7 +328,7 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>) -> Result<(), St
             Some(Err(e)) => return Err(format!("cannot make the database {db}: {e}")),
         }
     }
-    run(&launch, Stdio::from(input), Stdio::null())?;
+    run(&launch, Some(input), Stdio::null())?;
     say!(
         "Loaded {} into {name}{}.",
         file.display(),
@@ -276,6 +340,27 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>) -> Result<(), St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_loads_without_the_transaction_numbers_of_the_server_it_came_from() {
+        let clean = |dump: &'static str| {
+            let mut out = String::new();
+            without_gtids(dump.as_bytes())
+                .unwrap()
+                .read_to_string(&mut out)
+                .unwrap();
+            out
+        };
+        // As MySQL 9.7's mysqldump writes it, with a second server's numbers on a line more.
+        let head = "-- MySQL dump\nSET @@SESSION.SQL_LOG_BIN= 0;\n";
+        let gtids = "SET @@GLOBAL.GTID_PURGED=/*!80000 '+'*/ 'add529f5-fd56:1-369,\nbee529f5-fd56:1-2';\r\n";
+        let body = "\nDROP TABLE IF EXISTS `t`;\nINSERT INTO `t` VALUES ('\nSET @@GLOBAL.GTID_PURGED=kept');\n";
+        let dump: &'static str = Box::leak(format!("{head}{gtids}{body}").into_boxed_str());
+        assert_eq!(clean(dump), format!("{head}{body}"));
+        // Nothing to leave out, no newline at the end, nothing at all: as they are.
+        assert_eq!(clean("CREATE TABLE t (v int);"), "CREATE TABLE t (v int);");
+        assert_eq!(clean(""), "");
+    }
 
     #[test]
     fn names_put_into_sql_are_strict() {

@@ -1533,3 +1533,62 @@ commits and PRs.
   being unreachable (I-105).
 - **Fix:** `--all-snapshot`, the events Cashier handles. An instance already added gets it at
   its next start. The check now also fails if the CLI rejects its arguments.
+
+### I-109: After a restart of the PC the tray said the services weren't running (fixed)
+
+- **Found:** the exit run (P4-14), 2026-12-22. The tray said "mailpit-1, mysql-9.7, redis-8.10,
+  rustfs-1 not running" while all four answered.
+- **Cause:** at sign-in `kilnd` started the web server and the services again itself, and told
+  readers only `web.repaired` and `services.repaired`. The app reads again on
+  `state.changed`, which only jobs sent, so it kept what it had read five seconds earlier. A
+  service that crashed and came back had the same gap.
+- **Also:** the app asked for `kiln web start` at the same moment, and that job failed on
+  "already running". On a slow start it could have shown as a failure.
+- **Fix:** `kilnd` sends `state.changed` after its own repairs, and whenever a worker of the
+  services supervisor starts, stops, fails or comes back (told again for a few seconds, since a
+  service runs a moment before it answers). The app starts the web server only if it was
+  stopped, not if it exited.
+
+### I-110: A site lost its CSS after `composer dev` ended (fixed)
+
+- **Found:** the exit run, 2026-12-22: blatui's pages asked `https://blatui.test:5173` for
+  their CSS and scripts, with nothing there.
+- **Cause:** Laravel's Vite plugin writes that address to `public/hot` and removes it when Vite
+  exits by itself. `composer dev`, run from the site's Commands tab, ended after five seconds
+  (`--kill-others`: Laravel's Pail needs pcntl, which Windows PHP doesn't have, is the likely
+  first to go) and took Vite with it, so the file stayed.
+- **Also:** Kiln's own Vite process left it behind on this PC. It removed only
+  `http://127.0.0.1:<port>`, and with a certificate the plugin writes the site's name.
+- **Fix:** whether something answers at the address decides (`kiln_services::hot`). Kiln's Vite
+  removes a file on its port once nothing is there; `kiln run` removes one its command left
+  behind, and says so; the site's check reports any other, with Fix (start Vite).
+- **Left:** a command stopped with Stop in the app can still leave the file; the site's check
+  says so.
+
+### I-111: Windows ends the services at shutdown instead of letting them stop (open)
+
+- **Found:** the exit run's logs, 2026-12-22. At a restart MySQL and RustFS "failed (non-zero
+  exit)" and MySQL recovered at the next start; it wrote no shutdown of its own.
+- **Effect:** databases recover, as after a power cut. Redis keeps what its last save had
+  (after 60 s with 10,000 changes, 5 min with 100, 1 h with one), so queued jobs and sessions
+  since then are lost.
+- **To fix:** the supervisor hears that the session is ending and stops its programs as
+  `kiln services down` does, within the few seconds Windows gives. It needs its own
+  decision record.
+
+### I-112: Rolling back a snapshot on MySQL 9.7 failed and left the database empty (fixed)
+
+- **Found:** the exit run, 2026-12-22, on the test project's own database: "ERROR 3546 …
+  @@GLOBAL.GTID_PURGED cannot be changed: the added gtid set must not overlap".
+- **Cause:** MySQL 9.7 numbers its transactions (GTIDs) out of the box. `mysqldump` then writes
+  the server's numbers into every dump, and a server that already has them refuses the dump.
+  So no dump or snapshot of a 9.7 database could be loaded back into the server it came from.
+  A rollback drops the database first, and nothing put it back. The Scenario runs MySQL 8.4,
+  where GTIDs are off.
+- **Also:** the snapshot a rollback takes first could push out the oldest automatic one, even
+  when that was the one being rolled back to, after which the database was dropped with
+  nothing to load.
+- **Fix:** dumps leave the numbers out (`--set-gtid-purged=OFF`). Loading one skips them, so
+  snapshots from 0.1.0 work. A rollback that fails puts back what the database held, checks
+  the file before dropping anything, and never deletes it to make room. The Scenario turns
+  GTIDs on and checks all of it.

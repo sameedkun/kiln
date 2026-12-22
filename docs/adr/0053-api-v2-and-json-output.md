@@ -138,7 +138,8 @@ Four facts shape the design:
        - the final `result` or `error`.
      - **A run that ends without a final line** (a crash, a usage error) finishes with an
        `error` built from what it wrote to standard error and its exit code.
-     - **After an `apply` job,** the daemon sends `state.changed`, so open views refresh.
+     - **After an `apply` job,** the daemon sends `state.changed`, so open views refresh. It
+       also does after its own repairs, and when a service starts, stops or fails (I-109).
      - `jobs.get` returns a job's events so far. `jobs.list` returns the newest 20 jobs.
        Each keeps at most 1,000 events.
    - **One change at a time still holds:** jobs run the CLI, which takes the change lock

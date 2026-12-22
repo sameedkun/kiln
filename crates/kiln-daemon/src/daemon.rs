@@ -436,6 +436,14 @@ impl Daemon {
             }
         }
         if let Ok(supervisor) = self.services_supervisor() {
+            if supervisor
+                .workers()
+                .ok()
+                .flatten()
+                .is_some_and(|workers| watch.workers(&workers))
+            {
+                self.state_changed(&["services"]);
+            }
             for name in watch.log(&supervisor.log_path(), now) {
                 self.notice(
                     "process",
@@ -638,6 +646,7 @@ impl Daemon {
             .unwrap_or_else(PoisonError::into_inner)
             .push(record.clone());
         self.events.publish("web.repaired", record);
+        self.state_changed(args);
     }
 
     fn services_supervisor(&self) -> io::Result<kiln_supervisor::SupervisorHandle> {
@@ -682,12 +691,20 @@ impl Daemon {
             "watchdog: the services supervisor exited on its own ({state:?}); running `kiln services resume` (attempt {})",
             backoff.attempts()
         ));
-        let record = self.run_and_record(&["services", "resume"]);
+        let args = &["services", "resume"];
+        let record = self.run_and_record(args);
         self.service_repairs
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .push(record.clone());
         self.events.publish("services.repaired", record);
+        self.state_changed(args);
+    }
+
+    /// Tells readers to look again after a change no job made (I-109).
+    fn state_changed(&self, command: &[&str]) {
+        self.events
+            .publish("state.changed", json!({ "command": command }));
     }
 
     /// Runs `kiln <args>`, logs what it printed, and returns a record of the run.

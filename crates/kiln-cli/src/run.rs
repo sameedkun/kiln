@@ -206,7 +206,20 @@ pub fn run(name: &str, words: &[String]) -> Result<(), String> {
     if program == Program::Artisan && changes_database(args) {
         crate::snapshot::before(&folder, crate::snapshot::Reason::BeforeMigrate);
     }
+    let hot_file = kiln_services::hot::file(&folder);
+    let written = |file: &Path| std::fs::metadata(file).and_then(|m| m.modified()).ok();
+    let before = written(&hot_file);
     let status = run_tree(command(&program, args, &folder, &php, crate::out::json())?)?;
+    // A script that ran Vite (`composer dev`) and ended with it: the site would keep asking the
+    // gone dev server for its styles (I-110). One that was there before isn't this command's.
+    if written(&hot_file) != before
+        && let Some(url) =
+            kiln_services::hot::remove_if_dead(&folder, std::time::Duration::from_secs(2))
+    {
+        say!(
+            "Vite ended with it, so public/hot (naming {url}) was removed: {host} uses its built files again."
+        );
+    }
     let exit = status.code();
     if crate::out::json() {
         crate::out::data(serde_json::json!({ "host": host, "command": shown, "exit": exit }));
