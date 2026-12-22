@@ -26,8 +26,9 @@ every change it makes to your PC can be undone.
 - **Sites:** park a folder and every project in it gets a `.test` name. Laravel, Symfony,
   WordPress (Bedrock too), Drupal, Craft, plain PHP and static sites are recognised.
 - **HTTPS without warnings,** from a certificate authority that is only valid for `.test` names.
-- **PHP 7.4 to 8.6 and Node side by side,** chosen per project. `php`, `composer`, `node` and
-  `npm` in a terminal follow the project you're in.
+- **PHP and Node versions side by side,** chosen per project. `php`, `composer`, `node` and `npm`
+  in a terminal follow the project you're in. Kiln offers PHP 7.4 to 8.6 from windows.php.net;
+  8.4 and 8.5 are the ones used and tested most.
 - **Services in one click:** MySQL, MariaDB, PostgreSQL, Redis, MongoDB, Meilisearch,
   OpenSearch, Elasticsearch, Mailpit and RustFS (S3 storage), and phpMyAdmin, Adminer and
   pgAdmin to look inside them.
@@ -42,8 +43,8 @@ every change it makes to your PC can be undone.
 
 ## Install
 
-**You need** 64-bit Windows 10 or 11 and an internet connection. Installing doesn't need an
-administrator account.
+**You need** 64-bit Windows 11 and an internet connection. Windows 10 should work too, but hasn't
+been tested. Installing doesn't need an administrator account.
 
 1. Open the [latest release](https://github.com/sameedkun/kiln/releases/latest) and download
    `Kiln_<version>_x64-setup.exe`.
@@ -251,8 +252,9 @@ for scripts.
 
 ## Troubleshooting
 
-Start with **Doctor** in the app (or `kiln doctor`). It checks the web server, PHP, names,
-certificates, ports and services, and offers to fix what it can.
+Start with **Doctor** in the app. It checks the web server, PHP, names, certificates, ports and
+services, and offers to fix what it can. `kiln doctor` does the same checks in a terminal and
+changes nothing.
 
 | What you see | What to do |
 |---|---|
