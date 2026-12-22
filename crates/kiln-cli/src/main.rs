@@ -287,6 +287,13 @@ enum Command {
         #[command(subcommand)]
         action: ShimsAction,
     },
+    /// The `kiln` command itself in every terminal: its folder on your user PATH. The Windows
+    /// installer turns it on.
+    #[cfg(windows)]
+    Path {
+        #[command(subcommand)]
+        action: PathAction,
+    },
     /// PHP runtimes from windows.php.net (verified downloads, into Kiln's own folder).
     Php {
         #[command(subcommand)]
@@ -888,6 +895,23 @@ enum DaemonAction {
 enum ComposerAction {
     /// Download and verify the current stable Composer.
     Install,
+}
+
+#[cfg(windows)]
+#[derive(Debug, Subcommand)]
+enum PathAction {
+    /// Put this Kiln's folder on your user PATH (asks first; undoable).
+    On {
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Take it off again. The shims' own entry stays.
+    Off {
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1652,6 +1676,11 @@ fn run(command: Command) -> Result<(), String> {
         Command::Composer {
             action: ComposerAction::Install,
         } => php::composer_install(),
+        #[cfg(windows)]
+        Command::Path { action } => match action {
+            PathAction::On { yes } => apply::path_on(yes),
+            PathAction::Off { yes } => apply::path_off(yes),
+        },
         Command::Shims {
             action: ShimsAction::Install { yes },
         } => apply::shims_install(yes),

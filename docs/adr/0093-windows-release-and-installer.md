@@ -112,6 +112,14 @@ Tauri builds an NSIS installer. Three things it does by default don't fit Kiln:
    The uninstaller's page itself, SmartScreen's warning and the administrator prompts need a
    desktop session, and are checked by hand.
 
+8. **`kiln` in every terminal.** Kiln's messages say what to run (`kiln web start`), so the
+   command has to work after an install. The user chose this on 2026-12-22. `kiln path on`
+   puts this Kiln's folder on the user PATH, with the same journaled operation as the shims,
+   so it shows in History and `kiln path off` or `kiln undo` reverses it. The installer runs
+   it on a fresh install only: an upgrade doesn't put back what the user took off. The entry
+   goes with the programs, also for "programs only". `kiln setup` told whether the shims are
+   on PATH from the kind of change alone; it now looks at the folder.
+
 ## Consequences
 
 - Daily use runs a release build from `%LOCALAPPDATA%\Programs\Kiln`: no console window,

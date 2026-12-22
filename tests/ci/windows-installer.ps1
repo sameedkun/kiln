@@ -47,7 +47,7 @@ function Wait-For($what, [scriptblock] $test, $seconds = 60) {
 function Running { @(Get-Process -Name $programs -ErrorAction SilentlyContinue | Where-Object Path | ForEach-Object Path) }
 function RunningIn($folder) { @(Running | Where-Object { $_.StartsWith("$folder\", 'OrdinalIgnoreCase') }) }
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
-function OnUserPath { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $shims }
+function OnUserPath($folder = $shims) { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $folder }
 # The uninstaller copies itself to TEMP and returns at once, so its own file going is the end.
 function Uninstall($arguments) {
     Silent (Join-Path $installed 'uninstall.exe') $arguments
@@ -90,7 +90,19 @@ Check 'it took over from the build: nothing runs from there, and the service run
     if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
 }
 
+Check 'the kiln command is on the user PATH, as a change in History; setup does not take it for the shims' {
+    if (-not (OnUserPath $installed)) { throw "not on the user PATH: $([Environment]::GetEnvironmentVariable('Path', 'User'))" }
+    $history = Run "$installed\kiln.exe" history
+    if (-not $history.Contains("$installed first on your user PATH")) { throw "not in History:`n$history" }
+    $setup = Run "$installed\kiln.exe" --json setup
+    if ($setup -notmatch '"shims_on_path":\s*false') { throw "setup says:`n$setup" }
+}
+
 Write-Host '== Upgrade over a running Kiln'
+Check 'taken off PATH by the user, to see an upgrade leave it off' {
+    Run "$installed\kiln.exe" path off --yes | Out-Null
+    if (OnUserPath $installed) { throw 'still on the user PATH' }
+}
 Check 'the app starts, and starts the daemon beside it' {
     Start-Process (Join-Path $installed 'kiln-desktop.exe') -ArgumentList '--background'
     Wait-For 'the app and the daemon running' {
@@ -105,6 +117,9 @@ Check 'the same setup again stops Kiln first, and the service comes back' {
     $left = RunningIn $installed | ForEach-Object { Split-Path -Leaf $_ }
     if ($left -contains 'kiln-desktop.exe') { throw 'the app ran through the upgrade' }
     if ((MailTotal) -ne 1) { throw 'the service did not come back with its mail' }
+    if (OnUserPath $installed) { throw 'the upgrade put kiln back on the user PATH' }
+    Run "$installed\kiln.exe" path on --yes | Out-Null
+    if (-not (OnUserPath $installed)) { throw 'kiln path on did not put it back' }
 }
 
 Write-Host '== Uninstall: programs only'
@@ -118,10 +133,12 @@ Check 'the uninstaller removes the programs and stops Kiln; data and changes sta
     if (Test-Path $uninstallKey) { throw 'still listed in Apps & features' }
     if (-not (Test-Path (Join-Path $state 'state.db'))) { throw 'the state is gone' }
     if (-not (OnUserPath)) { throw 'the shims left the user PATH' }
+    if (OnUserPath $installed) { throw 'the deleted programs are still on the user PATH' }
 }
 Check 'installing again carries on: the service runs, with its mail' {
     Silent $Setup '/S'
     if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
+    if (-not (OnUserPath $installed)) { throw 'kiln is not back on the user PATH' }
 }
 
 Write-Host '== Uninstall: everything'
@@ -131,7 +148,7 @@ Check 'everything goes: programs, folders, the change to PATH; the mail is kept 
     foreach ($folder in $state, $local) {
         if (Test-Path $folder) { throw "$folder is still there: $(Get-ChildItem $folder -Recurse -Name | Select-Object -First 10)" }
     }
-    if (OnUserPath) { throw 'the shims are still on the user PATH' }
+    if ((OnUserPath) -or (OnUserPath $installed)) { throw 'Kiln is still on the user PATH' }
     if (Test-Path $uninstallKey) { throw 'still listed in Apps & features' }
     $kept = Get-ChildItem $HOME -Directory -Filter 'Kiln data (*' | Get-ChildItem -Recurse -File -Filter 'mailpit.db'
     if (-not $kept) { throw 'no copy of the mail in the home folder' }

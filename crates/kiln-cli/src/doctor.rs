@@ -114,16 +114,14 @@ pub fn setup() -> Result<(), String> {
         .iter()
         .filter(|h| !wildcard && !listed.contains(h))
         .collect();
-    let applied: Vec<String> = kiln_ops::Journal::entries(&store)
+    let shims_dir = kiln_state::default_local_dir()
+        .map(|local| local.join(kiln_runtime::shim::SHIMS_DIR))
+        .unwrap_or_default();
+    let shims_on_path = kiln_ops::Journal::entries(&store)
         .unwrap_or_default()
-        .into_iter()
+        .iter()
         .filter(|e| e.state == OpState::Applied)
-        .map(|e| e.kind)
-        .collect();
-    let shims_on_path = applied.iter().any(|k| {
-        k == kiln_platform::user_path::USER_PATH_KIND
-            || k == kiln_platform::shell_profile::SHELL_PROFILE_KIND
-    });
+        .any(|e| puts_shims_on_path(&e.kind, &e.params, &shims_dir));
     let login_item = crate::app::login_item_kind();
     let ready = web.installed && !php.is_empty();
     if crate::out::json() {
@@ -597,6 +595,17 @@ fn firefox_profiles() -> usize {
     )
 }
 
+/// Whether a journaled change put the shims on PATH. `kiln path on` makes the same kind of
+/// change for Kiln's own folder (ADR 0093 §8), so the entry decides.
+fn puts_shims_on_path(kind: &str, params: &serde_json::Value, shims_dir: &Path) -> bool {
+    use kiln_platform::user_path::{USER_PATH_KIND, same_entry};
+    kind == kiln_platform::shell_profile::SHELL_PROFILE_KIND
+        || (kind == USER_PATH_KIND
+            && params["entry"]
+                .as_str()
+                .is_some_and(|entry| same_entry(entry, &shims_dir.display().to_string())))
+}
+
 fn shims(php_on_path: Option<PathBuf>) -> ShimFacts {
     use kiln_runtime::shim::Tool;
     let Some(local) = kiln_state::default_local_dir() else {
@@ -646,4 +655,27 @@ fn resolver() -> Option<ResolverFacts> {
 #[cfg(not(target_os = "linux"))]
 fn resolver() -> Option<ResolverFacts> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use kiln_platform::{shell_profile::SHELL_PROFILE_KIND, user_path::USER_PATH_KIND};
+    use serde_json::json;
+
+    #[test]
+    fn only_the_shims_own_folder_counts_as_shims_on_path() {
+        let shims = Path::new("kiln").join("bin").join("shims");
+        let entry = |folder: &Path| json!({ "entry": folder.display().to_string() });
+        assert!(puts_shims_on_path(USER_PATH_KIND, &entry(&shims), &shims));
+        // `kiln path on`: the same kind of change, for the programs' folder.
+        let programs = Path::new("programs").join("kiln");
+        assert!(!puts_shims_on_path(
+            USER_PATH_KIND,
+            &entry(&programs),
+            &shims
+        ));
+        assert!(puts_shims_on_path(SHELL_PROFILE_KIND, &json!({}), &shims));
+        assert!(!puts_shims_on_path("hosts.block", &entry(&shims), &shims));
+    }
 }

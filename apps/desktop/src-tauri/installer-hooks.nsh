@@ -2,9 +2,13 @@
 ; supervisors run from the folder being replaced, so they stop first and start again after.
 ; $RemoveEverything and $KeepData come from the uninstaller's own page (installer.nsi).
 
+Var FreshInstall ; 1: no Kiln was in this folder before
+
 ; Before files are copied: an earlier Kiln in this folder stops.
 !macro NSIS_HOOK_PREINSTALL
+  StrCpy $FreshInstall 1
   ${If} ${FileExists} "$INSTDIR\kiln.exe"
+    StrCpy $FreshInstall 0
     DetailPrint "Stopping Kiln..."
     nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
     Pop $0
@@ -28,6 +32,15 @@
     Pop $0
     ${If} $0 != "0"
       DetailPrint "Some services didn't start. Kiln is installed: its Services page says which."
+    ${EndIf}
+  ${EndIf}
+  ; The kiln command in every new terminal, as a change Kiln records and can undo (ADR 0093 §8).
+  ; Not on an upgrade: someone who turned it off keeps it off.
+  ${If} $FreshInstall = 1
+    nsExec::ExecToLog '"$INSTDIR\kiln.exe" path on --yes'
+    Pop $0
+    ${If} $0 != "0"
+      DetailPrint "The kiln command isn't on your PATH. Run kiln path on from $INSTDIR to add it."
     ${EndIf}
   ${EndIf}
 !macroend
@@ -57,6 +70,11 @@
     ${AndIf} $0 != "error"
       MessageBox MB_ICONSTOP "Kiln is still running and couldn't be stopped, so nothing was removed. Quit Kiln and try again." /SD IDOK
       Abort
+    ${EndIf}
+    ; The PATH entry is for the programs, so it goes with them.
+    ${If} $UpdateMode <> 1
+      nsExec::ExecToLog '"$INSTDIR\kiln.exe" path off --yes'
+      Pop $0
     ${EndIf}
   ${EndIf}
 !macroend
