@@ -182,7 +182,8 @@ it, then copy the signing secret from its log into `.env` as `STRIPE_WEBHOOK_SEC
 On the site's page, under **Sharing**:
 
 - **Share…** gives it a public `https://….trycloudflare.com` address, without an account.
-  Anyone with the address can open the site until you stop sharing.
+  Anyone with the address can open the site until you stop sharing. A new address usually works
+  within a minute, but Cloudflare sometimes takes several.
 - **Share on the network…** lets phones and PCs on the same Wi-Fi open it.
 
 ### The tray

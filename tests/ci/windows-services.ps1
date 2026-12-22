@@ -627,15 +627,29 @@ Check 'kiln share shop (ADR 0076): a trycloudflare.com address that serves the s
         $out = Kiln share shop
         $url = [regex]::Match($out, 'https://[a-z0-9-]+\.trycloudflare\.com').Value
         if (-not $url) { throw "no address in:`n$out" }
-        # The tunnel's name takes a little while to be published. Asked too early, a resolver
-        # remembers "no such name" for a minute, so ask Cloudflare's own server until it's there.
-        $name = ([uri] $url).Host
+        # Kiln's side: cloudflared is connected to Cloudflare.
+        $id = ((& $Kiln --json service list | Select-Object -Last 1 | ConvertFrom-Json).data.instances | Where-Object { $_.kind -eq 'tunnel' }).name
+        $deadline = (Get-Date).AddSeconds(30)
+        do { Start-Sleep -Seconds 1; $log = Kiln service logs $id --lines 200 } until ($log -match 'Registered tunnel connection' -or (Get-Date) -gt $deadline)
+        Expect 'Registered tunnel connection' $log
+        # Cloudflare's side: it publishes the name, usually in seconds, on some days after
+        # several minutes (I-113). Its own server is asked, as a resolver asked too early
+        # remembers "no such name". Published, it must serve the site; not yet, it's a warning.
         $server = (Resolve-DnsName trycloudflare.com -Type NS -DnsOnly -ErrorAction SilentlyContinue | Where-Object NameHost | Select-Object -First 1).NameHost
-        $deadline = (Get-Date).AddSeconds(60)
-        while ($server -and (Get-Date) -lt $deadline -and -not (Resolve-DnsName $name -Type A -Server $server -DnsOnly -ErrorAction SilentlyContinue)) { Start-Sleep -Seconds 2 }
-        $deadline = (Get-Date).AddSeconds(120)
-        do { Start-Sleep -Seconds 3; $page = curl.exe -sS -L --max-time 20 $url 2>&1 | Out-String } until ($page -match 'Laravel' -or (Get-Date) -gt $deadline)
-        if ($page -notmatch 'Laravel') { throw "$url didn't serve the shop:`n$($page.Substring(0, [Math]::Min(300, $page.Length)))" }
+        $there = { param($name) [bool](Resolve-DnsName $name -Type A -Server $server -DnsOnly -ErrorAction SilentlyContinue) }
+        $published = -not $server -or -not (& $there 'api.trycloudflare.com')   # can't ask it: just try the address
+        $deadline = (Get-Date).AddSeconds(90)
+        while (-not $published -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Seconds 2
+            $published = & $there ([uri] $url).Host
+        }
+        if ($published) {
+            $deadline = (Get-Date).AddSeconds(120)
+            do { Start-Sleep -Seconds 3; $page = curl.exe -sS -L --max-time 20 $url 2>&1 | Out-String } until ($page -match 'Laravel' -or (Get-Date) -gt $deadline)
+            if ($page -notmatch 'Laravel') { throw "$url didn't serve the shop:`n$($page.Substring(0, [Math]::Min(300, $page.Length)))" }
+        } else {
+            Write-Host "::warning::Cloudflare hadn't published $url after 90 s: the page behind it was not checked"
+        }
         $after = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
         $new = @($after | Where-Object { $before -notcontains $_ })
         if ($new.Length) { throw "listening beyond loopback since sharing: $($new -join ', ')" }

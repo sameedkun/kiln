@@ -1603,11 +1603,11 @@ commits and PRs.
   - Two unit tests expected a port they had just closed to stay unused, while tests beside
     them are given free ports. They ask on port 1 now, which is never handed out.
   - The installer check read each program's path twice, and one ended in between.
-  - The `kiln share` check asked for the tunnel's name 3 seconds after it was made. A resolver
-    remembers a missing name for a minute (the zone's own setting), so when Cloudflare
-    published it a little late, most of the 90 seconds allowed were gone. It now waits for the
-    name on Cloudflare's own name server first. This cause is inferred from the log and the
-    zone's setting, not reproduced.
+  - The `kiln share` check needed Cloudflare to publish the tunnel's name within 90 seconds.
+    That afternoon it took longer than 3 minutes: the names didn't exist on Cloudflare's own
+    name server while the check ran, and did later. The check now has to see cloudflared
+    connected, and the page once the name is published; a name that isn't published in 90
+    seconds is a warning on the run, not a failure.
 - **Outside Kiln:** PostgreSQL's download host refused one runner (403), once.
-- **Open:** the same can happen to a person who opens a shared address the moment Kiln prints
-  it: the browser can't find it for up to a minute. Kiln could wait for the name itself.
+- **Open:** a person who shares a site at such a time gets an address that doesn't open for
+  minutes, and Kiln doesn't say why. It could wait for the name, or say it isn't there yet.
