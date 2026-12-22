@@ -121,8 +121,10 @@ mod tests {
         assert_eq!(dead(dir.path()), None);
         assert_eq!(remove_if_dead(dir.path(), Duration::ZERO), None);
         assert!(file(dir.path()).exists());
-        drop(server);
-        let url = format!("https://localhost:{port}");
+        // Gone: on port 1, which is never handed out. Another test can have been given the
+        // port just closed.
+        let url = "https://localhost:1".to_owned();
+        std::fs::write(file(dir.path()), &url).unwrap();
         assert_eq!(dead(dir.path()), Some(url.clone()));
         assert_eq!(remove_if_dead(dir.path(), Duration::ZERO), Some(url));
         assert!(!file(dir.path()).exists());

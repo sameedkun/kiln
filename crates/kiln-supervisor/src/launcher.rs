@@ -483,8 +483,13 @@ mod tests {
         let mut got = String::new();
         server.accept().unwrap().0.read_to_string(&mut got).unwrap();
         assert_eq!(got, "SHUTDOWN\r\n");
-        drop(server);
-        assert!(send(&signal, 1).is_err(), "nobody there: not asked");
+        // Not the port just closed: another test can have been given it by now. Port 1 is
+        // never handed out.
+        let nobody = StopSignal::Line {
+            port: 1,
+            text: "SHUTDOWN".into(),
+        };
+        assert!(send(&nobody, 1).is_err(), "nobody there: not asked");
         // Programs that aren't running have made no event and no pipe.
         assert!(send(&StopSignal::Event(vec!["kiln-none{pid}".into()]), 1).is_err());
         assert!(send(&StopSignal::PostgresPipe, 0).is_err());
