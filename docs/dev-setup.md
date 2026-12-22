@@ -98,6 +98,10 @@ set up (onboarding opens), `&dns=on` with names without the hosts file, `&page=s
 on a page. In the console, `kilnDev.world` is the fake state. The fake models what the pages
 need, not Kiln: behaviour is still checked by unit tests and the Scenario.
 
+**The README's pictures** (`docs/images/`) are taken from that harness with `?scenario=demo`
+(`src/dev/demo.ts`: sample projects, no real names). `npm run screenshots` retakes all of them in
+Edge, and `npm run screenshots -- home site` only those; run it when a page they show changes.
+
 | Path | Role |
 |---|---|
 | `src/styles/tokens.css` | Every design value (colours, glass, radii, motion) in light, dark and transparency off: the one source |

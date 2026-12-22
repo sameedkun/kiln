@@ -1,6 +1,6 @@
 # Contributing to Kiln
 
-Thanks for your interest! Kiln is pre-alpha; the architecture is settling through the ADRs in
+Thanks for your interest! Kiln is an alpha; the architecture is settling through the ADRs in
 `docs/adr`. Please open an issue to discuss larger changes before writing code.
 
 ## Clean-room rule

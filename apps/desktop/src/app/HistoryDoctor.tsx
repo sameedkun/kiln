@@ -59,7 +59,7 @@ export function HistoryPage() {
             return (
               <Row
                 key={op.id}
-                columns="56px 64px 1fr auto"
+                columns="56px 64px 1fr auto 56px"
                 actions={
                   inEffect || op.state.startsWith("stuck") || op.state.startsWith("half-done") ? (
                     <Button variant="quiet" size="sm" onClick={() => confirm(`Undo #${op.id}?`, ["undo", String(op.id)], `Undid #${op.id}.`)}>

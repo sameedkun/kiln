@@ -58,7 +58,7 @@ mod xdebug;
 #[command(
     name = "kiln",
     version,
-    about = "Local PHP development environment (pre-alpha)"
+    about = "Local PHP development environment (alpha)"
 )]
 struct Cli {
     /// Print JSON Lines for programs instead of text (ADR 0053): events, then one `result`
