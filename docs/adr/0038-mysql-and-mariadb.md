@@ -60,6 +60,8 @@ refuses that ("Host '127.0.0.1' is not allowed to connect").
 3. **A config Kiln writes,** `<instance>/kiln.cnf`, passed as `--defaults-file`:
    - `bind-address=127.0.0.1`, the instance's port, `skip-name-resolve`;
    - for MySQL, `mysqlx=OFF`, so its X plugin doesn't open 33060;
+   - for MySQL, `disable-log-bin` (added 2026-12-24, [I-114](../issues.md#i-114)), ahead of the
+     user's own settings, where `log_bin=binlog` turns it on. MariaDB's is off by default;
    - the data folder, a pid file, the error log in the instance folder, and on Linux the
      socket there too.
    - On Windows, MySQL also gets `--no-monitor`, so the supervisor watches the server

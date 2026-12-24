@@ -337,9 +337,19 @@ impl ServiceProvider for Flavor {
 
     fn config(&self, dirs: &InstanceDirs, ports: &BTreeMap<String, u16>) -> Option<String> {
         let instance = dirs.instance();
-        let mut text = format!(
-            "# Written by Kiln (ADR 0038); rewritten before every start.\n\
-             # The user's own settings first (ADR 0089): what follows wins.\n\
+        let mut text = "# Written by Kiln (ADR 0038); rewritten before every start.\n".to_owned();
+        if self.oracle {
+            // MySQL's default keeps a copy of every write for 30 days, for replication and
+            // point-in-time recovery (I-114). MariaDB's is off already.
+            text.push_str(
+                "# Off unless the user's own settings turn it on (log_bin=binlog).\n\
+                 [mysqld]\n\
+                 disable-log-bin\n",
+            );
+        }
+        let _ = write!(
+            text,
+            "# The user's own settings (ADR 0089): what follows them wins.\n\
              !include {}\n\
              [mysqld]\n\
              basedir={}\n\
@@ -700,6 +710,17 @@ mod tests {
         assert!(!mysql.contains('\\'), "forward slashes only");
         let mariadb = MARIADB.config(&dirs(), &ports).unwrap();
         assert!(!mariadb.contains("mysqlx"));
+    }
+
+    #[test]
+    fn mysql_keeps_no_binary_log_unless_the_users_own_settings_ask_for_one() {
+        let ports = BTreeMap::from([("mysql".to_owned(), 3307)]);
+        let mysql = MYSQL.config(&dirs(), &ports).unwrap();
+        let off = mysql.find("[mysqld]\ndisable-log-bin\n").unwrap();
+        // The last one read wins, so Kiln's default comes before the user's file.
+        assert!(off < mysql.find("!include ").unwrap());
+        let mariadb = MARIADB.config(&dirs(), &ports).unwrap();
+        assert!(!mariadb.contains("log-bin"));
     }
 
     #[test]

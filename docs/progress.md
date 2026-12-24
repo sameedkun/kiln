@@ -1963,6 +1963,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-22 | **Getting 0.1.2 ready to publish.** The README is a user guide now (install, first run, everyday tasks, commands, troubleshooting, uninstall), with pictures of the app from sample projects (`npm run screenshots`). The libraries of Dependabot's #15 and #4 are in. Taking the pictures showed two layout faults, both fixed: bars with a time label sat higher than their neighbours in "Requests by hour", and History's rows were twice as tall as their text because Undo took a line of its own. |
 | 2026-12-24 | **Kiln 0.1.2 is public**, and its winget package is ready ([ADR 0095](adr/0095-winget.md)): `scripts/winget.ps1` writes it from the release, `winget.yml` installs it on a clean runner. Sending it to Microsoft waits for the user. |
 | 2026-12-24 | **In-app updates** ([ADR 0096](adr/0096-in-app-updates.md)): Settings → Updates and `kiln updates install` download the newest release, check it with Kiln's own key and hand over to its setup. The setup now copes with Kiln programs in use and renews the shims. Works from 0.1.3 on. |
+| 2026-12-24 | **MySQL's binary log is off by default** ([I-114](issues.md#i-114)), in 0.1.3: it kept a copy of every write for 30 days. A service's own settings turn it on. |
 
 ## How to update this file
 
