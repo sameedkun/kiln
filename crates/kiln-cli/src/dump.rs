@@ -21,7 +21,7 @@ fn check_name(database: Option<&str>) -> Result<(), String> {
 
 /// A database name Kiln puts into SQL itself (create, drop): letters, digits, `_`, `$`, `-`,
 /// not starting with `$` or `-`, at most 64 (ADR 0068 §2). No quote can get in.
-fn strict_name(database: &str) -> Result<(), String> {
+pub(crate) fn strict_name(database: &str) -> Result<(), String> {
     let ok = (1..=64).contains(&database.len())
         && !database.starts_with(['$', '-'])
         && database
@@ -117,6 +117,7 @@ pub fn drop(name: &str, database: &str) -> Result<(), String> {
         .drop_database(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot delete {database}: {e}"))?;
+    crate::migrate::forget(name, database);
     say!("Deleted the database {database} on {name}.");
     Ok(())
 }
@@ -232,7 +233,7 @@ fn run(
 }
 
 /// The instance, its provider and folders, for a running instance.
-fn running(
+pub(crate) fn running(
     name: &str,
 ) -> Result<
     (
@@ -390,7 +391,11 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let input = File::open(file).map_err(unreadable)?;
     let input: Box<dyn Read + Send> = if matches!(provider.kind(), "mysql" | "mariadb") {
-        without_gtids(input).map_err(unreadable)?
+        let input = without_gtids(input).map_err(unreadable)?;
+        // Loaded under another name, it must not change the database that has its own (I-123).
+        Box::new(kiln_migrate::rewrite::Portable::renamed(BufReader::new(
+            input,
+        )))
     } else {
         Box::new(input)
     };

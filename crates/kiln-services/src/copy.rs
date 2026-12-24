@@ -1,0 +1,457 @@
+//! What a server is asked for when a database is copied to or from it ([ADR 0097]): what it is,
+//! what a database uses, whether it has that, and a dump another server can load. Every question
+//! goes through the server's own client; nothing here changes a source.
+//!
+//! [ADR 0097]: ../../../docs/adr/0097-copying-databases.md
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::process::{Command, Stdio};
+
+use kiln_migrate::Engine;
+use kiln_migrate::plan::{Database, Server};
+
+use crate::{InstanceDirs, Launch, ServiceProvider, tail};
+
+/// A running server, as a copy sees it.
+pub struct Endpoint<'a> {
+    pub provider: &'a dyn ServiceProvider,
+    pub dirs: &'a InstanceDirs,
+    pub ports: &'a BTreeMap<String, u16>,
+}
+
+impl std::fmt::Debug for Endpoint<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Endpoint")
+            .field("kind", &self.provider.kind())
+            .field("ports", self.ports)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Whether Kiln can name `database` to the servers' tools: not empty, not read as an option or,
+/// by `PostgreSQL`'s, as a connection string.
+///
+/// # Errors
+/// Why not.
+pub fn check_source_name(database: &str) -> Result<(), String> {
+    let ok = !database.is_empty()
+        && !database.starts_with('-')
+        && !database.contains("://")
+        && !database
+            .chars()
+            .any(|c| c == '=' || c == '\\' || c.is_control());
+    if ok {
+        Ok(())
+    } else {
+        Err(format!("Kiln can't copy a database called {database:?}"))
+    }
+}
+
+/// `text` as an SQL string; `\` is refused by [`check_source_name`].
+fn literal(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "''"))
+}
+
+/// Whether `name` is one a server lists for a collation: it goes into SQL as it is.
+fn is_word(name: &str) -> bool {
+    !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+impl Endpoint<'_> {
+    fn engine(&self) -> Result<Engine, String> {
+        Engine::of_kind(self.provider.kind()).ok_or_else(|| {
+            format!(
+                "Kiln copies MySQL, MariaDB and PostgreSQL databases, not {}'s",
+                self.provider.display_name()
+            )
+        })
+    }
+
+    /// Runs `sql` through the client, from its standard input: a long statement doesn't fit
+    /// Windows' command line, and names keep their accents. Rows by line, columns by tab.
+    fn ask(&self, sql: &str) -> Result<String, String> {
+        let engine = self.engine()?;
+        let database = (engine == Engine::Postgres).then_some("postgres");
+        self.ask_in(database, sql)
+    }
+
+    fn ask_in(&self, database: Option<&str>, sql: &str) -> Result<String, String> {
+        let engine = self.engine()?;
+        let mut client = self
+            .provider
+            .client(self.dirs, self.ports, database)
+            .ok_or("there is no client for this server")?;
+        let extra: &[&str] = if engine == Engine::Postgres {
+            &[
+                "--no-psqlrc",
+                "--no-password",
+                "--quiet",
+                "--tuples-only",
+                "--no-align",
+                "--field-separator=\t",
+                "--set=ON_ERROR_STOP=1",
+            ]
+        } else {
+            &[
+                "--batch",
+                "--skip-column-names",
+                "--default-character-set=utf8mb4",
+            ]
+        };
+        client.args.extend(extra.iter().map(|a| (*a).to_owned()));
+        if engine == Engine::Postgres {
+            client
+                .env
+                .insert("PGCLIENTENCODING".to_owned(), "UTF8".to_owned());
+        }
+        run_with_input(&client, sql)
+    }
+
+    /// What the server says it is.
+    ///
+    /// # Errors
+    /// It doesn't answer, or not with a version.
+    pub fn server(&self) -> Result<Server, String> {
+        let engine = self.engine()?;
+        let answer = self.ask(if engine == Engine::Postgres {
+            "SHOW server_version;"
+        } else {
+            "SELECT VERSION();"
+        })?;
+        Server::read(engine, &answer)
+            .ok_or_else(|| format!("it answered {:?} when asked its version", answer.trim()))
+    }
+
+    /// What `database` holds and uses.
+    ///
+    /// # Errors
+    /// The server doesn't answer, or has no such database.
+    pub fn database(&self, database: &str) -> Result<(Database, Defaults), String> {
+        check_source_name(database)?;
+        let postgres = self.engine()? == Engine::Postgres;
+        let answer = if postgres {
+            self.ask_in(Some(database), PG_FACTS)?
+        } else {
+            let name = literal(database);
+            self.ask(&MYSQL_FACTS.replace("{name}", &name))?
+        };
+        let (found, defaults) = facts(database, &answer);
+        // MySQL answers for a database that isn't there with no `default` row.
+        if !postgres && defaults.collation.is_empty() {
+            return Err(format!("the server has no database called {database}"));
+        }
+        Ok((found, defaults))
+    }
+
+    /// Which of `needs` this server doesn't have.
+    ///
+    /// # Errors
+    /// The server doesn't answer.
+    pub fn lacks(
+        &self,
+        needs: &BTreeSet<(String, String)>,
+    ) -> Result<BTreeSet<(String, String)>, String> {
+        if needs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let has = rows(&self.ask(if self.engine()? == Engine::Postgres {
+            "SELECT 'extension', name FROM pg_available_extensions;"
+        } else {
+            "SELECT 'storage engine', LOWER(engine) FROM information_schema.engines \
+             WHERE support IN ('YES', 'DEFAULT'); \
+             SELECT 'collation', collation_name FROM information_schema.collations;"
+        })?);
+        let has: BTreeSet<(&str, &str)> = has
+            .iter()
+            .filter_map(|r| Some((r.first()?.as_str(), r.get(1)?.as_str())))
+            .collect();
+        Ok(needs
+            .iter()
+            .filter(|(what, name)| {
+                if has.contains(&(what.as_str(), name.to_lowercase().as_str())) {
+                    return false;
+                }
+                // MariaDB lists some collations under a shorter name, and takes some of
+                // MySQL's it doesn't list: it is asked to use this one.
+                !(what == "collation" && self.takes_collation(name))
+            })
+            .cloned()
+            .collect())
+    }
+
+    /// Whether the server knows `collation`, asked by using it.
+    #[must_use]
+    pub fn takes_collation(&self, collation: &str) -> bool {
+        let Some((charset, _)) = collation.split_once('_') else {
+            return false;
+        };
+        is_word(collation)
+            && self
+                .ask(&format!(
+                    "SELECT CONVERT('a' USING {charset}) COLLATE {collation};"
+                ))
+                .is_ok()
+    }
+
+    /// The tool that writes `database` as SQL another server can load: as for `kiln db dump`,
+    /// with binary values in hexadecimal, and nothing that needs an administrator's rights.
+    ///
+    /// # Errors
+    /// The server has no such tool, or the name can't be given to it.
+    pub fn dump(&self, database: &str) -> Result<Launch, String> {
+        check_source_name(database)?;
+        let mut launch = self
+            .provider
+            .dump(self.dirs, self.ports, Some(database))
+            .ok_or("there is no dump tool for this server")?;
+        let extra: &[&str] = if self.engine()? == Engine::Postgres {
+            // The copy is UTF-8 whatever the source is (DBngin's can be WIN1252): written so,
+            // the two dumps compare.
+            &["--no-password", "--encoding=UTF8"]
+        } else {
+            &[
+                "--hex-blob",
+                "--no-tablespaces",
+                "--default-character-set=utf8mb4",
+            ]
+        };
+        // Options before the database, which is the last argument.
+        launch
+            .args
+            .splice(0..0, extra.iter().map(|a| (*a).to_owned()));
+        Ok(launch)
+    }
+
+    /// The client that loads a dump into `database`, stopping at the first error.
+    ///
+    /// # Errors
+    /// The server has no client.
+    pub fn load(&self, database: &str) -> Result<Launch, String> {
+        let mut launch = self
+            .provider
+            .restore(self.dirs, self.ports, Some(database))
+            .ok_or("there is no client for this server")?;
+        if self.engine()? == Engine::Postgres {
+            launch
+                .args
+                .extend(["--no-psqlrc".to_owned(), "--no-password".to_owned()]);
+        } else {
+            launch
+                .args
+                .insert(0, "--default-character-set=utf8mb4".to_owned());
+        }
+        Ok(launch)
+    }
+
+    /// Makes the empty `database` with the character set the source has for new tables, which
+    /// a dump doesn't say. False if there already is one.
+    ///
+    /// # Errors
+    /// The server refused.
+    pub fn make(&self, database: &str, defaults: &Defaults) -> Result<bool, String> {
+        let made = self
+            .provider
+            .create_database(self.dirs, self.ports, database)
+            .ok_or("this server has no databases")??;
+        if made && is_word(&defaults.charset) && is_word(&defaults.collation) {
+            self.ask(&format!(
+                "ALTER DATABASE `{database}` CHARACTER SET {} COLLATE {};",
+                defaults.charset, defaults.collation
+            ))?;
+        }
+        Ok(made)
+    }
+}
+
+/// A `MySQL` or `MariaDB` database's character set for new tables; empty for `PostgreSQL`,
+/// where Kiln's instances are UTF-8.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Defaults {
+    pub charset: String,
+    pub collation: String,
+}
+
+const MYSQL_FACTS: &str = "\
+SELECT 'default', default_character_set_name, default_collation_name FROM information_schema.schemata WHERE schema_name = {name};
+SELECT 'bytes', CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED) FROM information_schema.tables WHERE table_schema = {name};
+SELECT 'table', table_name, COALESCE(engine, ''), COALESCE(table_collation, '') FROM information_schema.tables WHERE table_schema = {name} AND table_type NOT LIKE '%VIEW%' AND table_type <> 'SEQUENCE';
+SELECT DISTINCT 'collation', collation_name FROM information_schema.columns WHERE table_schema = {name} AND collation_name IS NOT NULL;
+SELECT 'events', COUNT(*) FROM information_schema.events WHERE event_schema = {name};
+";
+
+const PG_FACTS: &str = "\
+SELECT 'bytes', pg_database_size(current_database());
+SELECT 'table', n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND c.relpersistence <> 't' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
+SELECT 'extension', extname FROM pg_extension WHERE extname <> 'plpgsql';
+";
+
+/// Storage engines whose tables a consistent dump covers.
+const TRANSACTIONAL: &[&str] = &["innodb", "rocksdb", "ndbcluster", "ndb"];
+
+fn rows(answer: &str) -> Vec<Vec<String>> {
+    answer
+        .lines()
+        .map(|l| {
+            l.trim_end_matches('\r')
+                .split('\t')
+                .map(str::to_owned)
+                .collect()
+        })
+        .collect()
+}
+
+/// Reads the answer to [`MYSQL_FACTS`] or [`PG_FACTS`].
+fn facts(name: &str, answer: &str) -> (Database, Defaults) {
+    let mut found = Database {
+        name: name.to_owned(),
+        ..Database::default()
+    };
+    let mut defaults = Defaults::default();
+    let mut need = |what: &str, name: &str| {
+        if !name.is_empty() {
+            found.needs.insert((what.to_owned(), name.to_owned()));
+        }
+    };
+    let (mut tables, mut unsafe_tables) = (Vec::new(), Vec::new());
+    let (mut bytes, mut events) = (0, 0);
+    for row in rows(answer) {
+        let at = |i: usize| row.get(i).map(String::as_str).unwrap_or_default();
+        match at(0) {
+            "default" => {
+                defaults = Defaults {
+                    charset: at(1).to_owned(),
+                    collation: at(2).to_owned(),
+                };
+                need("collation", at(2));
+            }
+            "bytes" => bytes = at(1).parse().unwrap_or(0),
+            "events" => events = at(1).parse().unwrap_or(0),
+            "table" => {
+                tables.push(at(1).to_owned());
+                need("storage engine", at(2));
+                need("collation", at(3));
+                if !at(2).is_empty() && !TRANSACTIONAL.contains(&at(2).to_lowercase().as_str()) {
+                    unsafe_tables.push(at(1).to_owned());
+                }
+            }
+            "collation" => need("collation", at(1)),
+            "extension" => need("extension", at(1)),
+            _ => {}
+        }
+    }
+    found.tables = tables;
+    found.unsafe_tables = unsafe_tables;
+    found.bytes = bytes;
+    found.events = events;
+    (found, defaults)
+}
+
+/// Runs a client with `input` on its standard input: its output, or on failure the last lines
+/// of its errors. What it warns about on success isn't part of the answer.
+fn run_with_input(launch: &Launch, input: &str) -> Result<String, String> {
+    let cannot = |e: std::io::Error| format!("cannot run {}: {e}", launch.program.display());
+    let mut command = Command::new(&launch.program);
+    command
+        .args(&launch.args)
+        .envs(&launch.env)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().map_err(cannot)?;
+    let feeding = child.stdin.take().map(|mut to| {
+        let input = input.to_owned();
+        // A client that can't log in exits without reading: its own error says why.
+        std::thread::spawn(move || to.write_all(input.as_bytes()))
+    });
+    let output = child.wait_with_output().map_err(cannot)?;
+    if let Some(feeding) = feeding {
+        let _ = feeding.join();
+    }
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(tail(&String::from_utf8_lossy(&output.stderr), 4))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mysql_databases_facts_are_read() {
+        let (db, defaults) = facts(
+            "shop",
+            "default\tutf8mb4\tutf8mb4_unicode_ci\r\nbytes\t49152\r\n\
+             table\tusers\tInnoDB\tutf8mb4_unicode_ci\r\ntable\told\tMyISAM\tlatin1_swedish_ci\r\n\
+             collation\tutf8mb4_bin\r\nevents\t2\r\n",
+        );
+        assert_eq!((db.bytes, db.events), (49152, 2));
+        assert_eq!(db.tables, ["users", "old"]);
+        assert_eq!(db.unsafe_tables, ["old"]);
+        assert_eq!(defaults.charset, "utf8mb4");
+        let needs: Vec<_> = db
+            .needs
+            .iter()
+            .map(|(w, n)| (w.as_str(), n.as_str()))
+            .collect();
+        assert_eq!(
+            needs,
+            [
+                ("collation", "latin1_swedish_ci"),
+                ("collation", "utf8mb4_bin"),
+                ("collation", "utf8mb4_unicode_ci"),
+                ("storage engine", "InnoDB"),
+                ("storage engine", "MyISAM"),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_postgres_databases_facts_are_read() {
+        let (db, defaults) = facts(
+            "shop",
+            "bytes\t7520771\ntable\tpublic.users\nextension\tpg_trgm\n",
+        );
+        assert_eq!(db.bytes, 7_520_771);
+        assert_eq!(db.tables, ["public.users"]);
+        assert_eq!(db.needs.len(), 1);
+        assert_eq!(defaults, Defaults::default());
+    }
+
+    #[test]
+    fn a_name_that_would_be_read_as_something_else_is_refused() {
+        for fine in ["shop", "my shop", "shop.test", "café", "it's"] {
+            assert_eq!(check_source_name(fine), Ok(()), "{fine}");
+        }
+        for bad in ["", "--all", "a=b", "postgres://x", "a\\b", "a\nb"] {
+            assert!(check_source_name(bad).is_err(), "{bad}");
+        }
+        assert_eq!(literal("it's"), "'it''s'");
+    }
+
+    #[test]
+    fn a_dump_for_another_server_has_its_options_before_the_database() {
+        let dirs = InstanceDirs::new(std::path::Path::new("/k"), "mysql", "9.7.4", "mysql-9.7");
+        for kind in ["mysql", "mariadb", "postgres"] {
+            let provider = crate::provider(kind).unwrap();
+            let ports = BTreeMap::from([(provider.ports()[0].role.to_owned(), 3307)]);
+            let dump = Endpoint {
+                provider,
+                dirs: &dirs,
+                ports: &ports,
+            }
+            .dump("shop")
+            .unwrap();
+            assert!(dump.args.last().unwrap().ends_with("shop"), "{dump:?}");
+            assert!(dump.args.contains(&"--port=3307".to_owned()));
+        }
+    }
+}

@@ -107,7 +107,7 @@ pub fn parse(file: &str) -> Option<Name<'_>> {
     })
 }
 
-fn stamp_of(at: time::OffsetDateTime) -> String {
+pub(crate) fn stamp_of(at: time::OffsetDateTime) -> String {
     format!(
         "{}{:02}{:02}-{:02}{:02}{:02}",
         at.year(),
@@ -262,6 +262,12 @@ pub(crate) fn site_database(project: &Path) -> Option<(String, String)> {
             r.enabled && kinds.contains(&r.kind.as_str()) && r.ports.values().any(|p| *p == port)
         })?;
     Some((record.name, database))
+}
+
+/// A snapshot of `database` before Kiln replaces a copy of its own that never finished: the user
+/// may have used it since (ADR 0097 §5).
+pub(crate) fn before_replacing(name: &str, database: &str) -> Result<PathBuf, String> {
+    take(name, database, Kind::Auto(Reason::BeforeDrop), None)
 }
 
 /// A snapshot of `database` before a file is loaded into it, whatever `snapshots.auto` says:

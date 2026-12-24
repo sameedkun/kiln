@@ -1688,3 +1688,12 @@ commits and PRs.
 
 - **Cause:** `kiln mcp` read the setting once, when it started.
 - **Fix:** it reads it for every message.
+
+### I-123: a dump loaded under another name could change the database that has its own (fixed)
+
+- **Found:** building `kiln migrate`, 2026-12-24. `kiln db restore` had it too.
+- **Cause:** when a trigger or routine was made while its database had another collation than now,
+  `mysqldump` writes `ALTER DATABASE` with the database's name around it.
+- **Effect:** `shop` restored as `shop2` changed the collation new tables get in `shop`, if the
+  server had one, and failed if it hadn't. No rows were changed.
+- **Fix:** the name is left out, which means the database being loaded into.

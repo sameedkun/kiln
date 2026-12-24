@@ -30,6 +30,9 @@ configuration unasked.
    - `--bin` is the server's own install folder, the one with `bin\` in it, for its client
      and dump tools. Without it, Kiln uses one of its own installed versions of that kind,
      and says to add one if there's none.
+   - Changed by [ADR 0097](0097-copying-databases.md) §6: without `--bin`, the tools beside the
+     server's own running program come first, for the app too. They are the user's own programs,
+     and the server they come with is already running as such.
    - Kiln checks it before keeping it: the port answers, and listing its databases with that
      login works.
    - It is kept in Kiln's state (`services.external`), with the password. Kiln's state lives

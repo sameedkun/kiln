@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod copy;
 pub mod devprocs;
 pub mod hot;
 pub mod install;
