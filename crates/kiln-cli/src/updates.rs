@@ -11,7 +11,9 @@ use serde_json::json;
 pub const CHECK_KILN_KEY: &str = "updates.check_kiln";
 
 /// Kiln's releases on GitHub. Only read when [`CHECK_KILN_KEY`] is on, or when the user asks.
-const LATEST_URL: &str = "https://api.github.com/repos/sameedkun/kiln/releases/latest";
+/// The page's address, not GitHub's API, which answers 60 questions an hour for everyone behind
+/// one internet address: an office or a mobile network uses them up.
+const LATEST_URL: &str = "https://github.com/sameedkun/kiln/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/sameedkun/kiln/releases";
 
 /// A version's numbers, for comparing: `v1.2.10` and `1.2.10` are `[1, 2, 10]`.
@@ -59,16 +61,19 @@ fn php_updates() -> Result<Vec<(String, String)>, String> {
         .collect())
 }
 
+/// The tag in the address GitHub's "latest release" leads to; `None` for the list of releases,
+/// where it leads while there is none.
+fn tag_of(url: &str) -> Option<String> {
+    let (_, tag) = url.split_once("/releases/tag/")?;
+    (!tag.is_empty()).then(|| tag.to_owned())
+}
+
 /// Kiln's newest release on GitHub: `Ok(None)` when there is none yet.
 pub fn kiln_latest() -> Result<Option<String>, String> {
-    let text = match crate::php::fetcher()?.get_text(LATEST_URL, 1 << 20) {
-        Ok(text) => text,
-        Err(e) if e.to_string().contains("404") => return Ok(None),
-        Err(e) => return Err(e.to_string()),
-    };
-    let value: serde_json::Value =
-        serde_json::from_str(&text).map_err(|e| format!("GitHub's answer isn't JSON: {e}"))?;
-    Ok(value["tag_name"].as_str().map(str::to_owned))
+    crate::php::fetcher()?
+        .final_url(LATEST_URL)
+        .map(|url| tag_of(&url))
+        .map_err(|e| e.to_string())
 }
 
 /// What Kiln knows of a newer Kiln, for the app.
@@ -191,5 +196,15 @@ mod tests {
         assert!(!is_newer("8.4.27", "8.4.27"));
         assert!(!is_newer("v0.1.0", "0.2.0"));
         assert_eq!(numbers("1.2.3-rc1"), [1, 2, 3]);
+    }
+
+    #[test]
+    fn the_newest_release_is_read_from_where_its_address_leads() {
+        let page = "https://github.com/sameedkun/kiln/releases";
+        assert_eq!(
+            tag_of(&format!("{page}/tag/v0.1.3")).as_deref(),
+            Some("v0.1.3")
+        );
+        assert_eq!(tag_of(page), None);
     }
 }

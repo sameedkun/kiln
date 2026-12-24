@@ -24,8 +24,9 @@ trusts matters more than what it looks like.
    Tauri's signer (minisign: Ed25519). Kiln checks it with the public key built into it. The
    signed part includes the file's name and version, so an older setup can't be passed off as
    a newer one.
-3. **No update manifest.** From GitHub, Kiln takes one thing: the newest release's version. It
-   must be three plain numbers and newer than this one. Kiln builds the addresses itself,
+3. **No update manifest.** From GitHub, Kiln takes one thing: the newest release's version, read
+   from where `releases/latest` leads. (ADR 0064 asked GitHub's API, which allows 60 questions an
+   hour for everyone behind one internet address and refused at the first real try.) It must be three plain numbers and newer than this one. Kiln builds the addresses itself,
    under its own releases, over HTTPS. The `.sha256` file only finds a broken download early.
    Tauri's updater plugin was the alternative: it needs a manifest with addresses in it, brings
    a second HTTP stack into the app, and would leave the command line without updates.

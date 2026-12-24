@@ -248,6 +248,12 @@ impl Fetcher {
         })
     }
 
+    /// Where `url` leads once its redirects are followed; the page itself isn't read.
+    pub fn final_url(&self, url: &str) -> Result<String, FetchError> {
+        use ureq::ResponseExt as _;
+        Ok(self.get(url)?.get_uri().to_string())
+    }
+
     /// A small text document (up to `limit` bytes), e.g. a release index.
     pub fn get_text(&self, url: &str, limit: u64) -> Result<String, FetchError> {
         let bytes = self.get_bytes(url, limit)?;
