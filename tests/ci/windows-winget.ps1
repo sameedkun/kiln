@@ -26,6 +26,17 @@ function Wait-For($what, [scriptblock] $test, $seconds = 60) {
 }
 
 if (Test-Path $installed) { throw 'Kiln is already installed here' }
+# The runner's winget is older than the manifests Microsoft takes now.
+Install-PackageProvider -Name NuGet -Force | Out-Null
+Install-Module -Name Microsoft.WinGet.Client -Force -Repository PSGallery
+Repair-WinGetPackageManager -Latest -Force
+# winget marks a setup from a local manifest as downloaded, and Windows would ask about an
+# unsigned one, with nobody here to answer. One from Microsoft's repository is marked trusted.
+# Their own test, Tools/SandboxTest.ps1, does the same.
+$policy = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Associations'
+New-Item -Path $policy -Force | Out-Null
+New-ItemProperty -Path $policy -Name ModRiskFileTypes -PropertyType String -Value '.exe' -Force | Out-Null
+
 Invoke-Winget --version | Out-Null
 Invoke-Winget settings --enable LocalManifestFiles | Out-Null
 Invoke-Winget validate --manifest $manifests | Out-Null

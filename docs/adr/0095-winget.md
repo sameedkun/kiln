@@ -32,6 +32,9 @@ pull request. The author signs Microsoft's contributor agreement once.
 
 ## Consequences
 
+- winget marks a setup from Microsoft's repository as trusted, so `winget install` doesn't show
+  the unknown publisher warning the download does. (A PC with Smart App Control on still
+  refuses it.)
 - winget finds Kiln by its Apps & features entry (`Kiln`), so a Kiln installed or updated
   another way shows its real version there too.
 - `winget uninstall` opens Kiln's own uninstaller, which asks what to remove (ADR 0093 §5).

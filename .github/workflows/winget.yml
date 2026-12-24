@@ -43,6 +43,7 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts\winget.ps1 -Version $env:VERSION
       - name: validate and install
+        timeout-minutes: 8
         shell: powershell
         env:
           VERSION: ${{ steps.version.outputs.version }}

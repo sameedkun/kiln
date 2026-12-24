@@ -11,7 +11,7 @@ $ProgressPreference = 'SilentlyContinue'
 if ($Version -notmatch '^\d+\.\d+\.\d+$') { throw "not a version: $Version" }
 $root = Split-Path -Parent $PSScriptRoot
 $id = 'sameedkun.Kiln'
-$schema = '1.10.0'
+$schema = '1.28.0'
 $repo = 'https://github.com/sameedkun/kiln'
 $name = "Kiln_${Version}_x64-setup.exe"
 $url = "$repo/releases/download/v$Version/$name"
