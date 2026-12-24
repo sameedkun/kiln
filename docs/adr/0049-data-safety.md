@@ -46,13 +46,16 @@ file.
    client, via `restore()` on the provider:
    - **The target:** a named database is made if it's missing. Without one, a full dump
      goes to the server.
+   - **Over data that is there** (changed 2026-12-24, [I-116](../issues.md#i-116)): it asks
+     first, or takes `--yes`. For a named database it keeps a snapshot, and puts it back if
+     the file doesn't load.
    - **psql** runs with `ON_ERROR_STOP=1`, so it stops at the first error.
    - **Checks:** the instance must be running, and database names that look like options
      (`-…`) are refused, so nothing but a name reaches the tools.
    - `kiln db <instance> [database]` still opens the client, as before.
 3. **`kiln uninstall --keep-data`** (not together with `--delete-data`):
    - It copies each instance's data folder to `Kiln data (<date>)/<instance>` in the home
-     folder, with ` 2`, ` 3`… if that name exists. It's the one thing uninstall leaves.
+     folder, and its snapshots to `<instance> snapshots` beside it ([I-118](../issues.md#i-118)), with ` 2`, ` 3`… if that name exists. It's the one thing uninstall leaves.
    - **When:** after the services are stopped, so nothing writes, and before anything is
      undone or deleted. Each copy is checked against the folder's size, measured then: a
      database writes on its way down.

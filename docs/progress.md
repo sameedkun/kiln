@@ -1965,6 +1965,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-24 | **In-app updates** ([ADR 0096](adr/0096-in-app-updates.md)): Settings → Updates and `kiln updates install` download the newest release, check it with Kiln's own key and hand over to its setup. The setup now copes with Kiln programs in use and renews the shims. Works from 0.1.3 on. |
 | 2026-12-24 | **MySQL's binary log is off by default** ([I-114](issues.md#i-114)), in 0.1.3: it kept a copy of every write for 30 days. A service's own settings turn it on. |
 | 2026-12-24 | phpMyAdmin and Adminer are listed under "Proxies and tools" in the app, not as linked projects (the user's report); pgAdmin, a service behind a proxy, already was. In 0.1.3. |
+| 2026-12-24 | **Seven ways to lose data closed** ([I-115](issues.md#i-115) to [I-121](issues.md#i-121)), found by reviewing the code before building on it: a restore over a live database asks and keeps a snapshot; uninstall stops when it can't read its own record, and counts snapshots as data; database changes hold the change lock; a service never takes over a folder that isn't one; an update snapshots every database. `tests/databases.rs` checks restores on a real, throwaway MySQL. |
 
 ## How to update this file
 

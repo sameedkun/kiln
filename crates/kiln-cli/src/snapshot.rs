@@ -28,6 +28,7 @@ pub enum Reason {
     BeforeMigrate,
     BeforeDrop,
     BeforeRollback,
+    BeforeRestore,
     BeforeUpdate,
     Daily,
 }
@@ -40,6 +41,7 @@ impl Reason {
             Self::BeforeMigrate => "before-migrate",
             Self::BeforeDrop => "before-drop",
             Self::BeforeRollback => "before-rollback",
+            Self::BeforeRestore => "before-restore",
             Self::BeforeUpdate => "before-update",
             Self::Daily => "daily",
         }
@@ -51,6 +53,7 @@ impl Reason {
             Self::BeforeMigrate,
             Self::BeforeDrop,
             Self::BeforeRollback,
+            Self::BeforeRestore,
             Self::BeforeUpdate,
             Self::Daily,
         ]
@@ -259,6 +262,12 @@ pub(crate) fn site_database(project: &Path) -> Option<(String, String)> {
             r.enabled && kinds.contains(&r.kind.as_str()) && r.ports.values().any(|p| *p == port)
         })?;
     Some((record.name, database))
+}
+
+/// A snapshot of `database` before a file is loaded into it, whatever `snapshots.auto` says:
+/// the user was told there would be one.
+pub(crate) fn before_restore(name: &str, database: &str) -> Result<PathBuf, String> {
+    take(name, database, Kind::Auto(Reason::BeforeRestore), None)
 }
 
 /// Before a step on a site's project: a snapshot of its database if it's on Kiln's, a warning

@@ -1163,6 +1163,8 @@ pub fn add_with(
         ));
     }
 
+    let existed = check_instance_folder(&folder, &name, data_root.is_some())?;
+
     let chosen = choose_ports(
         provider,
         &parse_ports(ports)?,
@@ -1181,8 +1183,9 @@ pub fn add_with(
 
     write_config(provider, &dirs, &chosen)?;
     if let Err(e) = provider.init_data(&dirs, &chosen) {
-        // Nothing was there before, so nothing of the user's is lost.
-        let _ = std::fs::remove_dir_all(dirs.instance());
+        // Only what was made now: an earlier instance's snapshots or settings may be there.
+        let made = if existed { &dirs.data } else { dirs.instance() };
+        let _ = std::fs::remove_dir_all(made);
         return Err(e);
     }
     let record = ServiceRecord {
@@ -1598,10 +1601,12 @@ pub fn restart(name: &str) -> Result<(), String> {
     store
         .set_service_enabled(name, false)
         .map_err(|e| e.to_string())?;
-    apply(&store)?;
+    let stopped = apply(&store);
+    // Marked to run again whatever became of the stop: a restart never leaves it off.
     store
         .set_service_enabled(name, true)
         .map_err(|e| e.to_string())?;
+    stopped?;
     apply(&store)?;
     say!("Restarted {name}.");
     Ok(())
@@ -1804,8 +1809,8 @@ pub(crate) fn is_ours_pid(pid: u32) -> bool {
     is_ours(&crate::coexist::holder(pid))
 }
 
-/// Every service data folder with something in it, also of removed instances whose data was
-/// kept, with its size. Uninstall lists these ([ADR 0036] §9).
+/// Every service data folder and snapshots folder with something in it, also of removed
+/// instances whose data was kept and of attached servers, with its size. Uninstall lists these ([ADR 0036] §9).
 ///
 /// [ADR 0036]: ../../../docs/adr/0036-service-framework.md
 pub(crate) fn data_folders() -> Vec<(PathBuf, u64)> {
@@ -1816,13 +1821,12 @@ pub(crate) fn data_folders() -> Vec<(PathBuf, u64)> {
         .into_iter()
         .flatten()
         .filter_map(Result::ok)
-        .map(|e| e.path().join("data"));
+        .map(|e| e.path());
     // And each instance's in the folder the user chose for it (ADR 0092 §5).
-    let elsewhere = instance_folders_elsewhere()
-        .into_iter()
-        .map(|folder| folder.join("data"));
+    let elsewhere = instance_folders_elsewhere();
     let mut found: Vec<(PathBuf, u64)> = in_services
         .chain(elsewhere)
+        .flat_map(|folder| [folder.join("data"), folder.join("snapshots")])
         .filter(|data| has_files(data))
         .map(|data| {
             let size = crate::uninstall::dir_size(&data);
@@ -1846,6 +1850,23 @@ pub(crate) fn instance_folders_elsewhere() -> Vec<PathBuf> {
         .filter_map(|r| Some(r.data_root?.join(&r.name)))
         .filter(|folder| folder.is_dir())
         .collect()
+}
+
+/// Whether an instance's folder holds anything yet. In a folder the user chose, refuses one that
+/// holds something else than an earlier instance of that name: `<folder>/<name>` may be anything, a project even, and Kiln deletes an
+/// instance's folder with the instance (I-119).
+fn check_instance_folder(folder: &Path, name: &str, chosen: bool) -> Result<bool, String> {
+    let was_an_instance = [format!("{name}.log"), "kiln.cnf".to_owned()]
+        .iter()
+        .any(|file| folder.join(file).is_file());
+    let existed = has_files(folder);
+    if !existed || was_an_instance || !chosen {
+        return Ok(existed);
+    }
+    Err(format!(
+        "{} already has files that aren't a Kiln service's; pick another --name or --data-folder",
+        folder.display()
+    ))
 }
 
 fn has_files(dir: &Path) -> bool {
@@ -1952,6 +1973,31 @@ mod tests {
         std::fs::create_dir_all(processes.join("vite-shop")).unwrap();
         assert!(!move_to_processes(&services, &processes, "vite-shop"));
         assert!(services.join("vite-shop").exists());
+    }
+
+    #[test]
+    fn a_service_never_takes_over_a_folder_that_isnt_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("shop");
+        assert!(
+            check_instance_folder(&folder, "shop", true).is_ok(),
+            "not there"
+        );
+        std::fs::create_dir(&folder).unwrap();
+        assert!(
+            check_instance_folder(&folder, "shop", true).is_ok(),
+            "empty"
+        );
+        std::fs::write(folder.join("composer.json"), "{}").unwrap();
+        assert!(
+            check_instance_folder(&folder, "shop", true).is_err(),
+            "a project"
+        );
+        std::fs::write(folder.join("shop.log"), "").unwrap();
+        assert!(
+            check_instance_folder(&folder, "shop", true).is_ok(),
+            "an earlier instance"
+        );
     }
 
     #[test]

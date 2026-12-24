@@ -237,10 +237,9 @@ pub fn handle(
 
 /// `kiln mcp`: serves until standard input closes.
 pub fn serve() -> Result<(), String> {
-    let changes = changes_allowed();
     eprintln!(
         "kiln mcp: serving on standard input and output; changes are {}",
-        if changes {
+        if changes_allowed() {
             "allowed"
         } else {
             "off (`kiln mcp allow-changes on`)"
@@ -256,7 +255,8 @@ pub fn serve() -> Result<(), String> {
             continue;
         }
         let reply = match serde_json::from_str::<Value>(line) {
-            Ok(message) => handle(&message, changes, &mut run_kiln),
+            // Asked each time: turning changes off must hold for a session already open.
+            Ok(message) => handle(&message, changes_allowed(), &mut run_kiln),
             Err(e) => Some(json!({
                 "jsonrpc": "2.0", "id": null,
                 "error": { "code": -32700, "message": format!("not JSON: {e}") },

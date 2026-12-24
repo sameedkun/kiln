@@ -555,7 +555,7 @@ export function DumpDialog({ instance, database: chosen = "", onClose }: { insta
 }
 
 export function RestoreDialog({ instance, onClose }: { instance: Instance; onClose: () => void }) {
-  const { run } = useChanges();
+  const { confirm } = useChanges();
   const [database, setDatabase] = useState("");
   const db = database ? databaseName(database) : null;
   return (
@@ -566,7 +566,8 @@ export function RestoreDialog({ instance, onClose }: { instance: Instance; onClo
       onClose={onClose}
       work={async () => {
         const file = await pickSql("Choose a dump to restore");
-        if (file) await run(["db", "restore", instance.name, file, ...(db ? [db] : [])], `Restored ${file} into ${instance.name}.`);
+        // Kiln says what it would replace, then asks (I-116).
+        if (file) confirm(`Restore into ${db ?? instance.name}?`, ["db", "restore", instance.name, file, ...(db ? [db] : [])], `Restored ${file} into ${instance.name}.`);
       }}
     >
       <p className="mt-0">Loads a .sql dump. A database named here is made if it doesn't exist.</p>

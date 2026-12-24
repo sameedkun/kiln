@@ -142,7 +142,15 @@ fn build_plan() -> Result<Plan, String> {
     plan.elsewhere = crate::service::instance_folders_elsewhere();
 
     let mut projects = Vec::new();
-    if let Ok(store) = crate::web::open_store() {
+    // Without the state there is no telling what to undo, nor which folders are projects: a
+    // plan made anyway would delete the only record of the changes and leave them (I-117).
+    let store = crate::web::open_store().map_err(|e| {
+        format!(
+            "Kiln can't read its own record of what it changed on this PC: {e}\n\
+             Nothing was changed. If a newer Kiln made it, install that version and uninstall with it."
+        )
+    })?;
+    {
         for entry in store
             .entries()
             .map_err(|e| e.to_string())?
@@ -254,7 +262,7 @@ fn print_plan(plan: &Plan, keep_files: bool) {
     }
     if !plan.service_data.is_empty() && !keep_files {
         say!(
-            "     including the services' data (--keep-data copies it to your home folder first; --delete-data deletes it):"
+            "     including the services' data and database snapshots (--keep-data copies it to your home folder first; --delete-data deletes it):"
         );
         for (path, bytes) in &plan.service_data {
             say!("       {}  ({})", path.display(), mb(*bytes));
@@ -324,7 +332,8 @@ fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
 }
 
 /// `--keep-data` ([ADR 0049] §3): each instance's data folder copied to
-/// `~/Kiln data (<date>)/<instance>`, checked by size. Returns that folder.
+/// `~/Kiln data (<date>)/<instance>`, and its snapshots to `<instance> snapshots` beside it,
+/// checked by size. Returns that folder.
 ///
 /// [ADR 0049]: ../../../docs/adr/0049-data-safety.md
 fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
@@ -338,7 +347,13 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
             .parent()
             .and_then(Path::file_name)
             .ok_or_else(|| format!("{} has no instance folder", folder.display()))?;
-        let target = kept.join(instance);
+        // Snapshots are the user's as well (I-118), beside the data and not in it: that folder
+        // is the server's own.
+        let target = if folder.file_name().is_some_and(|n| n == "snapshots") {
+            kept.join(format!("{} snapshots", instance.to_string_lossy()))
+        } else {
+            kept.join(instance)
+        };
         let copied = copy_dir(folder, &target).map_err(|e| {
             format!(
                 "cannot copy {} to {}: {e}",
@@ -479,7 +494,8 @@ pub fn uninstall(options: Options) -> Result<(), String> {
     // 3. Delete; the state folder only if nothing is left in effect or stuck.
     let unresolved = crate::web::open_store()
         .and_then(|store| store.entries().map_err(|e| e.to_string()))
-        .map_or(0, |entries| {
+        // Can't be read any more: kept, as if something were left.
+        .map_or(1, |entries| {
             entries
                 .iter()
                 .filter(|e| {

@@ -285,6 +285,8 @@ export function snapshotKind(s: { kind?: string; reason?: string | null }): stri
     "before-migrate": "Before migrations",
     "before-drop": "Before a drop",
     "before-rollback": "Before a rollback",
+    "before-restore": "Before a restore",
+    "before-update": "Before an update",
     daily: "Daily",
   };
   return why[s.reason ?? ""] ?? "Kiln's";

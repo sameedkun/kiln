@@ -154,3 +154,40 @@ fn a_kiln_folder_holding_a_project_is_kept_and_keep_files_keeps_everything() {
     assert!(inside.join("index.php").is_file(), "the project survives");
     assert!(!sandbox.roaming().join("Kiln").exists(), "{out}");
 }
+
+/// Without its state, Kiln can't know what to undo, nor which folders are projects (I-117).
+#[test]
+fn a_state_kiln_cant_read_stops_uninstall_before_it_changes_anything() {
+    let sandbox = Sandbox::new();
+    write(&sandbox.roaming().join(r"Kiln\state.db"), "not a database");
+    write(&sandbox.local().join(r"Kiln\downloads\x.zip"), "zip");
+    for args in [
+        &["uninstall", "--dry-run"][..],
+        &["uninstall", "--yes"],
+        &["uninstall", "--yes", "--keep-data"],
+        &["uninstall", "--yes", "--delete-data"],
+    ] {
+        let (ok, out) = sandbox.kiln(args);
+        assert!(!ok && out.contains("can't read its own record"), "{out}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(sandbox.roaming().join(r"Kiln\state.db")).unwrap(),
+        "not a database"
+    );
+    assert!(sandbox.local().join(r"Kiln\downloads\x.zip").is_file());
+}
+
+/// Snapshots are the user's work as much as the databases are (I-118).
+#[test]
+fn snapshots_stop_uninstall_like_data_does() {
+    let sandbox = Sandbox::new();
+    let snapshot = sandbox
+        .local()
+        .join(r"Kiln\services\herd-mysql\snapshots\shop--20261224-101500.sql");
+    write(&snapshot, "-- a snapshot of an attached server");
+    let (ok, out) = sandbox.kiln(&["uninstall", "--yes"]);
+    assert!(!ok && out.contains("hold data"), "{out}");
+    assert!(snapshot.is_file(), "{out}");
+    let (ok, out) = sandbox.kiln(&["uninstall", "--yes", "--delete-data"]);
+    assert!(ok && !snapshot.exists(), "{out}");
+}

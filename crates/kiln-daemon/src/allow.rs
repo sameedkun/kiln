@@ -99,7 +99,8 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["tool", "add"], false),
     (&["tool", "remove"], false),
     (&["db", "dump"], false),
-    (&["db", "restore"], false),
+    // Over a database that holds data it replaces tables: asked first, always (I-116).
+    (&["db", "restore"], true),
     (&["db", "create"], false),
     (&["db", "drop"], true),
     (&["db", "snapshot"], false),

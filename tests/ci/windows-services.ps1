@@ -1649,6 +1649,14 @@ Check 'kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the sam
     $copy = Client 'mysql-8.4' 'shop_copy' 'SELECT COUNT(*) FROM migrations;'
     if ($copy -ne $original -or $copy -notmatch '[1-9]') { throw "original:`n$original`ncopy:`n$copy" }
 }
+Check 'kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it' {
+    $out = '' | & $Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -eq 0 -or $out -notmatch '--yes') { throw "it didn't refuse:`n$out" }
+    Expect 'before-restore' (Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy --yes)
+    Expect 'shop_copy--\d{8}-\d{6}--before-restore' (Kiln db snapshots mysql-8.4)
+}
 Check 'PostgreSQL: pg_dump kiln_ci, restored as kiln_copy' {
     Kiln db dump postgres-18 kiln_ci --output "$dumps\kiln_ci.sql" | Out-Null
     Kiln db restore postgres-18 "$dumps\kiln_ci.sql" kiln_copy | Out-Null

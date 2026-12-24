@@ -1628,3 +1628,60 @@ commits and PRs.
   the log off MySQL doesn't use them.
 - **Also:** without the log, MySQL gives transactions no numbers (GTIDs), so the check of
   [I-112](#i-112) turns it on.
+
+### I-115: a service could be stopped while a database was being loaded into it (fixed)
+
+- **Found:** a review of the code, 2026-12-24, with I-116 to I-121. No one reported any of them.
+- **Cause:** one change runs at a time, held by `kiln.lock`. The exception meant for an open
+  database client covered every `kiln db` command, rollback, restore and drop among them.
+- **Effect:** a restart or update of the service during a rollback stopped the server between
+  the drop and the load. The snapshot taken before survived; the database didn't.
+- **Fix:** only the client, `list`, `snapshots` and `dump` go without the lock.
+- **Left as is:** `kiln shutdown` and `kiln uninstall` don't wait for the lock.
+
+### I-116: restoring a dump replaced a database without asking (fixed)
+
+- **Cause:** a dump drops each table before it makes it, and `kiln db restore` loaded one over a
+  database that was there with no question, in the app too. A file that failed half way left
+  a mix of the two.
+- **Fix:** over data it asks (`--yes` skips the question), keeps a `before-restore` snapshot, and
+  puts it back if the file doesn't load. The app shows what would be replaced first.
+- **For scripts:** `kiln db restore` into a database that holds data needs `--yes` now, and fails
+  without it. Into a new or empty one, nothing changed.
+- **Left as is:** a dump of the whole server asks, but gets no snapshots.
+
+### I-117: uninstall forgot what to undo when it couldn't read Kiln's state (fixed)
+
+- **Cause:** a state database that was damaged, or made by a newer Kiln, counted as an empty one.
+- **Effect:** the plan said nothing was in effect, then deleted the record of it. The trusted
+  certificate authority, the names and PATH stayed, with nothing left to undo them by.
+- **Fix:** uninstall stops before it changes anything, and says why.
+
+### I-118: uninstall deleted database snapshots without saying so (fixed)
+
+- **Cause:** `--keep-data` and the refusal without it looked only at the services' data folders.
+  Snapshots are beside them. An attached server has only snapshots.
+- **Fix:** snapshots count as data: they are listed, uninstall refuses while there are any, and
+  `--keep-data` copies them to `<instance> snapshots`.
+- **Left as is:** `kiln service remove --delete-data` deletes an instance's snapshots with it.
+
+### I-119: a service could be made in a folder that was something else's (fixed)
+
+- **Cause:** with a data folder of the user's, `<folder>/<name>` was checked only for a `data`
+  folder. Kiln deletes an instance's whole folder when setting it up fails, on
+  `--delete-data`, and on uninstall.
+- **Fix:** in such a folder, one that holds files must have been an instance's. A failed set-up
+  deletes only what it made.
+
+### I-120: a service update said databases were snapshotted when some weren't (fixed)
+
+- **Cause:** only databases a site's `.env` names were, and none while Kiln's own snapshots were
+  off. A failed return to the old version was reported as done.
+- **Fix:** every database on a running instance is, and the preview says when none will be. What
+  became of the return is said as it was. A stop that fails no longer leaves the service off.
+- **Not covered by a test:** a real update needs two pinned patches of one series.
+
+### I-121: turning changes off for AI assistants left open sessions with them (fixed)
+
+- **Cause:** `kiln mcp` read the setting once, when it started.
+- **Fix:** it reads it for every message.
