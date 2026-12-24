@@ -29,7 +29,6 @@ What Kiln doesn't do, or does only in part, as of 2026-12-24. Bugs are in [issue
 ## Projects
 
 - A worktree is checked out and served, and nothing more: no `.env`, packages or database.
-- Names in a committed `kiln.toml` go to the site that sorts first when a worktree has the same file.
 - `composer.json` and `.php-version` don't choose the PHP version; `kiln.toml` and `kiln isolate` do.
 - One site per folder. A repository with several apps is linked folder by folder.
 - Rust, Go and Python apps are reached through `kiln proxy`, started by hand.

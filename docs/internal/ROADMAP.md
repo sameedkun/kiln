@@ -26,8 +26,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 
 ## 3. Parallel work
 
-- [ ] **First, a bug:** names in a committed `kiln.toml` go to the site that sorts first, so a worktree
-  takes the main site's
+- [x] A worktree leaves its project's other names alone ([I-122](../issues.md#i-122))
 - [ ] A worktree that works when it is made: `.env`, `APP_URL`, packages, HTTPS, PHP version
 - [ ] A database for each worktree: shared, empty or copied; on removal Kiln asks, and keeps it by default
 - [ ] MCP: worktrees, databases, snapshots, sites, tests
