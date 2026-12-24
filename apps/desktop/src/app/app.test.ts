@@ -296,6 +296,7 @@ describe("fixes from the user's run (P4C-01)", async () => {
   it("never asks about a preview that changes nothing", async () => {
     const { changesNothing } = await import("./Change");
     const preview = (before: string | null, after: string | null) => [{ type: "preview" as const, summary: "s", changes: [{ target: "hosts", before, after }] }];
+    expect(changesNothing([{ type: "confirm", question: "Load it?" }])).toBe(false);
     expect(changesNothing(preview(null, null))).toBe(true);
     expect(changesNothing(preview("127.0.0.1 a.test", "127.0.0.1 a.test"))).toBe(true);
     expect(changesNothing(preview("127.0.0.1 a.test", "127.0.0.1 a.test\n127.0.0.1 b.test"))).toBe(false);

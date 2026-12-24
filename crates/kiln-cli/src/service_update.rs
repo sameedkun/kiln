@@ -102,7 +102,11 @@ fn switch(store: &mut StateStore, record: &ServiceRecord, version: &str) -> Resu
     store
         .set_service_enabled(&record.name, false)
         .map_err(|e| e.to_string())?;
-    crate::service::apply(store)?;
+    if let Err(e) = crate::service::apply(store) {
+        // It stays as it was, on the version it has.
+        let _ = store.put_service(record);
+        return Err(e);
+    }
     let moved = ServiceRecord {
         version: version.to_owned(),
         enabled: was_running,
@@ -127,7 +131,17 @@ fn update_one(record: &ServiceRecord, to: &str) -> Result<(), String> {
     provider.check(&new.bin)?;
     // A database's data first (ADR 0086), while it still runs on the old version.
     if record.enabled && provider.has_databases() {
-        for database in crate::service::database_users(record).into_keys() {
+        // Every one, not only those a site's `.env` names (I-120).
+        for (database, _) in provider
+            .list_databases(&crate::service::dirs_of(record)?, &record.ports)
+            .unwrap_or_else(|| Ok(Vec::new()))
+            .map_err(|e| {
+                format!(
+                    "couldn't list {}'s databases, so it wasn't updated: {e}",
+                    record.name
+                )
+            })?
+        {
             if let Some(Err(e)) = crate::snapshot::auto(
                 &record.name,
                 &database,
@@ -157,11 +171,20 @@ fn update_one(record: &ServiceRecord, to: &str) -> Result<(), String> {
     }
     // It didn't come up on the new version: back to the old one.
     let current = crate::service::record_of(&store, &record.name)?;
-    let _ = switch(&mut store, &current, &record.version);
-    Err(format!(
-        "{} didn't start on {to}, so it's back on {}; `kiln service logs {}` says why",
-        record.name, record.version, record.name
-    ))
+    Err(match switch(&mut store, &current, &record.version) {
+        Ok(true) => format!(
+            "{} didn't start on {to}, so it's back on {}; `kiln service logs {}` says why",
+            record.name, record.version, record.name
+        ),
+        Ok(false) => format!(
+            "{} didn't start on {to}, nor on {} again; its data is still there, and `kiln service logs {}` says why",
+            record.name, record.version, record.name
+        ),
+        Err(e) => format!(
+            "{} didn't start on {to}, and couldn't be put back on {}: {e}",
+            record.name, record.version
+        ),
+    })
 }
 
 /// `kiln service update <name>… | --all [--yes]`.
@@ -207,7 +230,14 @@ pub fn update(names: &[String], all: bool, yes: bool) -> Result<(), String> {
         .collect();
     crate::apply::print_preview(
         &kiln_ops::Preview {
-            summary: "Update services to the patch Kiln pins (data stays; a database is snapshotted first; the previous version is kept)".into(),
+            summary: format!(
+                "Update services to the patch Kiln pins (data stays; {}; the previous version is kept)",
+                if crate::snapshot::auto_on() {
+                    "a running server's databases are snapshotted first"
+                } else {
+                    "no snapshots first, as Kiln's own are off"
+                }
+            ),
             changes,
         },
         "(none)",
@@ -264,11 +294,16 @@ pub fn rollback(name: &str, yes: bool) -> Result<(), String> {
     }
     if !switch(&mut store, &record, &previous)? {
         let current = crate::service::record_of(&store, name)?;
-        let _ = switch(&mut store, &current, &record.version);
-        return Err(format!(
-            "{name} didn't start on {previous}, so it stays on {}",
-            record.version
-        ));
+        return Err(match switch(&mut store, &current, &record.version) {
+            Ok(true) => format!(
+                "{name} didn't start on {previous}, so it stays on {}",
+                record.version
+            ),
+            Ok(false) | Err(_) => format!(
+                "{name} didn't start on {previous}, nor on {} again; its data is still there, and `kiln service logs {name}` says why",
+                record.version
+            ),
+        });
     }
     store
         .remove_setting(&previous_key(name))

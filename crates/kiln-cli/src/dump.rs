@@ -4,7 +4,7 @@
 //! [ADR 0049]: ../../../docs/adr/0049-data-safety.md
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read};
+use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -303,13 +303,89 @@ pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), Str
         .drop_database(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot empty {database}: {e}"))?;
-    restore(name, file, Some(database))
+    load(name, file, Some(database))
 }
 
-/// `kiln db restore <instance> <file> [database]`: into `database` (made if missing), or
-/// into the server for a dump of every database.
-pub fn restore(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
+/// What a dump would be loaded over: `database` if it holds anything, or without one, every
+/// database the server has.
+fn in_the_way(name: &str, database: Option<&str>) -> Result<Vec<String>, String> {
+    let (record, provider, dirs) = running(name)?;
+    let Some(all) = provider.list_databases(&dirs, &record.ports) else {
+        return Ok(Vec::new());
+    };
+    // Of the size, only MySQL's and MariaDB's zero says "empty": a new PostgreSQL database
+    // already takes 7 MB.
+    Ok(all?
+        .into_iter()
+        .filter(|(db, bytes)| database.is_none_or(|d| d.eq_ignore_ascii_case(db)) && *bytes > 0)
+        .map(|(db, _)| db)
+        .collect())
+}
+
+/// `kiln db restore <instance> <file> [database] [--yes]`: into `database` (made if missing),
+/// or into the server for a dump of every database.
+///
+/// A dump drops each table it holds before it makes it, so loading one over a database asks
+/// first and keeps a snapshot, which goes back if the file doesn't load (I-116).
+pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Result<(), String> {
     check_name(database)?;
+    // Readable before anything is asked.
+    File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let over = in_the_way(name, database)?;
+    // A preview event, not only words: without one the app takes it that nothing changes.
+    if crate::out::json() {
+        crate::out::preview(&kiln_ops::Preview {
+            summary: format!("Load {} into {name}", file.display()),
+            changes: vec![kiln_ops::Change {
+                target: database.unwrap_or("every database in the file").to_owned(),
+                before: (!over.is_empty()).then(|| format!("what {} holds now", over.join(", "))),
+                after: Some("each table in the file, as the file has it".into()),
+            }],
+        });
+    }
+    match (database, over.is_empty()) {
+        (_, true) => {}
+        (Some(db), false) => say!(
+            "{db} on {name} already holds data. Loading {} replaces every table the file has. Kiln keeps a snapshot of {db} first.",
+            file.display()
+        ),
+        (None, false) => say!(
+            "{name} has {}. Loading {} replaces those the file has, and Kiln keeps no snapshot of them.",
+            over.join(", "),
+            file.display()
+        ),
+    }
+    // With --json always, new database or not: a preview (ADR 0053 §4) must change nothing.
+    if !yes && (crate::out::json() || !over.is_empty()) {
+        if !crate::out::json() && !std::io::stdin().is_terminal() {
+            return Err(
+                "nothing was loaded: pass --yes to load over a database without being asked".into(),
+            );
+        }
+        if !crate::apply::confirm("Load it?") {
+            say!("Nothing was changed.");
+            return Ok(());
+        }
+    }
+    let (Some(db), false) = (database, over.is_empty()) else {
+        return load(name, file, database);
+    };
+    let before = crate::snapshot::before_restore(name, db).map_err(|e| {
+        format!("couldn't keep a snapshot of {db} first, so nothing was loaded: {e}")
+    })?;
+    say!("Kept a snapshot of {db} first: {}.", before.display());
+    load(name, file, database).map_err(|e| match replace(name, db, &before) {
+        Ok(()) => format!("{} couldn't be loaded, so {db} is as it was before: {e}", file.display()),
+        Err(again) => format!(
+            "{} couldn't be loaded, and {db} couldn't be put back either; what it held is in {}: {e}\n{again}",
+            file.display(),
+            before.display()
+        ),
+    })
+}
+
+/// Loads `file`, over what is there: the caller has asked and kept what was there.
+fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
     let (record, provider, dirs) = running(name)?;
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let input = File::open(file).map_err(unreadable)?;

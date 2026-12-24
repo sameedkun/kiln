@@ -583,6 +583,9 @@ enum DbAction {
         file: PathBuf,
         /// The database to load it into.
         database: Option<String>,
+        /// Do not ask before loading over a database that is already there.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -1279,7 +1282,17 @@ fn changes_state(command: &Command) -> bool {
             | Command::Requests { .. }
             | Command::Updates { action: None }
             | Command::Db {
-                action: Some(DbAction::List { .. } | DbAction::Snapshots { .. }),
+                // None is the client: a session can last hours, and changes nothing of Kiln's.
+                // Dumps and snapshots only read, and a big database takes minutes. The rest takes the lock, so that nothing stops the server
+                // under a database being loaded (I-115).
+                action: None
+                    | Some(
+                        DbAction::List { .. }
+                            | DbAction::Snapshots { .. }
+                            | DbAction::Dump { .. }
+                            | DbAction::Snapshot { .. }
+                            | DbAction::SnapshotDue
+                    ),
                 ..
             }
             | Command::Tinker { .. }
@@ -1333,8 +1346,6 @@ fn changes_state(command: &Command) -> bool {
                     | ServiceAction::Logs { .. }
                     | ServiceAction::Updates
             }
-            // A client session can last hours and changes nothing of Kiln's.
-            | Command::Db { .. }
     )
 }
 
@@ -1518,9 +1529,10 @@ fn run_db(
                 name,
                 file,
                 database,
+                yes,
             }),
             _,
-        ) => dump::restore(&name, &file, database.as_deref()),
+        ) => dump::restore(&name, &file, database.as_deref(), yes),
         (Some(DbAction::List { name }), _) => dump::list(&name),
         (Some(DbAction::Snapshot { name, database }), _) => snapshot::snapshot(&name, &database),
         (Some(DbAction::Snapshots { name }), _) => snapshot::list(&name),
@@ -1897,6 +1909,38 @@ mod tests {
         match cli.command {
             Command::Run { list, command, .. } => (cli.json, list, command),
             other => panic!("{args:?} parsed as {other:?}"),
+        }
+    }
+
+    /// Loading, rolling back and dropping hold the lock, so nothing stops the server under them
+    /// (I-115); reading, and a client left open for hours, don't.
+    #[test]
+    fn a_database_being_changed_holds_the_change_lock() {
+        let locks = |args: &[&str]| {
+            changes_state(
+                &Cli::try_parse_from(std::iter::once("kiln").chain(args.iter().copied()))
+                    .unwrap()
+                    .command,
+            )
+        };
+        for args in [
+            &["db", "restore", "mysql-9.7", "a.sql", "shop"][..],
+            &["db", "rollback", "mysql-9.7", "x.sql"],
+            &["db", "drop", "mysql-9.7", "shop"],
+            &["db", "create", "mysql-9.7", "shop"],
+            &["db", "keep", "mysql-9.7", "x.sql"],
+        ] {
+            assert!(locks(args), "{args:?}");
+        }
+        for args in [
+            &["db", "mysql-9.7", "shop"][..],
+            &["db", "list", "mysql-9.7"],
+            &["db", "snapshots", "mysql-9.7"],
+            &["db", "dump", "mysql-9.7"],
+            &["db", "snapshot", "mysql-9.7", "shop"],
+            &["db", "snapshot-due"],
+        ] {
+            assert!(!locks(args), "{args:?}");
         }
     }
 

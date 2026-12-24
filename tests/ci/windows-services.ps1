@@ -1649,6 +1649,21 @@ Check 'kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the sam
     $copy = Client 'mysql-8.4' 'shop_copy' 'SELECT COUNT(*) FROM migrations;'
     if ($copy -ne $original -or $copy -notmatch '[1-9]') { throw "original:`n$original`ncopy:`n$copy" }
 }
+Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
+    $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter 'databases-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $test) { throw 'it was not built: cargo test --workspace --test databases --no-run' }
+    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
+    $out = & $test.FullName --ignored 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') { throw $out }
+}
+Check 'kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it' {
+    $out = '' | & $Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -eq 0 -or $out -notmatch '--yes') { throw "it didn't refuse:`n$out" }
+    Expect 'before-restore' (Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy --yes)
+    Expect '--before-restore.sql' (Kiln db snapshots mysql-8.4)
+}
 Check 'PostgreSQL: pg_dump kiln_ci, restored as kiln_copy' {
     Kiln db dump postgres-18 kiln_ci --output "$dumps\kiln_ci.sql" | Out-Null
     Kiln db restore postgres-18 "$dumps\kiln_ci.sql" kiln_copy | Out-Null

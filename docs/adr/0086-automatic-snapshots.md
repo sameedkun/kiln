@@ -25,7 +25,7 @@ keep one past it.
    | Kind | Name |
    |---|---|
    | taken by the user | `<db>--<time>.sql`, as before |
-   | automatic | `<db>--<time>--<reason>.sql`; the reason is `before-switch`, `before-migrate`, `before-drop`, `before-rollback` or `daily` |
+   | automatic | `<db>--<time>--<reason>.sql`; the reason is `before-switch`, `before-migrate`, `before-drop`, `before-rollback`, `before-restore`, `before-update` or `daily` |
    | kept | `<db>--<time>--kept.sql` |
 
 2. **Before risky steps**, while the setting `snapshots.auto` is on (the default), Kiln
@@ -38,6 +38,8 @@ keep one past it.
    | `kiln run <site> artisan migrate…` (not `migrate:status`), `db:wipe` or `db:seed` | a warning; the command goes on |
    | `kiln db drop` | nothing is dropped, and Kiln says why |
    | `kiln db rollback` (it already kept one; now it's `before-rollback`) | nothing is rolled back |
+   | `kiln db restore` over a database that holds data ([I-116](../issues.md#i-116)), whatever `snapshots.auto` says | nothing is loaded |
+   | `kiln service update`: every database on the instance ([I-120](../issues.md#i-120)) | it isn't updated |
 
    The command says which snapshot it took, so the user knows what to roll back to.
 3. **Daily**, while `snapshots.daily` is on (off by default):
