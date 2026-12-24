@@ -332,8 +332,19 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
     // Readable before anything is asked.
     File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
     let over = in_the_way(name, database)?;
+    // A preview event, not only words: without one the app takes it that nothing changes.
+    if crate::out::json() {
+        crate::out::preview(&kiln_ops::Preview {
+            summary: format!("Load {} into {name}", file.display()),
+            changes: vec![kiln_ops::Change {
+                target: database.unwrap_or("every database in the file").to_owned(),
+                before: (!over.is_empty()).then(|| format!("what {} holds now", over.join(", "))),
+                after: Some("each table in the file, as the file has it".into()),
+            }],
+        });
+    }
     match (database, over.is_empty()) {
-        (_, true) => say!("{} is loaded into {name}.", file.display()),
+        (_, true) => {}
         (Some(db), false) => say!(
             "{db} on {name} already holds data. Loading {} replaces every table the file has. Kiln keeps a snapshot of {db} first.",
             file.display()

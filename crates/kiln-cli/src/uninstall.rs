@@ -147,7 +147,13 @@ fn build_plan() -> Result<Plan, String> {
     let store = crate::web::open_store().map_err(|e| {
         format!(
             "Kiln can't read its own record of what it changed on this PC: {e}\n\
-             Nothing was changed. If a newer Kiln made it, install that version and uninstall with it."
+             Nothing was changed. If a newer Kiln made it, install that version and uninstall with it.\n\
+             If it is damaged, rename {} and uninstall again: Kiln's folders go, but its certificate, \
+             site names and PATH entries stay for you to remove, as nothing says any more what they were.",
+            kiln_state::default_state_dir()
+                .unwrap_or_default()
+                .join(kiln_state::DB_FILE)
+                .display()
         )
     })?;
     {

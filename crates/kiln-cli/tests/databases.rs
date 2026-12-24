@@ -1,10 +1,11 @@
 //! `kiln db` with the real binary on a real, throwaway `MySQL`, in a sandbox with its own
-//! APPDATA and LOCALAPPDATA. It needs `MySQL`'s programs, so it runs only where
-//! `KILN_TEST_MYSQL` names a folder with `bin\mysqld` in it (Kiln's own install will do):
+//! APPDATA and LOCALAPPDATA. It needs `MySQL`'s programs, so these tests are ignored unless asked
+//! for, with `KILN_TEST_MYSQL` naming a folder with `bin\mysqld` in it (Kiln's own will do). The
+//! Scenario runs them on CI:
 //!
 //! ```powershell
 //! $env:KILN_TEST_MYSQL = "$env:LOCALAPPDATA\Kiln\services\bin\mysql\9.7.4"
-//! cargo test -p kiln-cli --test databases
+//! cargo test -p kiln-cli --test databases -- --ignored
 //! ```
 //!
 //! Every other case, and `MariaDB` and `PostgreSQL`, are in `tests/ci/windows-services.ps1`.
@@ -16,10 +17,9 @@ mod mysql;
 use mysql::Server;
 
 #[test]
+#[ignore = "needs MySQL: see the top of this file"]
 fn a_restore_asks_before_it_replaces_and_puts_back_what_was_there() {
-    let Some(server) = Server::start("db") else {
-        return;
-    };
+    let server = Server::start("db");
     server.sql(
         "CREATE DATABASE shop; CREATE TABLE shop.users (id INT PRIMARY KEY, name TEXT);
          INSERT INTO shop.users VALUES (1, 'old');",
@@ -36,6 +36,7 @@ fn a_restore_asks_before_it_replaces_and_puts_back_what_was_there() {
     for database in ["shop", "fresh"] {
         let (_, out) = server.kiln(&["--json", "db", "restore", "db", old, database]);
         assert!(out.contains("needs_confirmation"), "{out}");
+        assert!(out.contains(r#""type":"preview""#), "{out}");
     }
     assert_eq!(server.sql("SELECT name FROM shop.users"), "new");
     assert!(!server.sql("SHOW DATABASES").contains("fresh"));

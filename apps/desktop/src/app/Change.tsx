@@ -62,7 +62,9 @@ export function progressText(e: JobEvent): string {
 
 /** Whether a preview's lines change nothing: every before is its after (or there is none). */
 export function changesNothing(events: JobEvent[]): boolean {
-  return events.filter((e) => e.type === "preview").every((e) => (e.changes ?? []).every((c) => c.before === c.after));
+  const previews = events.filter((e) => e.type === "preview");
+  // A command that asks without a preview still means to change something: never skip its question.
+  return previews.length > 0 && previews.every((e) => (e.changes ?? []).every((c) => c.before === c.after));
 }
 
 /** What a preview that changes nothing found, in its own words, for the toast in place of a dialog. */

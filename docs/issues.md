@@ -1636,7 +1636,8 @@ commits and PRs.
   database client covered every `kiln db` command, rollback, restore and drop among them.
 - **Effect:** a restart or update of the service during a rollback stopped the server between
   the drop and the load. The snapshot taken before survived; the database didn't.
-- **Fix:** only the client, `list`, `snapshots` and `dump` go without the lock.
+- **Fix:** only what reads goes without the lock: the client, `list`, `snapshots`, `dump` and
+  `snapshot`.
 - **Left as is:** `kiln shutdown` and `kiln uninstall` don't wait for the lock.
 
 ### I-116: restoring a dump replaced a database without asking (fixed)
@@ -1645,7 +1646,8 @@ commits and PRs.
   database that was there with no question, in the app too. A file that failed half way left
   a mix of the two.
 - **Fix:** over data it asks (`--yes` skips the question), keeps a `before-restore` snapshot, and
-  puts it back if the file doesn't load. The app shows what would be replaced first.
+  puts it back if the file doesn't load. The app shows what would be replaced first, and no
+  longer takes a question without a preview for a change of nothing.
 - **For scripts:** `kiln db restore` into a database that holds data needs `--yes` now, and fails
   without it. Into a new or empty one, nothing changed.
 - **Left as is:** a dump of the whole server asks, but gets no snapshots.
@@ -1655,7 +1657,8 @@ commits and PRs.
 - **Cause:** a state database that was damaged, or made by a newer Kiln, counted as an empty one.
 - **Effect:** the plan said nothing was in effect, then deleted the record of it. The trusted
   certificate authority, the names and PATH stayed, with nothing left to undo them by.
-- **Fix:** uninstall stops before it changes anything, and says why.
+- **Fix:** uninstall stops before it changes anything, and says why, and how to uninstall without
+  the record when it is damaged.
 
 ### I-118: uninstall deleted database snapshots without saying so (fixed)
 

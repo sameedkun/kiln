@@ -1283,13 +1283,15 @@ fn changes_state(command: &Command) -> bool {
             | Command::Updates { action: None }
             | Command::Db {
                 // None is the client: a session can last hours, and changes nothing of Kiln's.
-                // A dump only reads. The rest takes the lock, so that nothing stops the server
+                // Dumps and snapshots only read, and a big database takes minutes. The rest takes the lock, so that nothing stops the server
                 // under a database being loaded (I-115).
                 action: None
                     | Some(
                         DbAction::List { .. }
                             | DbAction::Snapshots { .. }
                             | DbAction::Dump { .. }
+                            | DbAction::Snapshot { .. }
+                            | DbAction::SnapshotDue
                     ),
                 ..
             }
@@ -1926,9 +1928,7 @@ mod tests {
             &["db", "rollback", "mysql-9.7", "x.sql"],
             &["db", "drop", "mysql-9.7", "shop"],
             &["db", "create", "mysql-9.7", "shop"],
-            &["db", "snapshot", "mysql-9.7", "shop"],
             &["db", "keep", "mysql-9.7", "x.sql"],
-            &["db", "snapshot-due"],
         ] {
             assert!(locks(args), "{args:?}");
         }
@@ -1937,6 +1937,8 @@ mod tests {
             &["db", "list", "mysql-9.7"],
             &["db", "snapshots", "mysql-9.7"],
             &["db", "dump", "mysql-9.7"],
+            &["db", "snapshot", "mysql-9.7", "shop"],
+            &["db", "snapshot-due"],
         ] {
             assert!(!locks(args), "{args:?}");
         }

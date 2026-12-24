@@ -83,6 +83,8 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --workspace --bins --locked
+      # Run by the scenario, once it has a MySQL.
+      - run: cargo test --workspace --test databases --no-run --locked
       - name: scenario
         shell: powershell
         run: tests\ci\windows-services.ps1 -Kiln "$pwd\target\debug\kiln.exe" -Uninstall ${{ matrix.uninstall }}

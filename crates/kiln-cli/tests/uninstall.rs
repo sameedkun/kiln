@@ -175,6 +175,11 @@ fn a_state_kiln_cant_read_stops_uninstall_before_it_changes_anything() {
         "not a database"
     );
     assert!(sandbox.local().join(r"Kiln\downloads\x.zip").is_file());
+    // The way out it names: a damaged record must not keep Kiln on a PC for good.
+    let state = sandbox.roaming().join("Kiln");
+    kiln_sys::rename_replace(&state.join("state.db"), &state.join("state.broken")).unwrap();
+    let (ok, out) = sandbox.kiln(&["uninstall", "--yes"]);
+    assert!(ok && !state.exists(), "{out}");
 }
 
 /// Snapshots are the user's work as much as the databases are (I-118).

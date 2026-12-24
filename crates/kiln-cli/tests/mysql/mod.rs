@@ -13,13 +13,11 @@ pub struct Server {
 }
 
 impl Server {
-    /// A new, empty server that `kiln` in the sandbox has attached as `name`; `None`, and the
-    /// test passes without checking anything, where there is no `MySQL` to run.
-    pub fn start(name: &str) -> Option<Self> {
-        let Some(bin) = std::env::var_os("KILN_TEST_MYSQL").map(PathBuf::from) else {
-            eprintln!("skipped: KILN_TEST_MYSQL isn't set");
-            return None;
-        };
+    /// A new, empty server that `kiln` in the sandbox has attached as `name`.
+    pub fn start(name: &str) -> Self {
+        let bin = std::env::var_os("KILN_TEST_MYSQL").expect("KILN_TEST_MYSQL isn't set");
+        // Components joined again: `mklink` takes a forward slash for an option.
+        let bin: PathBuf = Path::new(&bin).components().collect();
         let dir = tempfile::tempdir().unwrap();
         let (port, child) = serve(&bin, &dir.path().join(name));
         let server = Self {
@@ -39,7 +37,7 @@ impl Server {
             "--bin",
             server.bin.to_str().unwrap(),
         ]);
-        Some(server)
+        server
     }
 
     pub fn root(&self) -> &Path {
