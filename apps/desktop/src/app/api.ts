@@ -35,6 +35,8 @@ export interface Site {
   domain?: boolean;
   /** A main site's other names, and where each is kept (ADR 0083 §3). */
   aliases?: { host: string; from: "kiln" | "kiln.toml" }[];
+  /** A database tool Kiln serves (ADR 0043), not a project: `phpmyadmin`, shown as "phpMyAdmin". */
+  tool?: { name: string; display: string } | null;
   framework_version: string | null;
   node: { version: string | null; asked_by: string | null; asks_for: string | null; fell_back: boolean };
 }

@@ -168,6 +168,9 @@ Good to know:
 - **Snapshots:** a database service's **Snapshots** tab keeps copies to roll back to. In
   Settings, Kiln can also take one before risky steps, or every day. They're on this PC, so
   they don't replace a backup.
+- **MySQL's binary log is off.** It keeps a copy of every change for 30 days, which fills the
+  disk and which few projects need. If yours does (replication, or reading changes from the
+  log), add `log_bin=binlog` under **Edit settings…** on the service's page.
 
 ### Queue workers, scheduler, Vite and Stripe
 

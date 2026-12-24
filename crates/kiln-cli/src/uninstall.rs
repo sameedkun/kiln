@@ -89,7 +89,7 @@ pub fn check_folders(candidates: &[(PathBuf, u64)], projects: &[PathBuf]) -> Vec
 
 /// The real path of `path` (long names, resolved case, no `\\?\` prefix); `path` itself if it
 /// doesn't exist.
-fn canonical(path: &Path) -> PathBuf {
+pub(crate) fn canonical(path: &Path) -> PathBuf {
     match std::fs::canonicalize(path) {
         Ok(real) => {
             let text = real.to_string_lossy();

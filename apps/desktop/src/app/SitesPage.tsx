@@ -16,7 +16,7 @@ import { useHttpsByDefault, useRead } from "./hooks";
 import { WebStopped } from "./Home";
 import { NewSiteDialog } from "./NewSiteDialog";
 
-const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(140px,1fr) 112px";
+const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(0,1fr) 112px";
 
 /** Every site but another name of one: an alias shows under its main site's row (the third
  * run's point 15), unless its main site isn't in the list. */
@@ -24,6 +24,11 @@ export function mainSites(sites: Site[]): Site[] {
   const named = new Set(sites.flatMap((s) => (s.aliases ?? []).map((a) => a.host)));
   return sites.filter((s) => s.source !== "alias" || !(named.has(s.host) || sites.some((m) => m.host === s.alias_of)));
 }
+
+/** The projects among them: phpMyAdmin and Adminer are served as sites too, but belong with
+ * the proxies, as Kiln's other tools do (ADR 0043). */
+export const projectSites = (sites: Site[]) => mainSites(sites).filter((s) => !s.tool);
+export const toolSites = (sites: Site[]) => sites.filter((s) => s.tool);
 
 /** The framework's id: the CLI's own name for it, or the driver's for an older `kiln`. */
 export const frameworkId = (site: Site) => site.framework ?? site.driver;
@@ -44,6 +49,8 @@ export function framework(site: Site): string {
   return site.framework_version ? `${name} ${site.framework_version.split(".").slice(0, 2).join(".")}` : name;
 }
 
+const phpLabel = (s: Site) => (s.php?.version ? `PHP ${s.php.version.split(".").slice(0, 2).join(".")}` : s.php ? "no PHP" : "—");
+
 const lockIcon = (secure: boolean) => (
   <LockClosed12Regular aria-label={secure ? "HTTPS" : undefined} aria-hidden={secure ? undefined : true} className={`shrink-0 text-text-3 ${secure ? "" : "invisible"}`} />
 );
@@ -62,13 +69,14 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
 
   const match = (text: string) => text.toLowerCase().includes(filter.trim().toLowerCase());
   // A site's other names find it too.
-  const matching = mainSites(sites.data?.sites ?? []).filter(
+  const matching = projectSites(sites.data?.sites ?? []).filter(
     (s) => match(s.host) || match(framework(s)) || (s.group ? match(s.group) : false) || (s.aliases ?? []).some((a) => match(a.host)),
   );
   // Sites in a group are shown in its section, above the parked and linked ones (ADR 0074).
   const groupNames = [...new Set(matching.flatMap((s) => (s.group ? [s.group] : [])))].sort((a, b) => a.localeCompare(b));
   const shown = matching.filter((s) => !s.group);
   const proxies = (sites.data?.proxies ?? []).filter((p) => match(p.host));
+  const tools = toolSites(sites.data?.sites ?? []).filter((s) => match(s.host) || match(s.tool!.display));
   const total = mainSites(sites.data?.sites ?? []).length + (sites.data?.proxies.length ?? 0);
 
   const link = async () => {
@@ -146,8 +154,44 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       <Detail>
         <Tag>{framework(s)}</Tag>
       </Detail>
-      <Detail>{s.php?.version ? `PHP ${s.php.version.split(".").slice(0, 2).join(".")}` : s.php ? "no PHP" : "—"}</Detail>
+      <Detail>{phpLabel(s)}</Detail>
       <Detail>{s.node.version ? `Node ${s.node.version.split(".")[0]}` : "—"}</Detail>
+      <Detail>{s.in_hosts ? "" : "not found by name"}</Detail>
+    </Row>
+  );
+
+  const toolRow = (s: Site) => (
+    <Row
+      key={s.host}
+      columns={cols}
+      actions={
+        <>
+          <Button variant="quiet" aria-label={`Open ${s.host}`} icon={<Open16Regular />} onClick={() => open(s.host)} />
+          <Button
+            variant="quiet"
+            aria-label={`Remove ${s.host}`}
+            icon={<Delete16Regular />}
+            onClick={() =>
+              ask(
+                `Remove ${s.tool!.display}?`,
+                `Kiln stops serving ${s.host} and deletes its copy of ${s.tool!.display}. Your databases stay as they are. You can add it again from a database service's page.`,
+                "Remove",
+                ["tool", "remove", s.tool!.name],
+                `Removed ${s.tool!.display}.`,
+              )
+            }
+          />
+        </>
+      }
+    >
+      <RowName before={lockIcon(s.secure)} sub={<span className="font-sans">{s.tool!.display}</span>} mono>
+        {s.host}
+      </RowName>
+      <Detail>
+        <Tag>tool</Tag>
+      </Detail>
+      <Detail>{phpLabel(s)}</Detail>
+      <Detail>—</Detail>
       <Detail>{s.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
@@ -245,8 +289,9 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
           {shown.filter((s) => s.source !== "parked").map(siteRow)}
         </Section>
       )}
-      {proxies.length > 0 && (
-        <Section title="Proxies and tools" meta="served by Kiln, run by something else">
+      {tools.length + proxies.length > 0 && (
+        <Section title="Proxies and tools" meta="served by Kiln, but not projects">
+          {tools.map(toolRow)}
           {proxies.map(proxyRow)}
         </Section>
       )}

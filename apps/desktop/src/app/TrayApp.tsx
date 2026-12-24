@@ -45,12 +45,15 @@ export function TrayApp() {
   // The services; a site's processes are on its page (ADR 0092 §4).
   const instances = all.filter((i) => !isDevProcess(i));
   const shownSites: TraySite[] = [
-    ...(sites.data?.sites.filter((s) => s.source !== "alias") ?? []).slice(0, 6).map((s) => ({
+    ...(sites.data?.sites.filter((s) => s.source !== "alias" && !s.tool) ?? []).slice(0, 6).map((s) => ({
       name: s.host,
       secure: s.secure,
       detail: s.php?.version ? `PHP ${s.php.version.split(".").slice(0, 2).join(".")}` : s.driver,
     })),
-    ...(sites.data?.proxies ?? []).slice(0, 2).map((p) => ({ name: p.host, secure: p.url.startsWith("https"), detail: "proxy" })),
+    ...[
+      ...(sites.data?.sites ?? []).filter((s) => s.tool).map((s) => ({ name: s.host, secure: s.secure, detail: s.tool!.display })),
+      ...(sites.data?.proxies ?? []).map((p) => ({ name: p.host, secure: p.url.startsWith("https"), detail: "proxy" })),
+    ].slice(0, 2),
   ];
   const shownServices: TrayService[] = instances.map((i) => ({ id: i.name, name: i.name, state: serviceState(i), port: mainPort(i) }));
   const summary =

@@ -124,6 +124,12 @@ Check 'service add mariadb --version 11.8: beside it, on another port' {
     Expect 'running as mariadb-11.8' $out
     if ((PortOf $out 'mysql') -eq $script:mysqlPort) { throw "same port as mysql-8.4:`n$out" }
 }
+Check 'neither keeps a binary log (I-114)' {
+    foreach ($name in 'mysql-8.4', 'mariadb-11.8') {
+        $value = Sql $name 'SELECT CONCAT(''log_bin='', @@GLOBAL.log_bin);'
+        if ($value -notmatch 'log_bin=(0|OFF)') { throw "${name}: $value" }
+    }
+}
 Check 'only loopback listens on their ports (no X plugin on 33060)' {
     $ours = (Kiln service list) -split "`n" | ForEach-Object { [regex]::Match($_, '127\.0\.0\.1:(\d+)').Groups[1].Value } | Where-Object { $_ }
     $wide = Get-NetTCPConnection -State Listen | Where-Object {
@@ -214,6 +220,13 @@ Check 'tool add adminer: from GitHub, served as adminer.test' {
     $out = Kiln tool add adminer
     $script:adminer = [regex]::Match($out, 'URL: (\S+)').Groups[1].Value
     if (-not $script:adminer) { throw "no URL in:`n$out" }
+}
+Check 'both are listed as tools, not projects, so the app shows them with the proxies' {
+    $sites = (@(& $Kiln --json sites) | Select-Object -Last 1 | ConvertFrom-Json).data.sites
+    foreach ($pair in ('pma.test', 'phpmyadmin'), ('adminer.test', 'adminer')) {
+        $site = $sites | Where-Object { $_.host -eq $pair[0] }
+        if ($site.tool.name -ne $pair[1]) { throw "$($pair[0]): $($site | ConvertTo-Json -Depth 4)" }
+    }
 }
 # The hosts file isn't touched in CI: curl resolves the sites' names to 127.0.0.1 itself.
 $jar = Join-Path $dir 'cookies.txt'
@@ -1687,8 +1700,10 @@ Check 'kiln db snapshot and rollback (ADR 0079): a table deleted after the snaps
 Check 'rollback with GTIDs on, as in MySQL 9.7 (I-112): a new snapshot, one from an older Kiln, and one that does not load' {
     $work = Join-Path $env:RUNNER_TEMP 'kiln-gtid'
     New-Item -ItemType Directory -Force $work | Out-Null
-    [IO.File]::WriteAllText((Join-Path $work 'my.cnf'), "[mysqld]`ngtid_mode=ON`nenforce_gtid_consistency=ON`n")
+    [IO.File]::WriteAllText((Join-Path $work 'my.cnf'), "[mysqld]`ngtid_mode=ON`nenforce_gtid_consistency=ON`nlog_bin=binlog`n")
     [IO.File]::WriteAllText((Join-Path $work 'none.cnf'), "[mysqld]`n")
+    # Only the binary log numbers transactions, and Kiln keeps it off (I-114): this also shows
+    # that the user's own settings turn it on.
     Kiln config save service:mysql-8.4 --from (Join-Path $work 'my.cnf') --yes | Out-Null
     try {
         Kiln db create mysql-8.4 kiln_gtid | Out-Null

@@ -467,6 +467,41 @@ describe("site groups (ADR 0074)", () => {
     expect(screen.getByRole("region", { name: "Linked" }).textContent).toContain("shop.test");
   });
 
+  it("lists phpMyAdmin and Adminer with the proxies, not as linked projects, and removes them as tools", async () => {
+    const site = (host: string, tool: { name: string; display: string } | null) => ({
+      host,
+      url: `http://${host}`,
+      driver: "php",
+      document_root: `D:/x/${host}`,
+      secure: false,
+      source: "link",
+      parked_in: null,
+      php: { version: "8.5.1", pinned: null, from_project: false, fell_back: false },
+      in_hosts: true,
+      project: `D:/x/${host}`,
+      framework_version: null,
+      group: null,
+      tool,
+      node: { version: "25.0.0", asked_by: null, asks_for: null, fell_back: false },
+    });
+    answers["sites.list"] = () => ({
+      parked: [],
+      sites: [site("shop.test", null), site("pma.test", { name: "phpmyadmin", display: "phpMyAdmin" }), site("adminer.test", { name: "adminer", display: "Adminer" })],
+      proxies: [{ host: "pgadmin.test", url: "http://pgadmin.test", target: "127.0.0.1:5050", in_hosts: true }],
+      skipped: [],
+      warnings: [],
+    });
+    shell(<SitesPage go={() => {}} />);
+    const linked = await screen.findByRole("region", { name: "Linked" });
+    expect(linked.textContent).toContain("shop.test");
+    expect(linked.textContent).not.toMatch(/pma|adminer/);
+    const tools = screen.getByRole("region", { name: "Proxies and tools" });
+    for (const name of ["pma.test", "phpMyAdmin", "adminer.test", "Adminer", "pgadmin.test"]) expect(tools.textContent).toContain(name);
+    expect(tools.textContent).not.toContain("Node");
+    await userEvent.click(screen.getByRole("button", { name: "Remove pma.test" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("Your databases stay as they are");
+  });
+
   it("takes plain names only", () => {
     expect(groupName(" Acme Corp ")).toBe("Acme Corp");
     expect(groupName("orbit-labs_2.0")).toBe("orbit-labs_2.0");

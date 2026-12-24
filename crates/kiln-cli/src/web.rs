@@ -1149,6 +1149,9 @@ fn sites_data(
         .setting(kiln_runtime::node::DEFAULT_KEY)
         .map_err(|e| e.to_string())?;
     let groups = crate::groups::groups(store);
+    let tools = crate::tool::tools_dir()
+        .ok()
+        .map(|dir| crate::uninstall::canonical(&dir));
     let lan = lan_shares(store);
     let lan_ip = if lan.is_empty() { None } else { lan_ip() };
     // Each main site's other names, and where each is kept (ADR 0083 §3).
@@ -1198,6 +1201,11 @@ fn sites_data(
                 "framework": framework_of(site.driver, &site.project).0,
                 "git_branch": git_branch(&site.project),
                 "group": groups.get(host),
+                // phpMyAdmin or Adminer (ADR 0043): served like a site, but not a project.
+                "tool": tools
+                    .as_ref()
+                    .and_then(|dir| kiln_services::tools::served_from(dir, &crate::uninstall::canonical(&site.project)))
+                    .map(|t| json!({"name": t.name, "display": t.display})),
                 // While shared on the LAN (ADR 0076 §4).
                 "lan_url": lan.get(host).and_then(|port| lan_ip.map(|ip| format!("http://{ip}:{port}"))),
                 "framework_version": framework_version(site.driver, &site.project),

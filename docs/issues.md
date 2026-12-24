@@ -1611,3 +1611,20 @@ commits and PRs.
 - **Outside Kiln:** PostgreSQL's download host refused one runner (403), once.
 - **Open:** a person who shares a site at such a time gets an address that doesn't open for
   minutes, and Kiln doesn't say why. It could wait for the name, or say it isn't there yet.
+
+### I-114: MySQL kept a copy of every write for 30 days (fixed)
+
+- **Found:** the user's PC, 2026-12-24: about 800 MB of `binlog.*` files in MySQL's data folder
+  after three databases were loaded and deleted again.
+- **Cause:** MySQL turns its binary log on by default and keeps it for 30 days. It serves
+  replication and recovery to a point in time. Kiln's rollback uses snapshots, not the log.
+- **Fix:** Kiln's config has `disable-log-bin`, before the user's own settings, so
+  `log_bin=binlog` there turns it on. It applies at each instance's next start. MariaDB's log
+  is off by default.
+- **Checked by hand** on MySQL 9.7.4: a new data folder, the log turned on by the user's file,
+  a `skip-log-bin` already in that file, and a server killed during writes with the log on,
+  then started with it off.
+- **Left as is:** log files from before stay in the data folder. Kiln doesn't delete them; with
+  the log off MySQL doesn't use them.
+- **Also:** without the log, MySQL gives transactions no numbers (GTIDs), so the check of
+  [I-112](#i-112) turns it on.
