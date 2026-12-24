@@ -39,6 +39,7 @@ jobs:
       - name: write the manifests
         shell: powershell
         env:
+          GH_TOKEN: ${{ github.token }}
           VERSION: ${{ steps.version.outputs.version }}
         run: scripts\winget.ps1 -Version $env:VERSION
       - name: validate and install

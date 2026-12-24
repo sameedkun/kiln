@@ -26,7 +26,9 @@ Invoke-WebRequest "$url.sha256" -OutFile "$setup.sha256" -UseBasicParsing
 $hash = (Get-FileHash $setup -Algorithm SHA256).Hash
 $says = ((Get-Content "$setup.sha256" -Raw).Trim() -split '\s+')[0]
 if ($hash -ne $says) { throw "the setup's SHA-256 is $hash, the release says $says" }
-$release = Invoke-RestMethod "https://api.github.com/repos/sameedkun/kiln/releases/tags/v$Version" -UseBasicParsing
+# With a token on CI: without one, GitHub's API answers 60 questions an hour per address.
+$headers = if ($env:GH_TOKEN) { @{ Authorization = "Bearer $env:GH_TOKEN" } } else { @{} }
+$release = Invoke-RestMethod "https://api.github.com/repos/sameedkun/kiln/releases/tags/v$Version" -Headers $headers -UseBasicParsing
 $date = ([datetime] $release.published_at).ToUniversalTime().ToString('yyyy-MM-dd')
 
 function Write-Manifest([string] $file, [string] $type, [string] $body) {
