@@ -204,7 +204,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
 
 /** A dialog whose main button runs one job, then closes. */
 /** `kiln service attach`'s arguments; the password goes staged, never as one (ADR 0091). */
-export function attachArgs(a: { kind: string; port: string; name: string; user: string; bin: string }, staged: string | null): string[] {
+export function attachArgs(a: { kind: string; port: string; name: string; user: string }, staged: string | null): string[] {
   return [
     "service",
     "attach",
@@ -214,14 +214,13 @@ export function attachArgs(a: { kind: string; port: string; name: string; user: 
     ...(a.name.trim() ? ["--name", a.name.trim()] : []),
     ...(a.user.trim() ? ["--user", a.user.trim()] : []),
     ...(staged ? ["--password-staged", staged] : []),
-    ...(a.bin.trim() ? ["--bin", a.bin.trim()] : []),
   ];
 }
 
 // A server Kiln doesn't run, attached (ADR 0091): Herd's or XAMPP's database, a Windows service.
 function AttachDialog({ onClose }: { onClose: () => void }) {
   const { run } = useChanges();
-  const [a, setA] = useState({ kind: "mysql", port: "3306", name: "", user: "", bin: "" });
+  const [a, setA] = useState({ kind: "mysql", port: "3306", name: "", user: "" });
   const [password, setPassword] = useState("");
   const port = Number(a.port);
   const ready = Number.isInteger(port) && port > 0 && port < 65536;
@@ -251,7 +250,6 @@ function AttachDialog({ onClose }: { onClose: () => void }) {
         <TextField label="Port on 127.0.0.1" value={a.port} onChange={(e) => setA({ ...a, port: e.target.value })} error={a.port && !ready ? "A port, 1 to 65535." : undefined} />
         <TextField label="User" placeholder={a.kind === "postgres" ? "postgres" : "root"} value={a.user} onChange={(e) => setA({ ...a, user: e.target.value })} />
         <TextField label="Password" type="password" placeholder="none" value={password} onChange={(e) => setPassword(e.target.value)} />
-        <TextField label="Its install folder (optional)" mono placeholder="C:\xampp\mysql" value={a.bin} onChange={(e) => setA({ ...a, bin: e.target.value })} hint="The folder with bin\ in it, for its own tools. Empty: one of Kiln's own installs of that kind." />
         <TextField label="Name in Kiln (optional)" placeholder={`${a.kind}-${a.port}`} value={a.name} onChange={(e) => setA({ ...a, name: e.target.value })} />
       </div>
     </JobDialog>

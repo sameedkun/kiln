@@ -1829,6 +1829,32 @@ Check 'a server Kiln doesn''t run (ADR 0091): attached by port, its databases li
         $global:LASTEXITCODE = 0
         Expect "isn't run by Kiln" $refused
         if ($server.HasExited) { throw 'Kiln stopped the server it does not run' }
+        # Copied into Kiln's (ADR 0097). MariaDB 12's own collation isn't MySQL's: refused before
+        # anything is made. The rest goes to both, with a view of an account MySQL lacks.
+        Expect 'on port 3399' (Kiln migrate scan)
+        Client 'foreign' $null @'
+CREATE DATABASE kiln_new CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci;
+CREATE TABLE kiln_new.t (v VARCHAR(20));
+ALTER DATABASE kiln_foreign CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE kiln_foreign;
+CREATE TABLE t (id INT PRIMARY KEY, v VARCHAR(50), b BLOB) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+INSERT INTO t VALUES (1, 'it''s; (one)', 0x00FF1A), (2, NULL, '');
+CREATE USER app@localhost;
+CREATE DEFINER=app@localhost SQL SECURITY INVOKER VIEW named AS SELECT v FROM t WHERE v IS NOT NULL;
+'@ | Out-Null
+        foreach ($to in 'mariadb-11.8', 'mysql-8.4') {
+            $out = Kiln migrate databases foreign $to kiln_foreign --as copied --yes
+            Expect 'copied and verified: 1 table(s), 2 row(s)' $out
+            Expect 'one' (Client $to 'copied' 'SELECT v FROM named;')
+            $again = & $Kiln migrate databases foreign $to kiln_foreign --as copied --yes 2>&1 | Out-String
+            $code = $LASTEXITCODE
+            $global:LASTEXITCODE = 0
+            if ($code -eq 0 -or $again -notmatch 'already has a database called copied') { throw "copied over a database: $again" }
+        }
+        foreach ($to in 'mariadb-11.8', 'mysql-8.4') { Client $to $null 'DROP DATABASE copied;' | Out-Null }
+        $lacks = & $Kiln migrate databases foreign mysql-8.4 kiln_new --yes 2>&1 | Out-String
+        $global:LASTEXITCODE = 0
+        Expect 'uses the collation utf8mb4_uca1400_ai_ci' $lacks
         $wrong = & $Kiln service attach mariadb --port 3399 --name wrong --user nobody --password nope 2>&1 | Out-String
         $global:LASTEXITCODE = 0
         Expect "couldn't log in" $wrong
@@ -1843,6 +1869,22 @@ Check 'a server Kiln doesn''t run (ADR 0091): attached by port, its databases li
         # Kiln's own folder for it (its snapshot), which detach keeps.
         Remove-Item -Recurse -Force "$env:LOCALAPPDATA\Kiln\services\foreign" -ErrorAction SilentlyContinue
     }
+}
+Check 'kiln migrate databases (ADR 0097): PostgreSQL 17 to 18, checked; 18 to 17 refused' {
+    Client 'postgres-17' 'kiln_ci' @'
+CREATE TABLE people (id BIGSERIAL PRIMARY KEY, name TEXT, doc JSONB, raw BYTEA);
+INSERT INTO people (name, doc, raw) VALUES (E'tab\there\\', '{"a": 1}', '\x00ff'), (NULL, NULL, ''), ('last ', '[]', NULL);
+CREATE VIEW named AS SELECT name FROM people WHERE name IS NOT NULL;
+CREATE FUNCTION one() RETURNS int LANGUAGE sql AS 'SELECT 1';
+'@ | Out-Null
+    $out = Kiln migrate databases postgres-17 postgres-18 kiln_ci --as moved --yes
+    Expect 'copied and verified: 2 table(s)' $out
+    Client 'postgres-18' 'moved' "INSERT INTO people (name) VALUES ('new');" | Out-Null
+    Expect '4' (Client 'postgres-18' 'moved' 'SELECT MAX(id) FROM people;')
+    Client 'postgres-18' 'postgres' 'DROP DATABASE moved;' | Out-Null
+    $back = & $Kiln migrate databases postgres-18 postgres-17 --yes 2>&1 | Out-String
+    $global:LASTEXITCODE = 0
+    Expect 'only copy to the same version or a newer one' $back
 }
 Check 'kiln service updates (ADR 0090): every instance on Kiln''s pin; update and rollback say why they do nothing' {
     Expect 'Every service is on the patch Kiln pins' (Kiln service updates)

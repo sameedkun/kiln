@@ -2152,6 +2152,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "kiln-migrate"
+version = "0.1.3"
+dependencies = [
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "kiln-ops"
 version = "0.1.3"
 dependencies = [
@@ -2182,6 +2189,7 @@ name = "kiln-services"
 version = "0.1.3"
 dependencies = [
  "flate2",
+ "kiln-migrate",
  "kiln-sys",
  "lzma-rust2",
  "serde_json",

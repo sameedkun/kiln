@@ -101,6 +101,21 @@ fn kilns_bin(kind: &str) -> Option<PathBuf> {
     versions.pop()
 }
 
+/// The install folder of the server on `port`, from its running program, if it has the client and
+/// dump tools Kiln needs. They are the best ones to read it with: a newer client may not know an
+/// older server's way to log in (MySQL 9's has no `mysql_native_password`).
+fn its_own_bin(kind: &str, port: u16) -> Option<PathBuf> {
+    let provider = kiln_services::provider(kind)?;
+    let image = crate::coexist::Listeners::now().holder(port)?.image?;
+    let bin = image.parent()?.parent()?.to_owned();
+    let mut dirs = InstanceDirs::new(&bin, kind, VERSION, "own");
+    dirs.bin.clone_from(&bin);
+    let ports = BTreeMap::new();
+    let has = |launch: Option<kiln_services::Launch>| launch.is_some_and(|l| l.program.is_file());
+    (has(provider.client(&dirs, &ports, None)) && has(provider.dump(&dirs, &ports, None)))
+        .then_some(bin)
+}
+
 /// The folders and login Kiln's tools use for an attached server.
 ///
 /// # Errors
@@ -142,7 +157,8 @@ pub fn refuse(name: &str, what: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `kiln service attach <kind> --port <port> [--name] [--user] [--password] [--bin]`.
+/// `kiln service attach <kind> --port <port> [--name] [--user] [--password] [--bin]`. Without
+/// `--bin`, the server's own tools, found from its running program, else Kiln's.
 pub fn attach(
     kind: &str,
     port: u16,
@@ -202,7 +218,7 @@ pub fn attach(
         port,
         user: user.unwrap_or(default_user).to_owned(),
         password: password.unwrap_or_default().to_owned(),
-        bin,
+        bin: bin.or_else(|| its_own_bin(kind, port)),
     };
     // Kiln's tools reach it with that login before it's kept.
     let provider = crate::service::provider_of(kind)?;

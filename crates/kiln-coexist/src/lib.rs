@@ -9,6 +9,8 @@ use std::path::{Path, PathBuf};
 
 use kiln_platform::hosts::{BEGIN_MARKER, END_MARKER};
 
+pub mod dbngin;
+
 /// HTTP ports `kiln web start` tries, in order, when the user hasn't chosen one.
 pub const HTTP_PORTS: [u16; 5] = [80, 8080, 8000, 8081, 8888];
 /// HTTPS ports `kiln web start` tries, in order, when the user hasn't chosen one.
@@ -21,10 +23,17 @@ pub enum Tool {
     Xampp,
     Laragon,
     Wamp,
+    Dbngin,
 }
 
 impl Tool {
-    pub const ALL: [Self; 4] = [Self::Herd, Self::Xampp, Self::Laragon, Self::Wamp];
+    pub const ALL: [Self; 5] = [
+        Self::Herd,
+        Self::Xampp,
+        Self::Laragon,
+        Self::Wamp,
+        Self::Dbngin,
+    ];
 
     #[must_use]
     pub fn name(self) -> &'static str {
@@ -33,6 +42,7 @@ impl Tool {
             Self::Xampp => "XAMPP",
             Self::Laragon => "Laragon",
             Self::Wamp => "WampServer",
+            Self::Dbngin => "DBngin",
         }
     }
 
@@ -43,6 +53,7 @@ impl Tool {
             Self::Xampp => &["xampp"],
             Self::Laragon => &["laragon"],
             Self::Wamp => &["wamp64", "wamp"],
+            Self::Dbngin => &["com.tinyapp.dbngin"],
         }
     }
 
@@ -50,20 +61,21 @@ impl Tool {
     fn hosts_markers(self) -> Option<(&'static str, &'static str)> {
         match self {
             Self::Herd => Some(("# Herd generated Hosts", "# End Herd generated Hosts")),
-            Self::Xampp | Self::Laragon | Self::Wamp => None,
+            Self::Xampp | Self::Laragon | Self::Wamp | Self::Dbngin => None,
         }
     }
 }
 
 /// The well-known places a tool is installed, as `(tool, folder)`.
 ///
-/// `program_files` is `%ProgramFiles%`, `home` the user's profile folder and `system_drive`
-/// the root of `%SystemDrive%` (e.g. `C:\`).
+/// `program_files` is `%ProgramFiles%`, `home` the user's profile folder, `system_drive` the
+/// root of `%SystemDrive%` (e.g. `C:\`) and `local` is `%LOCALAPPDATA%`.
 #[must_use]
 pub fn known_locations(
     program_files: Option<&Path>,
     home: Option<&Path>,
     system_drive: Option<&Path>,
+    local: Option<&Path>,
 ) -> Vec<(Tool, PathBuf)> {
     let mut out = Vec::new();
     if let Some(dir) = program_files {
@@ -77,6 +89,9 @@ pub fn known_locations(
         out.push((Tool::Laragon, root.join("laragon")));
         out.push((Tool::Wamp, root.join("wamp64")));
         out.push((Tool::Wamp, root.join("wamp")));
+    }
+    if let Some(dir) = local {
+        out.push((Tool::Dbngin, dir.join(dbngin::FOLDER)));
     }
     out
 }
@@ -111,6 +126,7 @@ pub fn installed_here() -> Vec<(Tool, PathBuf)> {
         env_dir("ProgramFiles").as_deref(),
         env_dir("USERPROFILE").as_deref(),
         system_drive.as_deref(),
+        env_dir("LOCALAPPDATA").as_deref(),
     ))
 }
 
@@ -661,7 +677,7 @@ mod tests {
         let home = dir.path().join("home");
         std::fs::create_dir_all(home.join(".config").join("herd")).unwrap();
         std::fs::create_dir_all(dir.path().join("wamp")).unwrap();
-        let locations = known_locations(Some(&program_files), Some(&home), Some(dir.path()));
+        let locations = known_locations(Some(&program_files), Some(&home), Some(dir.path()), None);
         let found = installed(&locations);
         assert_eq!(
             found,

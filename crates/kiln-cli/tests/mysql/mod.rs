@@ -10,6 +10,8 @@ pub struct Server {
     bin: PathBuf,
     port: u16,
     child: Child,
+    /// Kiln's own server in the sandbox, if there is one.
+    kilns: Option<(u16, Child)>,
 }
 
 impl Server {
@@ -25,6 +27,7 @@ impl Server {
             bin,
             port,
             child,
+            kilns: None,
         };
         server.kiln_ok(&[
             "service",
@@ -38,6 +41,46 @@ impl Server {
             server.bin.to_str().unwrap(),
         ]);
         server
+    }
+
+    /// A second server, which `kiln` in the sandbox takes for its own service `name`.
+    pub fn with_kilns(mut self, name: &str) -> Self {
+        let local = self.root().join("Local").join("Kiln");
+        let bin = self.kilns_bin();
+        std::fs::create_dir_all(bin.parent().unwrap()).unwrap();
+        // A junction to the programs: they are 300 MB. Taken away first in `drop`.
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(&bin)
+            .arg(&self.bin)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+        let (port, child) = serve(&self.bin, &local.join("services").join(name).join("data"));
+        let (mut store, _) =
+            kiln_state::StateStore::open_dir(&self.root().join("Roaming").join("Kiln")).unwrap();
+        store
+            .put_service(&kiln_state::ServiceRecord {
+                name: name.to_owned(),
+                kind: "mysql".to_owned(),
+                version: "test".to_owned(),
+                ports: [("mysql".to_owned(), port)].into(),
+                enabled: true,
+                project: None,
+                data_root: None,
+            })
+            .unwrap();
+        self.kilns = Some((port, child));
+        self
+    }
+
+    fn kilns_bin(&self) -> PathBuf {
+        self.root().join(r"Local\Kiln\services\bin\mysql\test")
+    }
+
+    /// [`Self::sql`], on Kiln's own server.
+    pub fn kilns_sql(&self, sql: &str) -> String {
+        query(&self.bin, self.kilns.as_ref().unwrap().0, sql)
     }
 
     pub fn root(&self) -> &Path {
@@ -73,6 +116,12 @@ impl Drop for Server {
     fn drop(&mut self) {
         let _ = self.child.kill();
         let _ = self.child.wait();
+        if let Some((_, child)) = &mut self.kilns {
+            let _ = child.kill();
+            let _ = child.wait();
+            // The junction itself, never what it leads to.
+            let _ = std::fs::remove_dir(self.kilns_bin());
+        }
     }
 }
 
@@ -83,6 +132,8 @@ fn serve(bin: &Path, data: &Path) -> (u16, Child) {
         .into_iter()
         .find(|p| p.is_file())
         .expect("KILN_TEST_MYSQL has no bin\\mysqld.exe");
+    // It makes the folder itself, but not the ones above it.
+    std::fs::create_dir_all(data.parent().unwrap()).unwrap();
     let datadir = format!("--datadir={}", data.display());
     let made = Command::new(&mysqld)
         .args(["--no-defaults", "--initialize-insecure", &datadir])

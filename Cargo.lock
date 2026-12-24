@@ -707,6 +707,7 @@ dependencies = [
  "kiln-doctor",
  "kiln-fetch",
  "kiln-helper",
+ "kiln-migrate",
  "kiln-node",
  "kiln-ops",
  "kiln-php",
@@ -733,6 +734,7 @@ name = "kiln-coexist"
 version = "0.1.3"
 dependencies = [
  "kiln-platform",
+ "serde_json",
  "tempfile",
 ]
 
@@ -802,6 +804,13 @@ dependencies = [
  "tempfile",
  "thiserror",
  "time",
+]
+
+[[package]]
+name = "kiln-migrate"
+version = "0.1.3"
+dependencies = [
+ "sha2",
 ]
 
 [[package]]
@@ -903,6 +912,7 @@ name = "kiln-services"
 version = "0.1.3"
 dependencies = [
  "flate2",
+ "kiln-migrate",
  "kiln-sys",
  "lzma-rust2",
  "serde_json",

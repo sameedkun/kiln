@@ -31,6 +31,7 @@ mod history;
 mod init;
 mod logs;
 mod mcp;
+mod migrate;
 mod new;
 mod node;
 mod pecl;
@@ -363,6 +364,12 @@ enum Command {
         #[command(subcommand)]
         from: ImportFrom,
     },
+    /// Move databases from another tool's server (Herd, XAMPP, a container) into one of
+    /// Kiln's: copied, checked, and the original left as it is (ADR 0097).
+    Migrate {
+        #[command(subcommand)]
+        action: MigrateAction,
+    },
     /// Services such as Mailpit: instances that run on this computer only, each with its data.
     Service {
         #[command(subcommand)]
@@ -445,6 +452,31 @@ enum ImportFrom {
         /// Replace an existing kiln.toml.
         #[arg(long)]
         force: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum MigrateAction {
+    /// The database servers other tools run on this PC, and how to reach them. Changes nothing.
+    Scan,
+    /// Copy databases from one server into one of Kiln's, after showing what will happen, and
+    /// check each copy against what was read. A database that is already there is never replaced.
+    Databases {
+        /// Where they are: a server attached with `kiln service attach`, or one of Kiln's.
+        from: String,
+        /// Where they go: one of Kiln's, e.g. mysql-9.7 (see `kiln service list`).
+        to: String,
+        /// The databases (default: every one).
+        names: Vec<String>,
+        /// Another name for the copy, of one database.
+        #[arg(long = "as", value_name = "NAME")]
+        rename: Option<String>,
+        /// Keep the .sql files the copies were made from.
+        #[arg(long)]
+        keep_dumps: bool,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
     },
 }
 
@@ -716,7 +748,8 @@ enum ServiceAction {
         /// Its password, staged by the app (`config.stage`), so it never shows in a job.
         #[arg(long)]
         password_staged: Option<String>,
-        /// Its install folder (the one with bin\ in it), for its own client and dump tools.
+        /// Its install folder (the one with bin\ in it), for its own client and dump tools
+        /// (default: found from its running program, else Kiln's own).
         #[arg(long)]
         bin: Option<PathBuf>,
     },
@@ -1296,6 +1329,9 @@ fn changes_state(command: &Command) -> bool {
                 ..
             }
             | Command::Tinker { .. }
+            // A big database takes many minutes. It changes nothing of Kiln's state, and has a
+            // lock of its own for each database it makes (ADR 0097).
+            | Command::Migrate { .. }
             // A test run or queue:work lasts minutes or hours; it reads Kiln's state once and
             // changes nothing of Kiln's (ADR 0084).
             | Command::Run { .. }
@@ -1734,11 +1770,26 @@ fn run(command: Command) -> Result<(), String> {
         Command::Import {
             from: ImportFrom::Herd { path, force },
         } => project::import_herd(path, force),
+        Command::Migrate { action } => run_migrate(action),
         Command::App { action } => run_app(action),
         Command::Daemon { action } => run_daemon(action),
         Command::Undo { id, force, yes } => apply::undo(id, force, yes),
         // What works on one site or its project (`is_site_tool`).
         command => run_site_tools(command),
+    }
+}
+
+fn run_migrate(action: MigrateAction) -> Result<(), String> {
+    match action {
+        MigrateAction::Scan => migrate::scan(),
+        MigrateAction::Databases {
+            from,
+            to,
+            names,
+            rename,
+            keep_dumps,
+            yes,
+        } => migrate::databases(&from, &to, &names, rename.as_deref(), keep_dumps, yes),
     }
 }
 

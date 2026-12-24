@@ -210,6 +210,10 @@ serves on 8080 and 8443 instead, so addresses get a port, as in `http://shop.tes
 the other tool to use the plain addresses. A service whose usual port is taken gets the next
 free one.
 
+**Moving your databases** from DBngin, Herd, XAMPP or a container: `kiln migrate` copies them into
+Kiln's servers, checks every copy, and leaves the originals as they are. The
+[guide](docs/guides/moving-databases.md) goes through it.
+
 Coming from Herd? In a project with a `herd.yml`, `kiln import herd` writes the matching
 `kiln.toml` and links the folder.
 
@@ -243,6 +247,8 @@ a new terminal to use it.
 | `kiln env use mysql-9.7` | Point this project's `.env` at a service |
 | `kiln db snapshot mysql-9.7 shop` | Keep a snapshot of a database |
 | `kiln db dump mysql-9.7 shop` | Write a database to a `.sql` file |
+| `kiln migrate scan` | Find other tools' database servers on this PC |
+| `kiln migrate databases old mysql-9.7` | Copy databases into one of Kiln's servers, checked |
 | `kiln tool add phpmyadmin` | Serve phpMyAdmin at `pma.test` |
 | `kiln run shop artisan migrate` | Run a command with the site's PHP |
 | `kiln share shop` | Share a site publicly; `--stop` ends it |

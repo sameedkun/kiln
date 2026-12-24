@@ -1,0 +1,939 @@
+//! `kiln migrate` ([ADR 0097]): the database servers other tools run on this PC, and copying
+//! databases from one of them into one of Kiln's.
+//!
+//! A copy is dumped by the source's own tool to a file, loaded into a database Kiln has just
+//! made, then dumped again and compared, row by row. The source is only ever read. A database
+//! that is already there is never written to; the one exception is Kiln's own copy that never
+//! finished, which a [`Note`] tells apart.
+//!
+//! [ADR 0097]: ../../../docs/adr/0097-copying-databases.md
+
+use std::collections::BTreeSet;
+use std::fs::File;
+use std::io::{BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use kiln_migrate::contents::{self, Contents};
+use kiln_migrate::plan::{self, Database, Fit, Server, Target};
+use kiln_migrate::rewrite::Portable;
+use kiln_services::copy::{Defaults, Endpoint};
+use kiln_services::{InstanceDirs, Launch, ServiceProvider};
+use kiln_state::ServiceRecord;
+use serde_json::{Value, json};
+
+use crate::uninstall::mb;
+
+/// Kiln's folder for dumps on their way and notes of unfinished copies.
+fn folder() -> Result<PathBuf, String> {
+    let dir = kiln_state::default_local_dir()
+        .ok_or("cannot determine Kiln's data folder")?
+        .join("migrations");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    Ok(dir)
+}
+
+/// A server and how Kiln's tools reach it.
+struct Side {
+    record: ServiceRecord,
+    provider: &'static dyn ServiceProvider,
+    dirs: InstanceDirs,
+}
+
+impl Side {
+    fn open(name: &str) -> Result<Self, String> {
+        let (record, provider, dirs) = crate::dump::running(name)?;
+        Ok(Self {
+            record,
+            provider,
+            dirs,
+        })
+    }
+
+    fn endpoint(&self) -> Endpoint<'_> {
+        Endpoint {
+            provider: self.provider,
+            dirs: &self.dirs,
+            ports: &self.record.ports,
+        }
+    }
+
+    fn name(&self) -> &str {
+        &self.record.name
+    }
+
+    fn server(&self) -> Result<Server, String> {
+        self.endpoint()
+            .server()
+            .map_err(|e| format!("{} doesn't answer Kiln: {e}", self.name()))
+    }
+}
+
+/// The file that says Kiln started making a database as a copy and hasn't finished. It is
+/// locked for as long as that `kiln` runs, so another one can tell "being copied" from "left
+/// behind".
+struct Note {
+    path: PathBuf,
+    /// Held for its lock.
+    file: File,
+}
+
+impl Note {
+    fn path(dir: &Path, to: &str, database: &str) -> PathBuf {
+        dir.join(format!("{to}--{}.unfinished", database.to_lowercase()))
+    }
+
+    /// # Errors
+    /// Another `kiln` is copying into this database now.
+    fn take(dir: &Path, to: &str, database: &str) -> Result<Self, String> {
+        let path = Self::path(dir, to, database);
+        let file = File::options()
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        file.try_lock()
+            .map_err(|_| format!("another copy into {database} on {to} is running"))?;
+        Ok(Self { path, file })
+    }
+
+    /// The database is whole, or gone: nothing is left unfinished.
+    fn done(self) {
+        let _ = self.file.unlock();
+        drop(self.file);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// A database is gone from Kiln's `to`: if it was a copy that never finished, the next one of
+/// that name isn't.
+pub(crate) fn forget(to: &str, database: &str) {
+    if let Ok(dir) = folder() {
+        let _ = std::fs::remove_file(Note::path(&dir, to, database));
+    }
+}
+
+/// One database to copy, and what was found out about it.
+struct Item {
+    database: Database,
+    defaults: Defaults,
+    /// Its name on the destination.
+    to: String,
+    target: Target,
+    fit: Fit,
+}
+
+/// How a copy ended.
+enum Outcome {
+    Verified(Contents),
+    /// Loaded without an error, but not the same when compared.
+    Different(Vec<String>, PathBuf),
+    Failed(String),
+}
+
+/// `kiln migrate databases <from> <to> [database…] [--as <name>]`.
+pub fn databases(
+    from: &str,
+    to: &str,
+    names: &[String],
+    rename: Option<&str>,
+    keep_dumps: bool,
+    yes: bool,
+) -> Result<(), String> {
+    if from == to {
+        return Err("the two servers are the same one".into());
+    }
+    crate::external::refuse(to, "copy databases into")?;
+    if rename.is_some() && names.len() != 1 {
+        return Err("--as names the copy of one database: name that database too".into());
+    }
+    let (mut source, dest) = (Side::open(from)?, Side::open(to)?);
+    let (source_is, dest_is) = (source.server()?, dest.server()?);
+    let pair = plan::servers(&source_is, &dest_is);
+    if let Some(why) = pair.blockers.first() {
+        return Err(why.clone());
+    }
+    if source.record.kind == "postgres" {
+        // pg_dump reads its own version and older ones, and its file loads into its own version:
+        // the destination's fits both.
+        source.dirs.bin.clone_from(&dest.dirs.bin);
+    }
+
+    let dir = folder()?;
+    let items = plan_items(&source, &dest, &dest_is, names, rename, &dir)?;
+    if items.is_empty() {
+        say!("{from} has no databases to copy.");
+        return Ok(());
+    }
+    show_plan(&source, &source_is, &dest, &dest_is, &items, &pair);
+    let (ready, blocked): (Vec<Item>, Vec<Item>) =
+        items.into_iter().partition(|i| i.fit.blockers.is_empty());
+    if ready.is_empty() {
+        return Err("none of them can be copied as it is".into());
+    }
+    let question = match ready.as_slice() {
+        [one] => format!("Copy {} into {to}?", one.database.name),
+        many => format!("Copy these {} databases into {to}?", many.len()),
+    };
+    if !yes && !crate::apply::confirm(&question) {
+        say!("Nothing was changed.");
+        return Ok(());
+    }
+
+    let users = crate::service::database_users(&source.record);
+    let mut report = Vec::new();
+    let mut unwell = 0;
+    for item in &ready {
+        let outcome = copy(&source, &dest, item, &dir, keep_dumps);
+        if !matches!(outcome, Outcome::Verified(_)) {
+            unwell += 1;
+        }
+        let sites = users.get(&item.database.name).cloned().unwrap_or_default();
+        report.push(say_outcome(item, to, &outcome, &sites));
+    }
+    // One the user named and Kiln couldn't copy is a failure; one of "all of them" was said.
+    if !names.is_empty() {
+        unwell += blocked.len();
+    }
+    report.extend(blocked.iter().map(|i| {
+        json!({"database": i.database.name, "to": i.to, "state": "skipped", "why": i.fit.blockers})
+    }));
+    crate::out::data(json!({"from": from, "to": to, "databases": report}));
+    if unwell > 0 {
+        return Err(format!(
+            "{unwell} of {} not copied and verified; {from} is as it was",
+            ready.len() + if names.is_empty() { 0 } else { blocked.len() }
+        ));
+    }
+    say!("{from} is as it was: Kiln only read from it.");
+    Ok(())
+}
+
+/// What is known of each database before anything is made.
+fn plan_items(
+    source: &Side,
+    dest: &Side,
+    dest_is: &Server,
+    names: &[String],
+    rename: Option<&str>,
+    dir: &Path,
+) -> Result<Vec<Item>, String> {
+    let list = |side: &Side| {
+        side.provider
+            .list_databases(&side.dirs, &side.record.ports)
+            .ok_or_else(|| format!("{} has no databases", side.provider.display_name()))?
+            .map(|all| all.into_iter().map(|(name, _)| name).collect::<Vec<_>>())
+    };
+    let there = list(source)?;
+    if let Some(unknown) = names.iter().find(|n| !there.contains(n)) {
+        return Err(format!(
+            "{} has no database called {unknown} (see `kiln db list {}`)",
+            source.name(),
+            source.name()
+        ));
+    }
+    let taken: BTreeSet<String> = list(dest)?.iter().map(|n| n.to_lowercase()).collect();
+    let wanted = if names.is_empty() { &there } else { names };
+
+    let mut items = Vec::new();
+    for name in wanted {
+        let to = rename.unwrap_or(name).to_owned();
+        let (database, defaults) = match source.endpoint().database(name) {
+            Ok(found) => found,
+            Err(e) => {
+                items.push(Item {
+                    database: Database {
+                        name: name.clone(),
+                        ..Database::default()
+                    },
+                    defaults: Defaults::default(),
+                    to,
+                    target: Target::Free,
+                    fit: Fit {
+                        blockers: vec![e],
+                        notes: Vec::new(),
+                    },
+                });
+                continue;
+            }
+        };
+        let missing = dest.endpoint().lacks(&database.needs)?;
+        let mut fit = plan::database(&database, &missing, dest_is);
+        let target = plan::target(
+            taken.contains(&to.to_lowercase()),
+            Note::path(dir, dest.name(), &to).exists(),
+        );
+        if let Err(e) = crate::dump::strict_name(&to) {
+            fit.blockers.push(format!("{e}: pass --as <name>"));
+        } else if target == Target::Taken {
+            fit.blockers.push(format!(
+                "{} already has a database called {to}, which Kiln won't replace: pass --as <name>, or drop it first",
+                dest.name()
+            ));
+        }
+        items.push(Item {
+            database,
+            defaults,
+            to,
+            target,
+            fit,
+        });
+    }
+    Ok(items)
+}
+
+fn show_plan(
+    source: &Side,
+    source_is: &Server,
+    dest: &Side,
+    dest_is: &Server,
+    items: &[Item],
+    pair: &Fit,
+) {
+    let after = |i: &Item| {
+        if let Some(why) = i.fit.blockers.first() {
+            return format!("not copied: {why}");
+        }
+        let mut text = format!(
+            "{}, {} table(s)",
+            mb(i.database.bytes),
+            i.database.tables.len()
+        );
+        if i.to != i.database.name {
+            text = format!("{text}, as {}", i.to);
+        }
+        if i.target == Target::Unfinished {
+            text.push_str("; replaces Kiln's own copy that never finished");
+        }
+        for note in &i.fit.notes {
+            text = format!("{text}; note: {note}");
+        }
+        text
+    };
+    let summary = format!(
+        "Copy databases from {} ({}, left as it is) into {} ({}):",
+        source.name(),
+        source_is.name(),
+        dest.name(),
+        dest_is.name()
+    );
+    if crate::out::json() {
+        crate::out::preview(&kiln_ops::Preview {
+            summary,
+            changes: items
+                .iter()
+                .map(|i| kiln_ops::Change {
+                    target: i.database.name.clone(),
+                    before: None,
+                    after: Some(after(i)),
+                })
+                .collect(),
+        });
+    } else {
+        say!("{summary}");
+        for i in items {
+            say!("  {}: {}", i.database.name, after(i));
+        }
+    }
+    for note in &pair.notes {
+        say!("Note: {note}.");
+    }
+}
+
+fn copy(source: &Side, dest: &Side, item: &Item, dir: &Path, keep_dump: bool) -> Outcome {
+    let file = dir.join(format!(
+        "{}--{}--{}.sql",
+        dest.name(),
+        item.to,
+        crate::snapshot::stamp_of(time::OffsetDateTime::now_utc())
+    ));
+    let outcome = copy_through(source, dest, item, dir, &file)
+        .unwrap_or_else(|e| Outcome::Failed(e.trim_end().to_owned()));
+    // The dump explains a difference. After a failure it's of no use: a retry makes its own.
+    if !keep_dump && !matches!(outcome, Outcome::Different(..)) {
+        let _ = std::fs::remove_file(&file);
+    }
+    outcome
+}
+
+fn copy_through(
+    source: &Side,
+    dest: &Side,
+    item: &Item,
+    dir: &Path,
+    file: &Path,
+) -> Result<Outcome, String> {
+    let name = &item.database.name;
+    let (from, to) = (source.endpoint(), dest.endpoint());
+    let engine = kiln_migrate::Engine::of_kind(&source.record.kind).ok_or("not a database")?;
+    let dest_engine = kiln_migrate::Engine::of_kind(&dest.record.kind).ok_or("not a database")?;
+
+    // Before anything is made: a source that can't be dumped changes nothing.
+    crate::out::step(&format!("Reading {name}"));
+    dump_to(&from.dump(name)?, file, name, item.database.bytes)?;
+    let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
+    let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, f));
+    let loaded = contents::read(engine, open().map_err(unreadable)?).map_err(unreadable)?;
+    if !loaded.complete {
+        return Err(format!("the dump of {name} ended early"));
+    }
+
+    let note = Note::take(dir, dest.name(), &item.to)?;
+    if item.target == Target::Unfinished {
+        let kept = crate::snapshot::before_replacing(dest.name(), &item.to).map_err(|e| {
+            format!(
+                "{} on {} is Kiln's own copy that never finished, but no snapshot of it could be kept, so it wasn't replaced: `kiln db drop` it if you don't need it.\n{e}",
+                item.to,
+                dest.name()
+            )
+        })?;
+        say!(
+            "Kept what was in the unfinished {}: {}.",
+            item.to,
+            kept.display()
+        );
+        drop_copy(dest, &item.to)?;
+    }
+    // Asked again now, by the server itself: one made since the plan isn't Kiln's to fill.
+    match to.make(&item.to, &item.defaults) {
+        Ok(true) => {}
+        Ok(false) => {
+            note.done();
+            return Err(format!(
+                "{} got a database called {} in the meantime; Kiln left it alone",
+                dest.name(),
+                item.to
+            ));
+        }
+        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+    }
+    crate::out::step(&format!("Loading {}", item.to));
+    let total = std::fs::metadata(file).map_or(0, |m| m.len());
+    let label = format!("Loading {}", item.to);
+    let dump = Counted::new(open().map_err(unreadable)?, &label, total);
+    let result = to.load(&item.to).and_then(|client| {
+        if engine.is_mysql_like() {
+            let mut portable = Portable::new(BufReader::with_capacity(1 << 20, dump));
+            feed(&client, &mut portable)?;
+            Ok(portable.changes().definers)
+        } else {
+            feed(&client, &mut { dump })?;
+            Ok(0)
+        }
+    });
+    let definers = match result {
+        Ok(definers) => definers,
+        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+    };
+    // From here on the database is whole, whatever the comparison says.
+    note.done();
+    if definers > 0 {
+        say!(
+            "Note: {definers} view(s), trigger(s) or routine(s) of {name} ran as an account of {}; in the copy they run as root.",
+            source.name()
+        );
+    }
+
+    crate::out::step(&format!("Checking {}", item.to));
+    let copied = to
+        .dump(&item.to)
+        .and_then(|launch| read_dump(&launch, dest_engine));
+    Ok(match copied {
+        Ok(copied) => {
+            let mut differences = contents::differences(&loaded, &copied);
+            // Both were read the same way: what Kiln didn't see in one it didn't in the other.
+            // The server's own list says whether it saw every table.
+            differences.extend(contents::unseen(&item.database.tables, &loaded));
+            if differences.is_empty() {
+                Outcome::Verified(copied)
+            } else {
+                Outcome::Different(differences, file.to_owned())
+            }
+        }
+        Err(e) => Outcome::Different(
+            vec![format!("Kiln couldn't read the copy back: {e}")],
+            file.to_owned(),
+        ),
+    })
+}
+
+fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
+    dest.provider
+        .drop_database(&dest.dirs, &dest.record.ports, database)
+        .ok_or_else(|| format!("{} has no databases", dest.provider.display_name()))?
+}
+
+/// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
+/// can't, the note stays, and the next try replaces it.
+fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
+    match drop_copy(dest, database) {
+        Ok(()) => {
+            note.done();
+            format!("{error}\nNothing of it was kept on {}.", dest.name())
+        }
+        Err(e) => format!(
+            "{error}\nAn unfinished {database} is left on {}, as it couldn't be removed: {e}. Copying it again replaces it.",
+            dest.name()
+        ),
+    }
+}
+
+/// Says how a database's copy ended, and returns it for the report.
+fn say_outcome(item: &Item, to: &str, outcome: &Outcome, sites: &[String]) -> Value {
+    let name = &item.database.name;
+    let mut report = json!({"database": name, "to": item.to, "sites": sites});
+    match outcome {
+        Outcome::Verified(found) => {
+            say!(
+                "{name}: copied and verified: {} table(s), {} row(s), the same on both sides.",
+                found.tables.len(),
+                found.rows()
+            );
+            report["state"] = "verified".into();
+            report["tables"] = found.tables.len().into();
+            report["rows"] = found.rows().into();
+            for site in sites {
+                let database = if item.to == item.database.name {
+                    String::new()
+                } else {
+                    format!(" with --database {}", item.to)
+                };
+                say!(
+                    "  {site} still uses the original: `kiln env use {to}`{database} in its folder switches it."
+                );
+            }
+        }
+        Outcome::Different(differences, dump) => {
+            say!("{name}: copied, but NOT verified:");
+            for d in differences.iter().take(10) {
+                say!("  - {d}");
+            }
+            if differences.len() > 10 {
+                say!("  … and {} more", differences.len() - 10);
+            }
+            say!(
+                "  The copy is kept as {} on {to}, and what was loaded into it as {}.",
+                item.to,
+                dump.display()
+            );
+            report["state"] = "copied".into();
+            report["differences"] = json!(differences);
+            report["dump"] = json!(dump);
+        }
+        Outcome::Failed(why) => {
+            crate::out::warning(&format!("{name}: not copied: {why}"));
+            report["state"] = "failed".into();
+            report["why"] = why.as_str().into();
+        }
+    }
+    report
+}
+
+fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
+    let mut command = Command::new(&launch.program);
+    command
+        .args(&launch.args)
+        .envs(&launch.env)
+        .stdin(stdin)
+        .stdout(stdout)
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    command
+        .spawn()
+        .map_err(|e| format!("cannot run {}: {e}", launch.program.display()))
+}
+
+/// Reads a program's errors as it runs, so that a full pipe never stops it.
+fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
+    let stderr = child.stderr.take();
+    std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        if let Some(mut stderr) = stderr {
+            let _ = stderr.read_to_end(&mut bytes);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    })
+}
+
+/// Waits for the program to end well; its last errors otherwise.
+fn ended(
+    mut child: Child,
+    launch: &Launch,
+    errors: std::thread::JoinHandle<String>,
+) -> Result<(), String> {
+    let status = child.wait().map_err(|e| e.to_string())?;
+    let errors = errors.join().unwrap_or_default();
+    if status.success() {
+        return Ok(());
+    }
+    let tail: Vec<&str> = errors.lines().filter(|l| !l.trim().is_empty()).collect();
+    Err(format!(
+        "{} failed ({status}):\n{}",
+        launch
+            .program
+            .file_stem()
+            .map_or_else(String::new, |s| s.to_string_lossy().into_owned()),
+        tail[tail.len().saturating_sub(6)..].join("\n")
+    ))
+}
+
+/// Runs a dump tool into `file`, showing how far it is against the database's own size.
+fn dump_to(launch: &Launch, file: &Path, name: &str, bytes: u64) -> Result<(), String> {
+    let cannot = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+    let out = File::create_new(file).map_err(cannot)?;
+    let mut child = start(launch, Stdio::null(), Stdio::from(out))?;
+    let errors = errors_of(&mut child);
+    let label = format!("Reading {name}");
+    let mut last = 0;
+    while child.try_wait().map_err(|e| e.to_string())?.is_none() {
+        std::thread::sleep(Duration::from_millis(100));
+        let now = std::fs::metadata(file).map_or(0, |m| m.len());
+        if crate::out::json() && now >= last + 4_194_304 {
+            last = now;
+            // A dump and the space its tables take only roughly match.
+            crate::out::progress(&label, now.min(bytes), Some(bytes.max(1)));
+        }
+    }
+    ended(child, launch, errors)
+}
+
+/// Runs a client with `dump` on its standard input.
+fn feed(client: &Launch, dump: &mut (impl Read + Send)) -> Result<(), String> {
+    let mut child = start(client, Stdio::piped(), Stdio::null())?;
+    let errors = errors_of(&mut child);
+    let fed = child
+        .stdin
+        .take()
+        .map_or(Ok(0), |mut to| std::io::copy(dump, &mut to));
+    // The client's own error first: it is why the pipe broke.
+    ended(child, client, errors)?;
+    fed.map(|_| ())
+        .map_err(|e| format!("the dump couldn't be read to its end: {e}"))
+}
+
+/// Runs a dump tool and reads what it writes, without keeping it.
+fn read_dump(launch: &Launch, engine: kiln_migrate::Engine) -> Result<Contents, String> {
+    let mut child = start(launch, Stdio::null(), Stdio::piped())?;
+    let errors = errors_of(&mut child);
+    let mut reader = contents::Reader::new(engine);
+    let read = child.stdout.take().map_or(Ok(0), |out| {
+        std::io::copy(&mut BufReader::with_capacity(1 << 20, out), &mut reader)
+    });
+    let _ = reader.flush();
+    ended(child, launch, errors)?;
+    read.map_err(|e| e.to_string())?;
+    let contents = reader.finish();
+    if contents.complete {
+        Ok(contents)
+    } else {
+        Err("its dump ended early".into())
+    }
+}
+
+/// A file being read, with its progress shown.
+struct Counted<'a, R> {
+    from: R,
+    done: u64,
+    total: u64,
+    show: Box<dyn FnMut(u64, Option<u64>) + Send + 'a>,
+}
+
+impl<'a, R> Counted<'a, R> {
+    fn new(from: R, label: &'a str, total: u64) -> Self {
+        Self {
+            from,
+            done: 0,
+            total,
+            show: if crate::out::json() {
+                Box::new(crate::php::progress_printer(label))
+            } else {
+                Box::new(|_, _| {})
+            },
+        }
+    }
+}
+
+impl<R: Read> Read for Counted<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.from.read(buf)?;
+        self.done += n as u64;
+        (self.show)(self.done, Some(self.total));
+        Ok(n)
+    }
+}
+
+/// A database server on this PC that Kiln doesn't run.
+struct Found {
+    kind: Option<&'static str>,
+    port: u16,
+    /// What it says it is before anyone logs in (`MySQL`, `MariaDB`).
+    version: Option<String>,
+    program: String,
+    image: Option<PathBuf>,
+    attached: Option<String>,
+}
+
+/// Which kind of database server a program is, from its file name.
+fn kind_of_program(image: &Path) -> Option<&'static str> {
+    match image
+        .file_stem()?
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "mysqld" => Some("mysql"),
+        "mariadbd" => Some("mariadb"),
+        "postgres" => Some("postgres"),
+        _ => None,
+    }
+}
+
+/// The version in `MySQL`'s and `MariaDB`'s greeting, which they send to anyone who connects.
+fn greeting(bytes: &[u8]) -> Option<String> {
+    // Three bytes of length, one of sequence, then protocol 10 and the version up to a zero.
+    let rest = bytes.get(4..)?.strip_prefix(&[10])?;
+    let end = rest.iter().position(|b| *b == 0)?;
+    let version = std::str::from_utf8(&rest[..end]).ok()?;
+    version
+        .starts_with(|c: char| c.is_ascii_digit())
+        .then(|| version.strip_prefix("5.5.5-").unwrap_or(version).to_owned())
+}
+
+fn greeting_on(port: u16) -> Option<String> {
+    let wait = Duration::from_millis(800);
+    let mut stream =
+        std::net::TcpStream::connect_timeout(&(std::net::Ipv4Addr::LOCALHOST, port).into(), wait)
+            .ok()?;
+    stream.set_read_timeout(Some(wait)).ok()?;
+    let mut bytes = [0_u8; 256];
+    let n = stream.read(&mut bytes).ok()?;
+    greeting(&bytes[..n])
+}
+
+/// The database servers listening on this PC, other than Kiln's.
+fn servers() -> Result<Vec<Found>, String> {
+    let store = crate::web::open_store()?;
+    let attached = crate::external::all(&store);
+    let attached_as = |port| {
+        attached
+            .iter()
+            .find(|(_, e)| e.port == port)
+            .map(|(name, _)| name.clone())
+    };
+    let listeners = crate::coexist::Listeners::now();
+    let mut found: Vec<Found> = Vec::new();
+    for (addr, pid) in listeners.all() {
+        let port = addr.port();
+        if !(addr.ip().is_loopback() || addr.ip().is_unspecified())
+            || found.iter().any(|f| f.port == port)
+        {
+            continue;
+        }
+        let holder = crate::coexist::holder(*pid);
+        let kind = holder.image.as_deref().and_then(kind_of_program);
+        // Docker and WSL answer for what runs inside them: only the usual ports say what that is.
+        let relayed = kiln_coexist::service_port(port)
+            .filter(|p| p.port == 3306 || p.port == 5432)
+            .is_some_and(|_| {
+                holder.image.as_deref().is_some_and(|i| {
+                    let name = i.to_string_lossy().to_ascii_lowercase();
+                    name.contains("docker") || name.contains("wslrelay")
+                })
+            });
+        if kind.is_none() && !relayed {
+            continue;
+        }
+        let version = (kind != Some("postgres"))
+            .then(|| greeting_on(port))
+            .flatten();
+        // MySQL's other ports (its X protocol, its admin port) don't greet that way.
+        if matches!(kind, Some("mysql" | "mariadb")) && version.is_none() && port != 3306 {
+            continue;
+        }
+        let kind = match &version {
+            Some(v) if v.to_ascii_lowercase().contains("mariadb") => Some("mariadb"),
+            Some(_) => Some("mysql"),
+            None if port == 5432 => Some("postgres"),
+            None => kind,
+        };
+        found.push(Found {
+            kind,
+            port,
+            version,
+            program: holder.describe(),
+            image: holder.image,
+            attached: attached_as(port),
+        });
+    }
+    found.sort_by_key(|f| f.port);
+    Ok(found)
+}
+
+/// What `DBngin` manages here, and what couldn't be read of it.
+fn dbngin(
+    tools: &[(kiln_coexist::Tool, PathBuf)],
+) -> (Vec<kiln_coexist::dbngin::Server>, Option<String>) {
+    let Some((_, folder)) = tools.iter().find(|(t, _)| *t == kiln_coexist::Tool::Dbngin) else {
+        return (Vec::new(), None);
+    };
+    match kiln_coexist::dbngin::servers(folder) {
+        Ok(servers) => (servers, None),
+        Err(e) => (Vec::new(), Some(e)),
+    }
+}
+
+/// `kiln migrate scan`: what other tools run here, read-only.
+pub fn scan() -> Result<(), String> {
+    let servers = servers()?;
+    let stopped: Vec<_> = crate::coexist::system_services()
+        .into_iter()
+        .filter(|s| !s.running && matches!(s.kind, "MySQL" | "MariaDB" | "PostgreSQL"))
+        .collect();
+    let tools = kiln_coexist::installed_here();
+    let (dbngins, dbngin_error) = dbngin(&tools);
+    // By its programs too: another tool's server may have taken the port of a stopped one.
+    let runs = |s: &kiln_coexist::dbngin::Server| {
+        servers.iter().any(|f| {
+            f.port == s.port
+                && f.image
+                    .as_deref()
+                    .is_some_and(|i| i.starts_with(&s.programs))
+        })
+    };
+    if crate::out::json() {
+        crate::out::data(json!({
+            "servers": servers.iter().map(|f| json!({
+                "kind": f.kind,
+                "port": f.port,
+                "version": f.version,
+                "program": f.program,
+                "attached": f.attached,
+            })).collect::<Vec<_>>(),
+            "dbngin": dbngins.iter().map(|s| json!({
+                "name": s.name,
+                "engine": s.engine,
+                "kind": s.kind(),
+                "version": s.version,
+                "port": s.port,
+                "running": runs(s),
+            })).collect::<Vec<_>>(),
+            "dbngin_error": dbngin_error,
+            "stopped": stopped.iter().map(|s| json!({"name": s.name, "kind": s.kind})).collect::<Vec<_>>(),
+            "tools": tools.iter().map(|(t, dir)| json!({"name": t.name(), "folder": dir})).collect::<Vec<_>>(),
+        }));
+        return Ok(());
+    }
+    if servers.is_empty() {
+        say!("No database server but Kiln's is running on this PC.");
+    } else {
+        say!("Database servers running on this PC that aren't Kiln's:");
+    }
+    for f in &servers {
+        let kind = f
+            .kind
+            .and_then(kiln_services::provider)
+            .map_or("a database", ServiceProvider::display_name);
+        let version = f
+            .version
+            .as_ref()
+            .map(|v| format!(" {v}"))
+            .unwrap_or_default();
+        say!("  {kind}{version} on port {}: {}", f.port, f.program);
+        match (&f.attached, f.kind) {
+            (Some(name), _) => say!(
+                "    attached as {name}: `kiln migrate databases {name} <one of Kiln's>` copies its databases"
+            ),
+            (None, Some(kind)) => {
+                say!(
+                    "    `kiln service attach {kind} --port {}` lets Kiln read it",
+                    f.port
+                );
+            }
+            (None, None) => {}
+        }
+    }
+    for s in &stopped {
+        say!(
+            "  {} (the Windows service {}) is stopped: start it to copy from it",
+            s.kind,
+            s.name
+        );
+    }
+    for s in dbngins.iter().filter(|s| s.kind().is_some() && !runs(s)) {
+        say!(
+            "  {} {} (DBngin's {:?}, port {}) is stopped: start it in DBngin to copy from it",
+            s.kind()
+                .and_then(kiln_services::provider)
+                .map_or("a database", ServiceProvider::display_name),
+            s.version,
+            s.name,
+            s.port
+        );
+    }
+    if let Some(e) = &dbngin_error {
+        say!("DBngin is installed, but {e}. Its running servers are listed above all the same.");
+    }
+    if !tools.is_empty() {
+        say!("Installed here:");
+        for (tool, dir) in &tools {
+            say!("  {} in {}", tool.name(), dir.display());
+        }
+    }
+    say!("If a server is missing (Herd's, a container), start it in its own app and scan again.");
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_servers_greeting_names_its_version() {
+        let greet = |version: &str| {
+            let mut bytes = vec![74, 0, 0, 0, 10];
+            bytes.extend_from_slice(version.as_bytes());
+            bytes.extend_from_slice(&[0, 8, 0, 0, 0]);
+            bytes
+        };
+        assert_eq!(greeting(&greet("8.0.36")).as_deref(), Some("8.0.36"));
+        assert_eq!(
+            greeting(&greet("5.5.5-10.4.32-MariaDB")).as_deref(),
+            Some("10.4.32-MariaDB")
+        );
+        // "Host is blocked", MySQL's X protocol, and nothing at all.
+        assert_eq!(greeting(&[70, 0, 0, 0, 255, 106, 4]), None);
+        assert_eq!(greeting(&[5, 0, 0, 0, 11, 8, 5, 26, 0]), None);
+        assert_eq!(greeting(&[]), None);
+    }
+
+    #[test]
+    fn only_other_tools_database_programs_count() {
+        let kind = |name: &str| kind_of_program(&Path::new("bin").join(name));
+        assert_eq!(kind("mysqld.exe"), Some("mysql"));
+        assert_eq!(kind("postgres"), Some("postgres"));
+        assert_eq!(kind("kiln-mysqld.exe"), None);
+        assert_eq!(kind("nginx.exe"), None);
+    }
+
+    #[test]
+    fn a_note_marks_a_copy_until_it_is_done_and_keeps_others_out_meanwhile() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = Note::path(dir.path(), "mysql-9.7", "Shop");
+        assert!(!path.exists());
+        let note = Note::take(dir.path(), "mysql-9.7", "Shop").unwrap();
+        assert!(path.exists());
+        assert!(Note::take(dir.path(), "mysql-9.7", "shop").is_err());
+        // Its kiln was killed: the lock goes with it, the note stays.
+        drop(note);
+        assert!(path.exists());
+        Note::take(dir.path(), "mysql-9.7", "shop").unwrap().done();
+        assert!(!path.exists());
+    }
+}

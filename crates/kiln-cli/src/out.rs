@@ -140,7 +140,14 @@ pub fn finish(outcome: Result<(), String>) -> ExitCode {
 /// The last JSON line for an outcome, and its exit code.
 fn final_line(outcome: Result<(), String>, declined: bool, data: Option<Value>) -> (Value, u8) {
     match outcome {
-        Err(message) => (json!({"type": "error", "message": message}), 1),
+        Err(message) => {
+            let mut line = json!({"type": "error", "message": message});
+            // What was done before it failed: some databases copied, one not.
+            if let Some(data) = data {
+                line["data"] = data;
+            }
+            (line, 1)
+        }
         Ok(()) if declined => (
             json!({"type": "result", "ok": false, "needs_confirmation": true}),
             NEEDS_CONFIRMATION,

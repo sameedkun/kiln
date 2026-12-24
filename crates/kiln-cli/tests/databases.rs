@@ -63,3 +63,132 @@ fn a_restore_asks_before_it_replaces_and_puts_back_what_was_there() {
     server.kiln_ok(&["db", "restore", "db", old, "fresh"]);
     assert_eq!(server.sql("SELECT name FROM fresh.users"), "old");
 }
+
+/// What a developer's database can hold that a careless copy gets wrong.
+const AWKWARD: &str = r#"
+CREATE DATABASE shop CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+USE shop;
+CREATE TABLE Users (id INT PRIMARY KEY AUTO_INCREMENT, name TEXT, raw BLOB, doc JSON, price DOUBLE);
+INSERT INTO Users (name, raw, doc, price) VALUES
+  ('O\'Hara; (née) 日本 🔥', 0x00FF0A0D1A27, '{"a": [1, ")"]}', 0.1),
+  ('line\nbreak\t\\ DEFINER=`x`@`y`', '', NULL, 1e300),
+  (NULL, NULL, 'null', NULL);
+CREATE TABLE pivot (a INT, b INT, KEY (b, a));
+INSERT INTO pivot VALUES (2, 1), (1, 2), (1, 2);
+CREATE TABLE old (v VARCHAR(20)) ENGINE=MyISAM CHARACTER SET latin1;
+INSERT INTO old VALUES ('café');
+CREATE USER 'app'@'%';
+GRANT ALL ON shop.* TO 'app'@'%';
+CREATE DEFINER='app'@'%' VIEW named AS SELECT id, name FROM Users WHERE name IS NOT NULL;
+CREATE DEFINER='app'@'%' TRIGGER stamp BEFORE INSERT ON pivot FOR EACH ROW SET NEW.a = NEW.a + 1;
+CREATE DEFINER='app'@'%' PROCEDURE tidy() DELETE FROM old;
+CREATE DATABASE `my-blog`;
+CREATE TABLE `my-blog`.posts (id INT);
+CREATE DATABASE empty_one;
+"#;
+
+fn migrate(server: &Server, args: &[&str]) -> (bool, String) {
+    let mut all = vec!["migrate", "databases", "theirs", "mysql-9.7"];
+    all.extend(args);
+    server.kiln(&all)
+}
+
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn databases_are_copied_checked_and_never_put_over_others() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(AWKWARD);
+    let everything = "SELECT id, name, HEX(raw), doc, price FROM shop.Users ORDER BY id;
+        SELECT * FROM shop.pivot ORDER BY a, b; SELECT * FROM shop.old; SELECT * FROM shop.named;";
+    let before = server.sql(everything);
+
+    // A preview, then a question; without an answer, nothing.
+    let (_, out) = migrate(&server, &["--json"]);
+    assert!(
+        out.contains("needs_confirmation") && out.contains("my-blog"),
+        "{out}"
+    );
+    assert!(!server.kilns_sql("SHOW DATABASES").contains("shop"));
+
+    let (ok, out) = migrate(&server, &["--yes"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains("shop: copied and verified: 3 table(s), 7 row(s)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("copied and verified").count(), 3, "{out}");
+    assert_eq!(server.kilns_sql(everything), before);
+    assert_eq!(server.sql(everything), before, "the source is as it was");
+    // What ran as an account that isn't there works, and new tables get the same collation.
+    assert_eq!(
+        server.kilns_sql(
+            "INSERT INTO shop.pivot VALUES (8, 8); SELECT a FROM shop.pivot WHERE b = 8;
+             CALL shop.tidy(); SELECT COUNT(*) FROM shop.old;
+             SELECT default_collation_name FROM information_schema.schemata WHERE schema_name = 'shop';"
+        ),
+        "9\n0\nutf8mb4_unicode_ci"
+    );
+
+    // Again: what is there now is the user's.
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(!ok && out.contains("won't replace"), "{out}");
+    assert_eq!(server.kilns_sql("SELECT COUNT(*) FROM shop.old"), "0");
+    let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
+    assert!(ok && out.contains("copied and verified"), "{out}");
+
+    let migrations = server.root().join(r"Local\Kiln\migrations");
+    let left: Vec<_> = std::fs::read_dir(&migrations).unwrap().collect();
+    assert!(left.is_empty(), "nothing left behind: {left:?}");
+}
+
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop; CREATE TABLE shop.users (id INT); INSERT INTO shop.users VALUES (1);
+         CREATE DATABASE broken; CREATE TABLE broken.t (id INT); CREATE VIEW broken.v AS SELECT * FROM broken.t;
+         DROP TABLE broken.t;
+         CREATE DATABASE elsewhere; CREATE TABLE elsewhere.t (id INT);
+         CREATE VIEW elsewhere.v AS SELECT id FROM shop.users;",
+    );
+
+    // One can't be read, one can't be loaded (its view needs a database that isn't there yet
+    // by its name order), and the good one is copied all the same.
+    let (ok, out) = migrate(&server, &["--yes"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("broken: not copied"), "{out}");
+    assert!(out.contains("elsewhere: not copied"), "{out}");
+    assert!(out.contains("shop: copied and verified"), "{out}");
+    let there = server.kilns_sql("SHOW DATABASES");
+    assert!(
+        !there.contains("broken") && !there.contains("elsewhere"),
+        "{there}"
+    );
+    // Now that shop is there, the other one loads.
+    let (ok, out) = migrate(&server, &["elsewhere", "--yes"]);
+    assert!(ok, "{out}");
+
+    // A copy whose kiln was killed half way: its note is there, so it is made again.
+    server.kilns_sql("DROP DATABASE shop; CREATE DATABASE shop; CREATE TABLE shop.half (id INT);");
+    let note = server
+        .root()
+        .join(r"Local\Kiln\migrations\mysql-9.7--shop.unfinished");
+    std::fs::write(&note, "").unwrap();
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(ok && out.contains("never finished"), "{out}");
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "users");
+    assert!(!note.exists());
+    // What was there is kept all the same: the user may have built it up since.
+    let snapshots = server.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    assert!(snapshots.contains("--before-drop.sql"), "{snapshots}");
+
+    // Dropped with Kiln, a copy cut off is forgotten: what comes next there is the user's.
+    std::fs::write(&note, "").unwrap();
+    let drop = ["--json", "--confirmed", "db", "drop", "mysql-9.7", "shop"];
+    server.kiln_ok(&drop);
+    server.kilns_sql("CREATE DATABASE shop; CREATE TABLE shop.mine (id INT);");
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(!ok && out.contains("won't replace"), "{out}");
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
+}
