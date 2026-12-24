@@ -1322,7 +1322,9 @@ Check 'kiln updates: PHP patches from windows.php.net; GitHub only once turned o
     if ($data.kiln.checking -or -not ($data.kiln.latest -or $data.kiln.error)) { throw "updates check: $($data.kiln | ConvertTo-Json)" }
     if ($data.kiln.can_install) { throw 'a build says it can update itself' }
     $out = & $Kiln updates install --yes 2>&1 | Out-String
-    if (-not $LASTEXITCODE -or $out -notmatch "wasn't installed with its setup") { throw "a build tried to update itself: $out" }
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0   # refused, as it should be: not this check's failure
+    if (-not $code -or $out -notmatch "wasn't installed with its setup") { throw "a build tried to update itself: $out" }
 }
 Check 'kiln cache clear: the download cache is emptied; what is installed keeps working' {
     $out = (Kiln --json cache clear) -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json
