@@ -9,10 +9,10 @@ $manifests = Join-Path $root "target\winget\$Version\manifests\s\sameedkun\Kiln\
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Kiln'
 $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\Kiln'
 
-function Winget {
+function Invoke-Winget {
     Write-Host "> winget $args"
     $ErrorActionPreference = 'Continue'
-    $out = & winget @args 2>&1 | Out-String
+    $out = & winget.exe @args 2>&1 | Out-String
     Write-Host $out
     if ($LASTEXITCODE) { throw "winget $($args[0]) exited with 0x$('{0:X8}' -f $LASTEXITCODE)" }
     $out
@@ -26,16 +26,16 @@ function Wait-For($what, [scriptblock] $test, $seconds = 60) {
 }
 
 if (Test-Path $installed) { throw 'Kiln is already installed here' }
-Winget --version | Out-Null
-Winget settings --enable LocalManifestFiles | Out-Null
-Winget validate --manifest $manifests | Out-Null
+Invoke-Winget --version | Out-Null
+Invoke-Winget settings --enable LocalManifestFiles | Out-Null
+Invoke-Winget validate --manifest $manifests | Out-Null
 
-Winget install --manifest $manifests --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
+Invoke-Winget install --manifest $manifests --silent --accept-package-agreements --accept-source-agreements --disable-interactivity | Out-Null
 $says = (& "$installed\kiln.exe" --version | Out-String).Trim()
 if (-not $says.EndsWith($Version)) { throw "kiln --version says '$says'" }
 $entry = Get-ItemProperty $key
 if ($entry.DisplayVersion -ne $Version) { throw "Apps & features says $($entry.DisplayVersion)" }
-$list = Winget list --name Kiln --accept-source-agreements --disable-interactivity
+$list = Invoke-Winget list --name Kiln --accept-source-agreements --disable-interactivity
 if ($list -notmatch [regex]::Escape($Version)) { throw 'winget list does not show Kiln' }
 
 # What an upgrade runs: the switches of the manifest, over a Kiln that is open.
