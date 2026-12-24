@@ -1,0 +1,50 @@
+# Roadmap
+
+Milestones and their order. The tasks behind each are in [plan.md](../plan.md); what is done is in
+[progress.md](../progress.md). There are no dates.
+
+| # | Milestone | State | Done when |
+|---|---|---|---|
+| 0 | **Discovery**: the code read, claims checked, a baseline, these documents | done 2026-12-24 | 605 Rust tests passed on `main` before any change |
+| 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
+| 2 | **Moving in** | databases done; sites and the app next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
+| 3 | **Parallel work**: worktrees and agents | next | two agents work on two branches with their own site and database, and neither can touch the main one |
+| 4 | **The app, finished** | after 3 | every finding of the design review is fixed or refused with a reason |
+| 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
+| 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
+| 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
+| 8 | **Documentation site, name, 1.0** | the name first | |
+
+## 2. Moving in
+
+- [x] Find other tools' database servers, DBngin's stopped ones too
+- [x] Copy databases, check them, never replace one ([ADR 0097](../adr/0097-copying-databases.md))
+- [ ] The app's Migrate pages: scan, choose, preview, progress, result
+- [ ] Herd's sites: parked folders, links, HTTPS, PHP versions
+- [ ] Docker and Podman containers by name, not only by their port
+- [ ] Redis and MongoDB data; SQLite files
+
+## 3. Parallel work
+
+- [x] A worktree leaves its project's other names alone ([I-122](../issues.md#i-122))
+- [ ] A worktree that works when it is made: `.env`, `APP_URL`, packages, HTTPS, PHP version
+- [ ] A database for each worktree: shared, empty or copied; on removal Kiln asks, and keeps it by default
+- [ ] MCP: worktrees, databases, snapshots, sites, tests
+- [ ] MCP: what an assistant may do, by kind of change, and a record of what it did
+- [ ] Long installs outside the change lock, so one agent doesn't hold up another
+
+Worktrees come before Herd's sites only if agents turn out to matter more to the first users.
+
+## 4. The app, finished
+
+- [ ] "Go to…" (Ctrl+K) works; today it is drawn and does nothing
+- [ ] A dialog whose command failed stays open, with what was typed
+- [ ] Loading, empty and error states the same on every page
+- [ ] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
+
+## Needs the owner's decision
+
+| Decision | Why it can't wait for its milestone |
+|---|---|
+| Keep the name Kiln, or change it | Each release makes a change dearer: update addresses, the winget id, `kiln.toml` in people's repositories. See [ENGINEERING_DECISIONS](ENGINEERING_DECISIONS.md#open) |
+| A copy of the state database before its format changes | Going back to an older Kiln isn't possible after such a change |

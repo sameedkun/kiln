@@ -1967,6 +1967,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-24 | phpMyAdmin and Adminer are listed under "Proxies and tools" in the app, not as linked projects (the user's report); pgAdmin, a service behind a proxy, already was. In 0.1.3. |
 | 2026-12-24 | **Seven ways to lose data closed** ([I-115](issues.md#i-115) to [I-121](issues.md#i-121)), found by reviewing the code before building on it: a restore over a live database asks and keeps a snapshot; uninstall stops when it can't read its own record, and counts snapshots as data; database changes hold the change lock; a service never takes over a folder that isn't one; an update snapshots every database. `tests/databases.rs` checks restores on a real, throwaway MySQL. |
 | 2026-12-24 | **`kiln migrate`** ([ADR 0097](adr/0097-copying-databases.md)): `scan` lists other tools' database servers, DBngin's stopped ones too; `databases` copies them into Kiln's and compares every row. A new crate, `kiln-migrate`, holds what needs no server. Checked on real MySQL 9.7 servers by `tests/databases.rs`; MariaDB and PostgreSQL by the Scenario. A guide: [moving-databases.md](guides/moving-databases.md). The app's pages for it are next. |
+| 2026-12-24 | **A worktree no longer takes its project's other names** ([I-122](issues.md#i-122)): `admin.test` stays with `shop.test`. |
 
 ## How to update this file
 

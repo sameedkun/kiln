@@ -9,6 +9,8 @@ working name). Start here.
 | [progress.md](progress.md) | Where we are: phase status, what's done, in progress, next, and a dated log | Every working session |
 | [issues.md](issues.md) | Every problem hit so far (bugs, environment, design surprises), with cause, fix and status | A problem is found or resolved |
 | [dev-setup.md](dev-setup.md) | Building, testing and running spikes on a developer machine, plus the machine footprint | Tooling changes |
+| [guides/](guides/) | How to do something with Kiln, step by step, for its users | The commands in it change |
+| [internal/](internal/ROADMAP.md) | The vision, roadmap, architecture map, feature matrix, limits and test strategy | A milestone ends |
 | [adr/](adr/) | Architecture decision records: *why* things are the way they are | A significant decision is made |
 | [spikes/](spikes/) | Time-boxed experiments and their measured results | A spike is planned or finished |
 

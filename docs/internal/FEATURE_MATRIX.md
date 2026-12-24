@@ -1,0 +1,62 @@
+# Feature matrix
+
+As of 2026-12-24. Kiln's column is judged by its code, not its plans: **yes**, **part** (what is
+missing is named) or **no**. The others are from their public documentation, linked below, and were
+not tried. "?" means it wasn't found out. Lerd runs on Windows inside WSL 2; Herd and Kiln run on
+Windows itself.
+
+| | Kiln | Where in Kiln | Lerd | Herd (Windows) |
+|---|---|---|---|---|
+| **PHP** | | | | |
+| Versions side by side, updated, rolled back | yes | `kiln-php`, `kiln-cli/src/php.rs` | yes | yes |
+| A version per site | part: not from `composer.json` or `.php-version` | `kiln-runtime` | yes | yes |
+| Extensions | part: bundled ones and phpredis | `ext.rs`, `pecl.rs` | yes | ? |
+| Xdebug only for requests that ask | yes | `xdebug.rs` | ? | ? |
+| **Other languages** | | | | |
+| Node versions | yes | `kiln-node` | yes | yes |
+| Bun, pnpm, Yarn | part: found, not installed | `init.rs` | yes | ? |
+| Rust, Go, Python | no: `kiln proxy` to a server started by hand | `proxy.rs` | dev servers kept up | Rust and Go installed |
+| **Projects** | | | | |
+| A project file | part: no commands, workers or document root | `kiln-sites/src/manifest.rs` | yes | yes |
+| A cloned project set up | yes | `init.rs` | yes | yes |
+| Several apps in a repository | no | | ? | ? |
+| **Services** | | | | |
+| Databases, search, mail, storage | yes: 13 | `kiln-services` | about 40 | 9, in Pro |
+| Valkey, RabbitMQ, Memcached, Typesense and others | no | | yes | some |
+| Your own service | no | | yes | ? |
+| A server Kiln doesn't run | yes | `external.rs` | yes | ? |
+| **Databases** | | | | |
+| Snapshots, also before risky steps | yes: MySQL, MariaDB, PostgreSQL | `snapshot.rs` | yes | ? |
+| Moved from another server, and checked | yes, in the terminal | `migrate.rs`, `kiln-migrate` | a guide | ? |
+| Moved to a newer major version | yes, the same way | `migrate.rs` | yes | ? |
+| **Parallel work** | | | | |
+| A worktree as a site | part: checked out and served only | `git.rs` | yes | yes, as copies |
+| A database for each | no | | yes | yes |
+| **Assistants (MCP)** | | | | |
+| Reading | yes | `mcp.rs` | yes | yes |
+| Changing | part: services and undo | `mcp.rs` | yes | yes |
+| Read-only unless allowed | yes | `mcp.rs` | not described | not described |
+| **Command line** | | | | |
+| JSON for scripts | yes, everywhere | `out.rs` | some | many |
+| Completion in the shell | no | | yes | not described |
+| **Seeing inside** | | | | |
+| Requests: time, status, slowest | yes | `requests.rs` | yes | yes |
+| Queries of a request | no | | yes | yes, in Pro |
+| Dumps | yes | `devprocs.rs` | yes | yes, in Pro |
+| Failed jobs and queue length | no | | yes | part |
+| **The product** | | | | |
+| Undo for changes to the PC | yes | `kiln-ops` | not described | not described |
+| Updates itself, signed | yes | `self_update.rs` | yes | ? |
+| A documentation site | no: a README and guides | | yes | yes |
+
+Sources: Lerd's [features](https://lerd.sh/features/) and
+[MCP](https://lerd.sh/features/mcp); Herd's
+[changelog](https://herd.laravel.com/docs/windows/changelog),
+[services](https://herd.laravel.com/docs/windows/herd-pro-services/services),
+[workspaces](https://herd.laravel.com/docs/windows/sites/workspaces) and
+[Insights](https://herd.laravel.com/docs/windows/debugging/insights).
+
+## What it says to do
+
+For a Laravel team leaving Herd: databases (done), then its sites, then queries. For agents working
+side by side: worktrees that work when made, a database for each, then the MCP tools to make them.

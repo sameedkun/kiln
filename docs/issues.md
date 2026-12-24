@@ -1689,6 +1689,15 @@ commits and PRs.
 - **Cause:** `kiln mcp` read the setting once, when it started.
 - **Fix:** it reads it for every message.
 
+### I-122: a worktree took its project's other names (fixed)
+
+- **Found:** a review of the code, 2026-12-24.
+- **Cause:** a worktree has the same committed `kiln.toml`. Of two sites that ask for a name, the
+  first in the alphabet got it, and `feature.shop.test` comes before `shop.test`.
+- **Effect:** `admin.test` led to the branch as soon as the worktree was made.
+- **Fix:** a project's names go to it before its worktrees. A worktree served without its project
+  still has them.
+
 ### I-123: a dump loaded under another name could change the database that has its own (fixed)
 
 - **Found:** building `kiln migrate`, 2026-12-24. `kiln db restore` had it too.

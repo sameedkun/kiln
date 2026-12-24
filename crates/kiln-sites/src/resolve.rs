@@ -122,8 +122,15 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
         }
         site.manifest = Some(manifest);
     }
-    for (host, main) in aliases {
+    // A worktree has its project's committed file, and so the same names: they stay the
+    // project's, whichever of the two sorts first (I-122).
+    let worktree = |main: &HostName| is_worktree(&by_host[main.as_str()].project);
+    let (last, first): (Vec<_>, Vec<_>) = aliases.into_iter().partition(|(_, main)| worktree(main));
+    for (host, main) in first.into_iter().chain(last) {
         if by_host.contains_key(host.as_str()) {
+            if is_worktree(&by_host[main.as_str()].project) {
+                continue;
+            }
             warnings.push(format!(
                 "{main}: alias {host} skipped: that name is already a site"
             ));
@@ -134,6 +141,11 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
         alias.alias_of = Some(main);
         by_host.insert(host.to_string(), alias);
     }
+}
+
+/// Whether a folder is a Git worktree beside its project: its `.git` is a file, not a folder.
+fn is_worktree(project: &Path) -> bool {
+    project.join(".git").is_file()
 }
 
 /// `name` as a host under `tld`: `admin` and `admin.test` are both `admin.test`.
@@ -486,6 +498,44 @@ mod tests {
             "an alias never takes another site's name"
         );
         assert_eq!(resolved.warnings.len(), 2, "{:?}", resolved.warnings);
+    }
+
+    /// A worktree has the same committed `kiln.toml`, and `feature.shop.test` sorts first (I-122).
+    #[test]
+    fn a_worktree_leaves_its_projects_other_names_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let (shop, worktree) = (dir.path().join("shop"), dir.path().join("shop-feature"));
+        for folder in [&shop, &worktree] {
+            touch(&folder.join("index.php"));
+            fs::write(
+                folder.join("kiln.toml"),
+                "[site]\nsecure = true\naliases = [\"admin\"]\n",
+            )
+            .unwrap();
+        }
+        touch(&shop.join(".git").join("HEAD"));
+        fs::write(worktree.join(".git"), "gitdir: ../shop/.git/worktrees/x").unwrap();
+        let link = |host: &str, project: &Path| Link {
+            host: host.into(),
+            project: project.to_path_buf(),
+            secure: false,
+        };
+        let links = [
+            link("shop.test", &shop),
+            link("feature.shop.test", &worktree),
+        ];
+        let resolved = resolve(&links, &[], &Tld::default());
+        assert_eq!(
+            hosts(&resolved),
+            ["admin.test", "feature.shop.test", "shop.test"]
+        );
+        assert_eq!(resolved.sites[0].main_host().as_str(), "shop.test");
+        assert!(resolved.sites[1].secure, "the rest of the file counts");
+        assert_eq!(resolved.warnings, Vec::<String>::new());
+
+        // On its own, with the project not served, a worktree has them.
+        let resolved = resolve(&links[1..], &[], &Tld::default());
+        assert_eq!(hosts(&resolved), ["admin.test", "feature.shop.test"]);
     }
 
     #[test]
