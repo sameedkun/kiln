@@ -23,6 +23,8 @@ What Kiln doesn't do, or does only in part, as of 2026-12-24. Bugs are in [issue
 - DBngin's stopped servers are listed from a file DBngin doesn't document. Copying from a running
   DBngin server uses the same way as any other server, and hasn't been tried with DBngin itself.
 - Herd's stopped servers can't be seen. Containers are found by their published port only.
+- A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
+  copied to MySQL. It goes to a MariaDB service.
 - Accounts, rights and server settings aren't copied. The text of views and routines isn't compared.
 - Between MySQL and MariaDB a difference may be reported where a number is only written otherwise.
 
