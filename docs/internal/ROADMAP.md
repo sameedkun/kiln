@@ -7,7 +7,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 |---|---|---|---|
 | 0 | **Discovery**: the code read, claims checked, a baseline, these documents | done 2026-12-24 | 605 Rust tests passed on `main` before any change |
 | 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
-| 2 | **Moving in** | started | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
+| 2 | **Moving in** | databases done; sites and the app next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
 | 3 | **Parallel work**: worktrees and agents | next | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | after 3 | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
