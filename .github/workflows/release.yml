@@ -12,6 +12,8 @@ permissions:
 jobs:
   installer:
     uses: ./.github/workflows/installer.yml
+    secrets:
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
 
   draft:
     name: draft release

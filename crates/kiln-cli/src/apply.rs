@@ -477,6 +477,48 @@ mod system {
             .ok_or_else(|| "cannot tell which folder kiln runs from".to_owned())
     }
 
+    /// Copies the shim over `target`. One that is running can't be written over, but Windows
+    /// lets it be renamed: that command carries on from the old file, deleted the next time.
+    #[cfg(windows)]
+    fn copy_shim(source: &std::path::Path, target: &std::path::Path) -> Result<(), String> {
+        let aside = target.with_extension("old");
+        let _ = std::fs::remove_file(&aside);
+        std::fs::copy(source, target)
+            .or_else(|_| {
+                kiln_sys::rename_replace(target, &aside)?;
+                std::fs::copy(source, target).inspect_err(|_| {
+                    let _ = kiln_sys::rename_replace(&aside, target);
+                })
+            })
+            .map(drop)
+            .map_err(|e| format!("cannot write {}: {e}", target.display()))
+    }
+
+    /// `kiln shims refresh` ([ADR 0096] §6): the shims are copies of `kiln-shim`, so an update
+    /// brings the ones in place up to date. PATH and shims that were never installed stay.
+    ///
+    /// [ADR 0096]: ../../../docs/adr/0096-in-app-updates.md
+    #[cfg(windows)]
+    pub fn shims_refresh() -> Result<(), String> {
+        use kiln_runtime::shim::{SHIMS_DIR, Tool};
+        let shims = kiln_state::default_local_dir()
+            .ok_or("cannot determine Kiln's local data directory")?
+            .join(SHIMS_DIR);
+        let source = std::env::current_exe()
+            .map_err(|e| e.to_string())?
+            .with_file_name(format!("kiln-shim{}", std::env::consts::EXE_SUFFIX));
+        let mut count = 0;
+        for tool in Tool::ALL {
+            let target = shims.join(tool.file_name());
+            if target.is_file() {
+                copy_shim(&source, &target)?;
+                count += 1;
+            }
+        }
+        say!("{count} shims are this Kiln's now.");
+        Ok(())
+    }
+
     #[cfg(windows)]
     /// `kiln shims install` ([ADR 0016] §8, §11, [ADR 0028] §6): copies `kiln-shim` in as
     /// `php.exe`, `composer.exe` and the Node commands, then puts their folder first on the user
@@ -501,14 +543,7 @@ mod system {
         }
         std::fs::create_dir_all(&shims).map_err(|e| e.to_string())?;
         for tool in Tool::ALL {
-            let target = shims.join(tool.file_name());
-            std::fs::copy(&source, &target).map_err(|e| {
-                format!(
-                    "cannot write {} (is a `{}` command still running?): {e}",
-                    target.display(),
-                    tool.name()
-                )
-            })?;
+            copy_shim(&source, &shims.join(tool.file_name()))?;
         }
         say!("Shims written to {}.", shims.display());
 
@@ -578,6 +613,14 @@ mod system {
             .and_then(|_| std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)))
             .and_then(|()| kiln_sys::rename_replace(&temp, dest))
             .map_err(|e| format!("cannot write {}: {e}", dest.display()))
+    }
+
+    /// Kiln has no setup outside Windows, so nothing runs this there.
+    #[cfg(not(windows))]
+    #[allow(clippy::unnecessary_wraps)] // the same signature as on Windows
+    pub fn shims_refresh() -> Result<(), String> {
+        say!("`kiln shims install` writes the shims again.");
+        Ok(())
     }
 
     /// `kiln shims install` on Linux ([ADR 0023]): copies of `kiln-shim` as `php` and
@@ -959,7 +1002,7 @@ pub fn ca_info() -> Result<(), String> {
 
 pub use system::{
     LoginWords, apply_quietly, autostart_disable, autostart_enable, ca_trust, hosts_set,
-    login_item_enable, revert_quietly, shims_install, undo,
+    login_item_enable, revert_quietly, shims_install, shims_refresh, undo,
 };
 #[cfg(windows)]
 pub use system::{dns_set, path_off, path_on};

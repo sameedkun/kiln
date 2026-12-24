@@ -1,10 +1,13 @@
 # Kiln's Windows installer on a GitHub Actions runner (ADR 0093 §7): taking over from a build
-# in another folder, an upgrade over a running Kiln, and both ways to uninstall.
+# in another folder, an upgrade over a running Kiln, Kiln updating itself (ADR 0096), and both
+# ways to uninstall.
 #   windows-installer.ps1 -Setup <Kiln_x.y.z_x64-setup.exe> -Build <folder with the release programs>
+#       -Updates <folder of signed setups installer.yml made>
 # For a throwaway machine only: it ends by removing everything of Kiln's.
 param(
     [Parameter(Mandatory)] [string] $Setup,
-    [Parameter(Mandatory)] [string] $Build
+    [Parameter(Mandatory)] [string] $Build,
+    [Parameter(Mandatory)] [string] $Updates
 )
 $ErrorActionPreference = 'Continue'
 if (-not $env:CI) { throw 'this removes Kiln from the machine it runs on: CI only' }
@@ -125,6 +128,63 @@ Check 'the same setup again stops Kiln first, and the service comes back' {
     if (OnUserPath $installed) { throw 'the upgrade put kiln back on the user PATH' }
     Run "$installed\kiln.exe" path on --yes | Out-Null
     if (-not (OnUserPath $installed)) { throw 'kiln path on did not put it back' }
+}
+
+Write-Host '== Kiln updates itself (ADR 0096)'
+function AppIds { @(Get-Process kiln-desktop -ErrorAction SilentlyContinue | ForEach-Object { $_.Id }) }
+function Update($kind) { & "$installed\kiln.exe" updates install --from (Join-Path $Updates $kind) --yes 2>&1 | Out-String }
+if (Test-Path (Join-Path $Updates 'signed')) {
+    # A tag: the released setup itself, signed with the real key. It proves that key and the one
+    # in Kiln are a pair; the update itself ran on the pull request and nightly.
+    Check 'this release''s signature is one Kiln accepts' {
+        $out = Update 'signed'
+        if ($LASTEXITCODE -or $out -notmatch 'nothing to do') { throw "exit $LASTEXITCODE`:`n$out" }
+    }
+} else {
+    Check 'the app is open, an editor runs kiln mcp, and a php shim is an old one' {
+        Start-Process (Join-Path $installed 'kiln-desktop.exe') -ArgumentList '--background'
+        Wait-For 'the app and the daemon running' { (AppIds) -and (Get-Process kilnd -ErrorAction SilentlyContinue) }
+        $start = New-Object Diagnostics.ProcessStartInfo "$installed\kiln.exe", 'mcp'
+        $start.UseShellExecute = $false
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $script:mcp = [Diagnostics.Process]::Start($start)
+        Start-Sleep -Seconds 1
+        if ($script:mcp.HasExited) { throw 'kiln mcp ended by itself' }
+        New-Item -ItemType Directory -Force $shims | Out-Null
+        Set-Content (Join-Path $shims 'php.exe') 'an old shim'
+    }
+    foreach ($kind in 'tampered', 'other-key', 'renamed') {
+        Check "a setup that is $kind is refused, and Kiln keeps running" {
+            $before = AppIds
+            $out = Update $kind
+            if (-not $LASTEXITCODE) { throw "it was accepted:`n$out" }
+            if ($out -notmatch 'signed by Kiln') { throw "refused for another reason:`n$out" }
+            if (Get-Process 'Kiln_*' -ErrorAction SilentlyContinue) { throw 'its setup was started' }
+            if (Compare-Object $before (AppIds)) { throw 'the app did not keep running' }
+        }
+    }
+    Check 'a signed one installs over the open Kiln, which opens again with its services' {
+        $before = AppIds
+        $out = Update 'good'
+        if ($LASTEXITCODE) { throw "exit $LASTEXITCODE`:`n$out" }
+        Wait-For 'the app open again' { AppIds | Where-Object { $before -notcontains $_ } } 180
+        Wait-For 'the setup ended' { -not (Get-Process 'Kiln_*' -ErrorAction SilentlyContinue) } 60
+        Wait-For 'the daemon running' { Get-Process kilnd -ErrorAction SilentlyContinue }
+        if ((MailTotal) -ne 1) { throw 'the service did not come back with its mail' }
+        foreach ($name in 'kiln', 'kilnd', 'kiln-supervisor', 'kiln-helper', 'kiln-shim') {
+            $new = (Get-FileHash (Join-Path $installed "$name.exe")).Hash
+            if ($new -ne (Get-FileHash (Join-Path $Build "$name.exe")).Hash) { throw "$name.exe isn't the setup's" }
+        }
+    }
+    Check 'kiln mcp ran through it from the old file; the php shim is the new one' {
+        if ($script:mcp.HasExited) { throw 'kiln mcp was stopped' }
+        if (-not (Get-ChildItem $installed -Filter '*.old')) { throw 'nothing was moved aside: kiln.exe was not in use, so this checked nothing' }
+        $shim = (Get-FileHash (Join-Path $shims 'php.exe')).Hash
+        if ($shim -ne (Get-FileHash (Join-Path $installed 'kiln-shim.exe')).Hash) { throw 'the php shim is still the old one' }
+        $script:mcp.Kill()
+        $script:mcp.WaitForExit()
+    }
 }
 
 Write-Host '== Uninstall: programs only'

@@ -323,6 +323,8 @@ impl Daemon {
         "logs.tail",
         "footprint.get",
         "updates.check",
+        "updates.kiln",
+        "updates.check_now",
         "requests.get",
         "services.databases",
         "git.branches",
@@ -1265,6 +1267,9 @@ fn plain_read(method: &str) -> Option<&'static [&'static str]> {
         "settings.get" => &["settings"],
         "footprint.get" => &["footprint"],
         "updates.check" => &["updates"],
+        // A newer Kiln alone (ADR 0096): only when checking is on, or because the user asked.
+        "updates.kiln" => &["updates", "kiln"],
+        "updates.check_now" => &["updates", "check"],
         "editor.get" => &["editor"],
         "snapshots.settings" => &["db", "snapshot-settings"],
         "xdebug.status" => &["php", "xdebug", "status"],

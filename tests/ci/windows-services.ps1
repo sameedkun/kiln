@@ -1316,6 +1316,13 @@ Check 'kiln updates: PHP patches from windows.php.net; GitHub only once turned o
     if (-not $data.kiln.checking) { throw "check-kiln on didn't take: $($data.kiln | ConvertTo-Json)" }
     Kiln updates check-kiln off | Out-Null
     Expect '"checking": false' (Kiln daemon call updates.check)
+    # The app's own read asks nobody while it's off (ADR 0096); a check by hand asks once.
+    Expect '"latest": null' (Kiln daemon call updates.kiln)
+    $data = & $last (Kiln --json updates check)
+    if ($data.kiln.checking -or -not ($data.kiln.latest -or $data.kiln.error)) { throw "updates check: $($data.kiln | ConvertTo-Json)" }
+    if ($data.kiln.can_install) { throw 'a build says it can update itself' }
+    $out = & $Kiln updates install --yes 2>&1 | Out-String
+    if (-not $LASTEXITCODE -or $out -notmatch "wasn't installed with its setup") { throw "a build tried to update itself: $out" }
 }
 Check 'kiln cache clear: the download cache is emptied; what is installed keeps working' {
     $out = (Kiln --json cache clear) -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json

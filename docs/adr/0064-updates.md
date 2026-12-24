@@ -1,6 +1,6 @@
 # 0064. Updates: PHP patches where they apply, and a new Kiln only when asked
 
-- **Status:** accepted
+- **Status:** accepted; §4 replaced by [ADR 0096](0096-in-app-updates.md)
 - **Date:** 2026-11-14
 - **Task:** P4-17 · Builds on [ADR 0052](0052-phase-4-screens-and-scope.md)
 

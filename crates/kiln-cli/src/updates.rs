@@ -1,14 +1,16 @@
 //! `kiln updates` ([ADR 0064]): PHP patch releases for the versions Kiln has installed, and,
-//! only when the user turned it on, a newer Kiln on GitHub.
+//! only when the user turned it on or asks now, a newer Kiln on GitHub. Installing it is
+//! `self_update` ([ADR 0096]).
 //!
 //! [ADR 0064]: ../../../docs/adr/0064-updates.md
+//! [ADR 0096]: ../../../docs/adr/0096-in-app-updates.md
 
 use serde_json::json;
 
 /// `on` when Kiln may ask GitHub for its newest release; off (unset) by default.
 pub const CHECK_KILN_KEY: &str = "updates.check_kiln";
 
-/// Kiln's releases on GitHub. Only read when [`CHECK_KILN_KEY`] is on.
+/// Kiln's releases on GitHub. Only read when [`CHECK_KILN_KEY`] is on, or when the user asks.
 const LATEST_URL: &str = "https://api.github.com/repos/sameedkun/kiln/releases/latest";
 const RELEASES_PAGE: &str = "https://github.com/sameedkun/kiln/releases";
 
@@ -58,7 +60,7 @@ fn php_updates() -> Result<Vec<(String, String)>, String> {
 }
 
 /// Kiln's newest release on GitHub: `Ok(None)` when there is none yet.
-fn kiln_latest() -> Result<Option<String>, String> {
+pub fn kiln_latest() -> Result<Option<String>, String> {
     let text = match crate::php::fetcher()?.get_text(LATEST_URL, 1 << 20) {
         Ok(text) => text,
         Err(e) if e.to_string().contains("404") => return Ok(None),
@@ -69,33 +71,74 @@ fn kiln_latest() -> Result<Option<String>, String> {
     Ok(value["tag_name"].as_str().map(str::to_owned))
 }
 
+/// What Kiln knows of a newer Kiln, for the app.
+fn kiln_json(checking: bool, latest: &Result<Option<String>, String>) -> serde_json::Value {
+    let current = env!("CARGO_PKG_VERSION");
+    let (latest, error) = match latest {
+        Ok(v) => (v.as_deref(), None),
+        Err(e) => (None, Some(e)),
+    };
+    json!({
+        "version": current,
+        "checking": checking,
+        "latest": latest,
+        "update": latest.is_some_and(|l| is_newer(l, current)),
+        "can_install": crate::self_update::installed(),
+        "error": error,
+        "page": RELEASES_PAGE,
+    })
+}
+
+fn say_kiln(latest: &Result<Option<String>, String>) {
+    let current = env!("CARGO_PKG_VERSION");
+    match latest {
+        Ok(Some(latest)) if is_newer(latest, current) => {
+            let latest = latest.trim_start_matches('v');
+            if crate::self_update::installed() {
+                say!("Kiln {latest} is out (this is {current}): `kiln updates install`.");
+            } else {
+                say!("Kiln {latest} is out (this is {current}): {RELEASES_PAGE}");
+            }
+        }
+        Ok(_) => say!("Kiln {current} is the newest."),
+        Err(e) => say!("Couldn't ask GitHub for Kiln's newest release: {e}"),
+    }
+}
+
+/// `kiln updates check` asks GitHub once, now, whatever the setting says; `kiln updates kiln`
+/// (the app's own read) only when checking is on.
+pub fn kiln(now: bool) -> Result<(), String> {
+    let checking = check_kiln(&crate::web::open_store()?);
+    let latest = if checking || now {
+        kiln_latest()
+    } else {
+        Ok(None)
+    };
+    if crate::out::json() {
+        crate::out::data(json!({ "kiln": kiln_json(checking, &latest) }));
+    } else if checking || now {
+        say_kiln(&latest);
+    } else {
+        say!("Kiln isn't checking for a new version: `kiln updates check` does it once.");
+    }
+    Ok(())
+}
+
 /// `kiln updates`: what can be updated. PHP's index is read every time; GitHub only when
 /// checking for Kiln is on.
 pub fn updates() -> Result<(), String> {
     let store = crate::web::open_store()?;
     let php = php_updates()?;
-    let current = env!("CARGO_PKG_VERSION");
     let checking = check_kiln(&store);
     let latest = if checking { kiln_latest() } else { Ok(None) };
     if crate::out::json() {
-        let (latest, error) = match &latest {
-            Ok(v) => (v.clone(), None),
-            Err(e) => (None, Some(e.clone())),
-        };
         crate::out::data(json!({
             "php": php.iter().map(|(installed, newest)| json!({
                 "version": installed,
                 "newest": newest,
                 "update": is_newer(newest, installed),
             })).collect::<Vec<_>>(),
-            "kiln": {
-                "version": current,
-                "checking": checking,
-                "latest": latest,
-                "update": latest.as_deref().is_some_and(|l| is_newer(l, current)),
-                "error": error,
-                "page": RELEASES_PAGE,
-            },
+            "kiln": kiln_json(checking, &latest),
         }));
         return Ok(());
     }
@@ -110,15 +153,12 @@ pub fn updates() -> Result<(), String> {
     if !any {
         say!("Kiln's PHP is up to date.");
     }
-    match (checking, latest) {
-        (false, _) => say!(
-            "Kiln itself isn't checked: `kiln updates check-kiln on` lets Kiln ask GitHub for its newest release."
-        ),
-        (true, Ok(Some(latest))) if is_newer(&latest, current) => {
-            say!("Kiln {latest} is out (this is {current}): {RELEASES_PAGE}");
-        }
-        (true, Ok(_)) => say!("Kiln {current} is the newest."),
-        (true, Err(e)) => say!("Couldn't ask GitHub for Kiln's newest release: {e}"),
+    if checking {
+        say_kiln(&latest);
+    } else {
+        say!(
+            "Kiln itself isn't checked: `kiln updates check` asks GitHub once, and `kiln updates check-kiln on` lets Kiln do it by itself."
+        );
     }
     Ok(())
 }
@@ -131,7 +171,7 @@ pub fn set_check_kiln(on: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     if on {
         say!(
-            "Kiln asks GitHub for its newest release when you check for updates. It sends nothing about you or this PC."
+            "Kiln asks GitHub for its newest release when the app starts and twice a day. It sends nothing about you or this PC."
         );
     } else {
         say!("Kiln doesn't ask GitHub for new releases.");

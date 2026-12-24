@@ -5,6 +5,11 @@ name: Installer
 # Release (tags); by hand it makes the installer as an artifact.
 on:
   workflow_call:
+    secrets:
+      # Signs a tag's setup (ADR 0096). Pull requests and the nightly run don't get it: they
+      # make a key of their own, and a Kiln that trusts that one.
+      TAURI_SIGNING_PRIVATE_KEY:
+        required: false
   workflow_dispatch:
 
 permissions:
@@ -36,20 +41,64 @@ jobs:
           workspaces: |
             .
             apps/desktop/src-tauri -> ../../../target
+      - name: a key for this run alone
+        if: github.ref_type != 'tag'
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          mkdir -p ../../target/test-key
+          npx tauri signer generate --ci -p "" -w ../../target/test-key/ours.key > /dev/null
+          npx tauri signer generate --ci -p "" -w ../../target/test-key/other.key > /dev/null
+          echo "KILN_UPDATE_KEY=$(base64 -d ../../target/test-key/ours.key.pub | sed -n 2p)" >> "$GITHUB_ENV"
       - name: build the installer
         shell: powershell
         env:
           TAG: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
         run: scripts\release.ps1 -Tag "$env:TAG"
-      - name: install, upgrade, uninstall
+      - name: sign the setup
+        if: github.ref_type == 'tag'
+        shell: bash
+        working-directory: apps/desktop
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          [ -n "$TAURI_SIGNING_PRIVATE_KEY" ] || { echo "TAURI_SIGNING_PRIVATE_KEY isn't set: this release couldn't update an installed Kiln"; exit 1; }
+          version="${TAG#v}"
+          setup="../../target/release/bundle/nsis/Kiln_${version}_x64-setup.exe"
+          npx tauri signer sign -p "" --app-version "$version" "$setup" > /dev/null
+          mkdir -p ../../target/updates/signed
+          cp "$setup" "$setup.sig" ../../target/updates/signed/
+      # The same setup, signed as a later version with this run's own key: a whole update without
+      # building Kiln twice. Never with the real key, which must not sign a version it isn't.
+      - name: updates to try
+        if: github.ref_type != 'tag'
+        shell: bash
+        working-directory: apps/desktop
+        run: |
+          built=$(ls ../../target/release/bundle/nsis/*-setup.exe)
+          name=Kiln_99.0.0_x64-setup.exe
+          for kind in good tampered other-key renamed; do
+            mkdir -p "../../target/updates/$kind"
+            cp "$built" "../../target/updates/$kind/$name"
+          done
+          sign() { npx tauri signer sign -f "../../target/test-key/$1.key" -p "" --app-version "$2" "$3" > /dev/null; }
+          sign ours 99.0.0 "../../target/updates/good/$name"
+          sign other 99.0.0 "../../target/updates/other-key/$name"
+          cp "../../target/updates/good/$name.sig" ../../target/updates/tampered/
+          printf 'x' >> "../../target/updates/tampered/$name"
+          sign ours 98.0.0 "../../target/updates/renamed/$name"
+          ls ../../target/updates/*
+      - name: install, update, upgrade, uninstall
         shell: powershell
         run: |
           $setup = Get-Item target\release\bundle\nsis\*-setup.exe
-          tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release"
+          tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release" -Updates "$pwd\target\updates"
       - uses: actions/upload-artifact@v7
         with:
           name: kiln-setup
           path: |
             target/release/bundle/nsis/*-setup.exe
             target/release/bundle/nsis/*-setup.exe.sha256
+            target/release/bundle/nsis/*-setup.exe.sig
           if-no-files-found: error

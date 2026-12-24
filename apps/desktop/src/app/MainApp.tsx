@@ -21,6 +21,7 @@ import { closeNoticeRead, isDevProcess, setTray, windowAction, type DaemonState,
 import { Home } from "./Home";
 import { Onboarding } from "./Onboarding";
 import { useDaemon, useRead } from "./hooks";
+import { KilnUpdateProvider, useKilnUpdate } from "./KilnUpdate";
 import { DoctorPage, HistoryPage } from "./HistoryDoctor";
 import { LogsPage } from "./LogsPage";
 import { Settings } from "./Pages";
@@ -82,12 +83,21 @@ const daemonWords: Record<Exclude<DaemonState, "running">, string> = {
 };
 
 export function MainApp() {
+  return (
+    <KilnUpdateProvider>
+      <Main />
+    </KilnUpdateProvider>
+  );
+}
+
+function Main() {
   // `?page=` opens on a page: the dev harness uses it (dev.html); the app has no query.
   const [page, setPage] = useState(() => new URLSearchParams(location.search).get("page") ?? "home");
   const [firstClose, setFirstClose] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
   const [askedSetUp, setAskedSetUp] = useState(false);
   const daemon = useDaemon();
+  const { kiln: update } = useKilnUpdate();
   const sites = useRead<SitesList>("sites.list");
   const services = useRead<ServicesList>("services.list");
 
@@ -141,7 +151,7 @@ export function MainApp() {
       <div className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
         <Sidebar
           items={pages}
-          footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular /> }]}
+          footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined }]}
           current={page.startsWith("site:") ? "sites" : page.startsWith("service:") ? "services" : page.startsWith("logs:") ? "logs" : page}
           onSelect={setPage}
           status={

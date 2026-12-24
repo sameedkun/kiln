@@ -119,6 +119,8 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["undo"], true),
     (&["cache", "clear"], false),
     (&["updates", "check-kiln"], false),
+    // A newer Kiln (ADR 0096): only from Kiln's own releases, only with its signature.
+    (&["updates", "install"], true),
     (&["mcp", "allow-changes"], false),
     (&["web", "install"], false),
     (&["web", "start"], false),
@@ -191,6 +193,9 @@ fn refused_option(args: &[String]) -> Option<String> {
             "through the API, `config save` takes the app's staged text (--staged), not a file"
                 .into(),
         );
+    }
+    if starts(&["updates", "install"]) && has("--from") {
+        return Some("through the API, Kiln updates only from its own releases".into());
     }
     if starts(&["service", "attach"]) && (has("--password") || has("--bin")) {
         return Some(
@@ -376,6 +381,8 @@ mod tests {
             "php ext list",
             "php",
             "daemon stop",
+            "updates install --from D:/x",
+            "updates install --from=D:/x",
             "--help",
             "-V",
         ] {
