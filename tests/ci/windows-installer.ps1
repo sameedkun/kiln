@@ -166,7 +166,8 @@ if (Test-Path (Join-Path $Updates 'signed')) {
     }
     Check 'a signed one installs over the open Kiln, which opens again with its services' {
         $before = AppIds
-        $out = Update 'good'
+        # As kilnd runs it for the app: JSON lines, the confirmation answered.
+        $out = & "$installed\kiln.exe" --json --confirmed updates install --from (Join-Path $Updates 'good') 2>&1 | Out-String
         if ($LASTEXITCODE) { throw "exit $LASTEXITCODE`:`n$out" }
         Wait-For 'the app open again' { AppIds | Where-Object { $before -notcontains $_ } } 180
         Wait-For 'the setup ended' { -not (Get-Process 'Kiln_*' -ErrorAction SilentlyContinue) } 60

@@ -135,7 +135,13 @@ pub fn updates() -> Result<(), String> {
     let store = crate::web::open_store()?;
     let php = php_updates()?;
     let checking = check_kiln(&store);
-    let latest = if checking { kiln_latest() } else { Ok(None) };
+    // The app's PHP page reads this after every change, and wants only PHP: a newer Kiln has a
+    // read of its own there (`kiln` below), asked twice a day (ADR 0096 §1).
+    let latest = if checking && !crate::out::json() {
+        kiln_latest()
+    } else {
+        Ok(None)
+    };
     if crate::out::json() {
         crate::out::data(json!({
             "php": php.iter().map(|(installed, newest)| json!({
