@@ -328,7 +328,7 @@ export function NodePage() {
   const { run, ask } = useChanges();
   const [installing, setInstalling] = useState(false);
   const versions = node.data?.versions ?? [];
-  const usedBy = (version: string) => (sites.data?.sites ?? []).filter((s) => s.node.version === version).map((s) => s.host);
+  const usedBy = (version: string) => (sites.data?.sites ?? []).filter((s) => !s.tool && s.node.version === version).map((s) => s.host);
   return (
     <Page title="Node" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
       {node.error && <p className="text-[13px] text-bad">{node.error}</p>}

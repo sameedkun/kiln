@@ -64,6 +64,15 @@ pub fn tool(name: &str) -> Option<&'static Tool> {
     TOOLS.iter().find(|t| t.name == name)
 }
 
+/// The tool a site serves, from its project folder: one inside that tool's own folder. Both
+/// paths are real ones (canonical), so a folder spelled differently still matches.
+#[must_use]
+pub fn served_from(tools: &Path, project: &Path) -> Option<&'static Tool> {
+    TOOLS
+        .iter()
+        .find(|t| project.starts_with(tools.join(t.name)))
+}
+
 /// A PHP string literal of `text`, single-quoted.
 fn php_string(text: &str) -> String {
     format!("'{}'", text.replace('\\', "\\\\").replace('\'', "\\'"))
@@ -190,6 +199,25 @@ impl Tool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_site_in_a_tools_folder_is_that_tool_and_any_other_is_a_project() {
+        let tools = Path::new("/k/tools");
+        for t in &TOOLS {
+            assert_eq!(served_from(tools, &t.root(tools)).unwrap().name, t.name);
+        }
+        for project in [
+            "/code/adminer",
+            "/code/shop",
+            "/k/tools",
+            "/k/tools/adminer-fork",
+        ] {
+            assert!(
+                served_from(tools, Path::new(project)).is_none(),
+                "{project}"
+            );
+        }
+    }
 
     #[test]
     fn tools_are_pinned_and_named_for_their_sites() {

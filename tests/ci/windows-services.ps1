@@ -127,7 +127,7 @@ Check 'service add mariadb --version 11.8: beside it, on another port' {
 Check 'neither keeps a binary log (I-114)' {
     foreach ($name in 'mysql-8.4', 'mariadb-11.8') {
         $value = Sql $name 'SELECT CONCAT(''log_bin='', @@GLOBAL.log_bin);'
-        if ($value -notmatch 'log_bin=0') { throw "${name}: $value" }
+        if ($value -notmatch 'log_bin=(0|OFF)') { throw "${name}: $value" }
     }
 }
 Check 'only loopback listens on their ports (no X plugin on 33060)' {
@@ -220,6 +220,13 @@ Check 'tool add adminer: from GitHub, served as adminer.test' {
     $out = Kiln tool add adminer
     $script:adminer = [regex]::Match($out, 'URL: (\S+)').Groups[1].Value
     if (-not $script:adminer) { throw "no URL in:`n$out" }
+}
+Check 'both are listed as tools, not projects, so the app shows them with the proxies' {
+    $sites = (@(& $Kiln --json sites) | Select-Object -Last 1 | ConvertFrom-Json).data.sites
+    foreach ($pair in ('pma.test', 'phpmyadmin'), ('adminer.test', 'adminer')) {
+        $site = $sites | Where-Object { $_.host -eq $pair[0] }
+        if ($site.tool.name -ne $pair[1]) { throw "$($pair[0]): $($site | ConvertTo-Json -Depth 4)" }
+    }
 }
 # The hosts file isn't touched in CI: curl resolves the sites' names to 127.0.0.1 itself.
 $jar = Join-Path $dir 'cookies.txt'

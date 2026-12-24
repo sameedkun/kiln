@@ -478,7 +478,7 @@ export function WireDialog({ instance, sites, project: fixed, onClose }: { insta
   const [project, setProject] = useState(fixed ?? "");
   const [database, setDatabase] = useState("");
   const [redis, setRedis] = useState({ cache: true, session: false, queue: true });
-  const list = (sites?.sites ?? []).filter((s) => s.source !== "alias");
+  const list = (sites?.sites ?? []).filter((s) => s.source !== "alias" && !s.tool);
   const site = list.find((s) => s.project === project);
   const db = instance.databases && database ? databaseName(database) : null;
   const ready = Boolean(site) && (!database || db !== null);

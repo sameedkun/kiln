@@ -124,8 +124,13 @@ function world(scenario: Scenario, dns: boolean): World {
     sites: [
       site("shopchan.test", SHOP, { aliases: [{ host: "admin.shopchan.test", from: "kiln" }] }),
       site("admin.shopchan.test", SHOP, { source: "alias", alias_of: "shopchan.test", domain: true, aliases: [] }),
+      site("pma.test", `${DIR}\\tools\\phpmyadmin\\phpMyAdmin-5.2.3-english`, { secure: false, url: "http://pma.test", driver: "php", framework: "php", framework_version: null, git_branch: null, tool: { name: "phpmyadmin", display: "phpMyAdmin" } }),
+      site("adminer.test", `${DIR}\\tools\\adminer\\adminer-6.2.0`, { secure: false, url: "http://adminer.test", driver: "php", framework: "php", framework_version: null, git_branch: null, tool: { name: "adminer", display: "Adminer" } }),
     ],
-    proxies: [{ host: "mailpit.test", url: "https://mailpit.test", target: "127.0.0.1:8025", in_hosts: true }],
+    proxies: [
+      { host: "mailpit.test", url: "https://mailpit.test", target: "127.0.0.1:8025", in_hosts: true },
+      { host: "pgadmin.test", url: "http://pgadmin.test", target: "127.0.0.1:5050", in_hosts: true },
+    ],
     instances: [
       instance("mysql-9.7", "mysql", {
         version: "9.7.0",

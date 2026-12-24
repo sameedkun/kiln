@@ -63,7 +63,9 @@ export function Home({ go }: { go: (page: string) => void }) {
   // site's processes being on its page (ADR 0092 §4).
   const down = all.filter((i) => i.enabled && !i.running);
   const instances = all.filter((i) => !isDevProcess(i));
-  const listed = sites.data?.sites.filter((s) => s.source !== "alias") ?? [];
+  const listed = sites.data?.sites.filter((s) => s.source !== "alias" && !s.tool) ?? [];
+  // phpMyAdmin and Adminer are listed with the proxies, not as projects (ADR 0043).
+  const tools = sites.data?.sites.filter((s) => s.tool) ?? [];
 
   return (
     <Page title="Home">
@@ -82,9 +84,9 @@ export function Home({ go }: { go: (page: string) => void }) {
         </Notice>
       )}
 
-      <Section title="Sites" meta={sites.data ? `${count(listed.length, "site", "sites")} · ${count(sites.data.proxies.length, "proxy", "proxies")}` : undefined}>
+      <Section title="Sites" meta={sites.data ? `${count(listed.length, "site", "sites")} · ${count(sites.data.proxies.length, "proxy", "proxies")}${tools.length > 0 ? ` · ${count(tools.length, "tool", "tools")}` : ""}` : undefined}>
         {sites.error && <Empty>{sites.error}</Empty>}
-        {sites.data && listed.length === 0 && sites.data.proxies.length === 0 && (
+        {sites.data && listed.length + tools.length + sites.data.proxies.length === 0 && (
           <Empty>
             No sites yet. In a terminal, <code className="font-mono text-xs">kiln link</code> in a project folder, or{" "}
             <code className="font-mono text-xs">kiln park</code> in a folder of projects. Adding sites here comes with the Sites page.
@@ -101,6 +103,17 @@ export function Home({ go }: { go: (page: string) => void }) {
               <Tag>{s.driver}</Tag>
             </Detail>
             <Detail>{s.php?.version ? `PHP ${s.php.version}` : s.php ? "PHP: none installed" : "static"}</Detail>
+          </Row>
+        ))}
+        {tools.map((s) => (
+          <Row key={s.host} columns={siteCols} actions={<Button variant="quiet" aria-label={`Open ${s.host}`} icon={<Open16Regular />} onClick={() => open(s.host)} />}>
+            <RowName before={<LockClosed12Regular aria-label={s.secure ? "HTTPS" : undefined} aria-hidden={s.secure ? undefined : true} className={`shrink-0 text-text-3 ${s.secure ? "" : "invisible"}`} />} sub={<span className="font-sans">{s.tool!.display}</span>} mono>
+              {s.host}
+            </RowName>
+            <Detail>
+              <Tag>tool</Tag>
+            </Detail>
+            <Detail>{s.in_hosts ? (s.php?.version ? `PHP ${s.php.version}` : "PHP: none installed") : "not found by name yet"}</Detail>
           </Row>
         ))}
         {sites.data?.proxies.map((p) => (

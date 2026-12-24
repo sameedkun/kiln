@@ -57,6 +57,9 @@ would go stale.
    fails on any PHP warning or deprecation notice in their pages.
 6. **Uninstall:** a site inside Kiln's tools folder is Kiln's own, not a project. So it
    doesn't stop Kiln's folder being deleted ([ADR 0018](0018-history-undo-uninstall.md) §5).
+7. **In the app** (added 2026-12-24): `sites.list` marks these sites with `tool`, and the app
+   lists them under "Proxies and tools", not with the projects. A site's `.env` can't be
+   pointed at a service for them, and removing one there is `kiln tool remove`.
 
 ## Consequences
 
