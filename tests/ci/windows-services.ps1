@@ -1884,7 +1884,8 @@ CREATE FUNCTION one() RETURNS int LANGUAGE sql AS 'SELECT 1';
     Client 'postgres-18' 'postgres' 'DROP DATABASE moved;' | Out-Null
     $back = & $Kiln migrate databases postgres-18 postgres-17 --yes 2>&1 | Out-String
     $global:LASTEXITCODE = 0
-    Expect 'only copy to the same version or a newer one' $back
+    # The start of it: PowerShell breaks a program's error lines at the window's width.
+    Expect 'PostgreSQL 17 is older than PostgreSQL 18' $back
 }
 Check 'kiln service updates (ADR 0090): every instance on Kiln''s pin; update and rollback say why they do nothing' {
     Expect 'Every service is on the patch Kiln pins' (Kiln service updates)

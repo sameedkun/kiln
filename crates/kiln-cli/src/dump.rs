@@ -391,7 +391,11 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let input = File::open(file).map_err(unreadable)?;
     let input: Box<dyn Read + Send> = if matches!(provider.kind(), "mysql" | "mariadb") {
-        without_gtids(input).map_err(unreadable)?
+        let input = without_gtids(input).map_err(unreadable)?;
+        // Loaded under another name, it must not change the database that has its own (I-123).
+        Box::new(kiln_migrate::rewrite::Portable::renamed(BufReader::new(
+            input,
+        )))
     } else {
         Box::new(input)
     };

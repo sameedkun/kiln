@@ -192,3 +192,33 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     assert!(!ok && out.contains("won't replace"), "{out}");
     assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
 }
+
+/// A dump names its own database in one place: where a trigger was made under another
+/// collation than the database has now. Loaded under another name, that must not reach the
+/// database that has the first one (I-123).
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_copy_under_another_name_leaves_the_first_ones_database_alone() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop COLLATE utf8mb4_unicode_ci; CREATE TABLE shop.t (id INT);
+         CREATE TRIGGER shop.up BEFORE INSERT ON shop.t FOR EACH ROW SET NEW.id = NEW.id + 1;
+         ALTER DATABASE shop COLLATE utf8mb4_general_ci;",
+    );
+    server.kilns_sql("CREATE DATABASE shop COLLATE utf8mb4_bin;");
+    let collations = "SELECT schema_name, default_collation_name FROM information_schema.schemata
+        WHERE schema_name LIKE 'shop%' ORDER BY schema_name";
+    let as_made = "shop\tutf8mb4_bin\nshop2\tutf8mb4_general_ci";
+
+    let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
+    assert!(ok, "{out}");
+    assert_eq!(server.kilns_sql(collations), as_made);
+
+    // The same for a file loaded by hand.
+    let file = server.root().join("shop.sql");
+    let file = file.to_str().unwrap();
+    server.kiln_ok(&["db", "dump", "theirs", "shop", "--output", file]);
+    server.kilns_sql("DROP DATABASE shop2; CREATE DATABASE shop2 COLLATE utf8mb4_general_ci;");
+    server.kiln_ok(&["db", "restore", "mysql-9.7", file, "shop2"]);
+    assert_eq!(server.kilns_sql(collations), as_made);
+}

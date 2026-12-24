@@ -180,7 +180,9 @@ impl Endpoint<'_> {
             .collect())
     }
 
-    fn takes_collation(&self, collation: &str) -> bool {
+    /// Whether the server knows `collation`, asked by using it.
+    #[must_use]
+    pub fn takes_collation(&self, collation: &str) -> bool {
         let Some((charset, _)) = collation.split_once('_') else {
             return false;
         };

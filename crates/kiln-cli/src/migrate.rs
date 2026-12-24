@@ -8,7 +8,7 @@
 //!
 //! [ADR 0097]: ../../../docs/adr/0097-copying-databases.md
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use kiln_migrate::contents::{self, Contents};
 use kiln_migrate::plan::{self, Database, Fit, Server, Target};
-use kiln_migrate::rewrite::Portable;
+use kiln_migrate::rewrite::{Changes, Portable};
 use kiln_services::copy::{Defaults, Endpoint};
 use kiln_services::{InstanceDirs, Launch, ServiceProvider};
 use kiln_state::ServiceRecord;
@@ -415,23 +415,36 @@ fn copy_through(
     let dump = Counted::new(open().map_err(unreadable)?, &label, total);
     let result = to.load(&item.to).and_then(|client| {
         if engine.is_mysql_like() {
-            let mut portable = Portable::new(BufReader::with_capacity(1 << 20, dump));
+            let mut asked = BTreeMap::new();
+            let has = |collation: &str| {
+                *asked
+                    .entry(collation.to_owned())
+                    .or_insert_with(|| to.takes_collation(collation))
+            };
+            let mut portable = Portable::new(BufReader::with_capacity(1 << 20, dump), has);
             feed(&client, &mut portable)?;
-            Ok(portable.changes().definers)
+            Ok(portable.changes())
         } else {
             feed(&client, &mut { dump })?;
-            Ok(0)
+            Ok(Changes::default())
         }
     });
-    let definers = match result {
-        Ok(definers) => definers,
+    let changes = match result {
+        Ok(changes) => changes,
         Err(e) => return Err(undo(dest, &item.to, note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
-    if definers > 0 {
+    if changes.collations > 0 {
         say!(
-            "Note: {definers} view(s), trigger(s) or routine(s) of {name} ran as an account of {}; in the copy they run as root.",
+            "Note: some views, triggers or routines of {name} compared text by a collation {} lacks; in the copy they use the same character set's unicode_ci.",
+            dest.name()
+        );
+    }
+    if changes.definers > 0 {
+        say!(
+            "Note: {} view(s), trigger(s) or routine(s) of {name} ran as an account of {}; in the copy they run as root.",
+            changes.definers,
             source.name()
         );
     }
@@ -605,7 +618,7 @@ fn dump_to(launch: &Launch, file: &Path, name: &str, bytes: u64) -> Result<(), S
 }
 
 /// Runs a client with `dump` on its standard input.
-fn feed(client: &Launch, dump: &mut (impl Read + Send)) -> Result<(), String> {
+fn feed(client: &Launch, dump: &mut impl Read) -> Result<(), String> {
     let mut child = start(client, Stdio::piped(), Stdio::null())?;
     let errors = errors_of(&mut child);
     let fed = child

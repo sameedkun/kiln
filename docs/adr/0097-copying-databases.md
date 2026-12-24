@@ -41,8 +41,14 @@ goes wrong in practice:
 
    A database that can't be copied is listed with the reason, and the others go on.
 3. **The way:** the source's own tool dumps to a file; the file is loaded into a database made
-   for it. Two things are changed on the way, never inside a row: MariaDB's first line, and the
-   accounts of views, triggers, routines and events, which become the one that loads them.
+   for it. Four things are changed on the way, never inside a row:
+   - MariaDB's first line, which MySQL's client doesn't know;
+   - the accounts of views, triggers, routines and events, which become the one that loads them;
+   - the collation those were made under, when the destination lacks it. MariaDB 11.5 and later
+     writes its own on every one, so no database with a view would go to MySQL. They get the
+     same character set's `unicode_ci`, and Kiln says so. A table's own collation is never
+     changed: that could merge values that were different, so the database is refused;
+   - the database's own name, in the one place a dump has it ([I-123](../issues.md#i-123)).
 4. **Verified means compared.** Kiln dumps the copy again, and compares each table's rows with
    the dump that was loaded: how many, and a hash of their values that doesn't depend on their
    order. Views, routines, triggers and the like are compared by name.

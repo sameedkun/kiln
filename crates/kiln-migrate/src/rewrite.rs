@@ -1,11 +1,15 @@
 //! The lines of a `MySQL` or `MariaDB` dump that can't be loaded elsewhere as they are (ADR 0097
-//! §3). Only two, and never inside a row:
+//! §3). Only these, and never inside a row:
 //!
 //! - `mariadb-dump`'s first line, which turns on a mode only `MariaDB`'s client has. `MySQL`'s
 //!   client stops at it.
 //! - `DEFINER=` accounts of views, triggers, routines and events. An account that doesn't exist
 //!   on the destination leaves them there but failing when used (error 1449), so they become
 //!   the account that loads them.
+//! - The collation a view, trigger or routine was made under, when the destination lacks it: a
+//!   newer `MariaDB` writes its own on every one, and `MySQL` stops at it.
+//! - ``ALTER DATABASE `name` ``, around a trigger or routine made when its database had another
+//!   collation: under another name, it would change the database that has the first (I-123).
 
 use std::io::{BufRead, Read};
 
@@ -14,18 +18,33 @@ use std::io::{BufRead, Read};
 pub struct Changes {
     /// Views, triggers, routines and events whose account was replaced.
     pub definers: u64,
+    /// How often a collation the destination lacks was replaced by its character set's Unicode one.
+    pub collations: u64,
 }
 
+/// Whether the destination has a collation.
+type Has<'a> = Box<dyn FnMut(&str) -> bool + Send + 'a>;
+
 /// A dump, read through the changes.
-#[derive(Debug)]
-pub struct Portable<R> {
+pub struct Portable<'a, R> {
     dump: R,
+    /// For another server: its accounts and collations. None for a file loaded as it is, but
+    /// under any name.
+    has: Option<Has<'a>>,
     line: Vec<u8>,
     at: usize,
     first: bool,
     /// The last line ended inside a statement of rows, or a routine's body.
     skip: Skip,
     changes: Changes,
+}
+
+impl<R> std::fmt::Debug for Portable<'_, R> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Portable")
+            .field("changes", &self.changes)
+            .finish_non_exhaustive()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,10 +56,21 @@ enum Skip {
     Body,
 }
 
-impl<R: BufRead> Portable<R> {
-    pub fn new(dump: R) -> Self {
+impl<'a, R: BufRead> Portable<'a, R> {
+    /// For a server that may lack the source's accounts, and the collations `has` denies.
+    pub fn new(dump: R, has: impl FnMut(&str) -> bool + Send + 'a) -> Self {
+        Self::with(dump, Some(Box::new(has)))
+    }
+
+    /// Only so that it can be loaded under another name: accounts and collations stay.
+    pub fn renamed(dump: R) -> Self {
+        Self::with(dump, None)
+    }
+
+    fn with(dump: R, has: Option<Has<'a>>) -> Self {
         Self {
             dump,
+            has,
             line: Vec::new(),
             at: 0,
             first: true,
@@ -86,8 +116,19 @@ impl<R: BufRead> Portable<R> {
                     self.skip = Skip::Rows;
                 }
             }
+            Skip::No if self.line.starts_with(ALTER_DATABASE) => {
+                // Without a name, it is the database being loaded into.
+                if let Some(rest) = after_quoted(&self.line[ALTER_DATABASE.len()..]) {
+                    let mut line = ALTER_DATABASE.trim_ascii_end().to_vec();
+                    line.extend_from_slice(rest);
+                    self.line = line;
+                }
+                self.known_collation(b" COLLATE ");
+            }
+            Skip::No if is_collation_connection(&self.line) => self.known_collation(b"= "),
             Skip::No => {
-                if has_definer(&self.line)
+                if self.has.is_some()
+                    && has_definer(&self.line)
                     && let Some(changed) = without_definer(&self.line)
                 {
                     self.line = changed;
@@ -108,7 +149,38 @@ impl<R: BufRead> Portable<R> {
     }
 }
 
-impl<R: BufRead> Read for Portable<R> {
+impl<R: BufRead> Portable<'_, R> {
+    /// The collation after `mark` replaced, if the destination lacks it.
+    fn known_collation(&mut self, mark: &[u8]) {
+        let Some(has) = &mut self.has else {
+            return;
+        };
+        let Some(at) = self.line.windows(mark.len()).position(|w| w == mark) else {
+            return;
+        };
+        let start = at + mark.len();
+        let len = self.line[start..]
+            .iter()
+            .take_while(|b| b.is_ascii_alphanumeric() || **b == b'_')
+            .count();
+        let Ok(name) = std::str::from_utf8(&self.line[start..start + len]) else {
+            return;
+        };
+        // Only Unicode's character sets have collations one of the two servers lacks, and all of
+        // them have this one on both. `@saved_col_connection` has no character set, nor has `binary`.
+        let Some((charset, _)) = name.split_once('_') else {
+            return;
+        };
+        if has(name) {
+            return;
+        }
+        let known = format!("{charset}_unicode_ci");
+        self.line.splice(start..start + len, known.into_bytes());
+        self.changes.collations += 1;
+    }
+}
+
+impl<R: BufRead> Read for Portable<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if self.at == self.line.len() && !self.next_line()? {
             self.line.clear();
@@ -124,6 +196,15 @@ impl<R: BufRead> Read for Portable<R> {
 /// `/*!999999\- enable the sandbox mode */` or `/*M!999999\- …`, as newer versions write it.
 fn is_sandbox(line: &[u8]) -> bool {
     line.starts_with(b"/*!999999\\-") || line.starts_with(b"/*M!999999\\-")
+}
+
+const ALTER_DATABASE: &[u8] = b"ALTER DATABASE ";
+
+/// `/*!50001 SET collation_connection      = utf8mb4_unicode_ci */;`, for a view, or with 50003
+/// for the rest.
+fn is_collation_connection(line: &[u8]) -> bool {
+    line.starts_with(b"/*!50001 SET collation_connection ")
+        || line.starts_with(b"/*!50003 SET collation_connection ")
 }
 
 /// Whether the dump tool itself wrote a `DEFINER=` on this line: these are how its statements
@@ -167,7 +248,7 @@ mod tests {
     use super::*;
 
     fn portable(dump: &str) -> (String, u64) {
-        let mut reader = Portable::new(dump.as_bytes());
+        let mut reader = Portable::new(dump.as_bytes(), |c| !c.contains("uca1400"));
         let mut out = String::new();
         reader.read_to_string(&mut out).unwrap();
         (out, reader.changes().definers)
@@ -212,6 +293,39 @@ mod tests {
              CREATE DEFINER=CURRENT_USER PROCEDURE `p`()\n\
              END ;;\n"
         );
+    }
+
+    #[test]
+    fn a_collation_the_destination_lacks_gives_way_and_others_stay() {
+        let dump = "/*!50001 SET collation_connection      = utf8mb4_uca1400_ai_ci */;\n\
+             /*!50003 SET collation_connection  = utf8mb4_general_ci */ ;\n\
+             /*!50003 SET collation_connection  = @saved_col_connection */ ;\n\
+             ALTER DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n\
+             CREATE TABLE `t` (`a` text COLLATE utf8mb4_uca1400_ai_ci);\n";
+        let mut reader = Portable::new(dump.as_bytes(), |c| !c.contains("uca1400"));
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        assert_eq!(
+            out,
+            "/*!50001 SET collation_connection      = utf8mb4_unicode_ci */;\n\
+             /*!50003 SET collation_connection  = utf8mb4_general_ci */ ;\n\
+             /*!50003 SET collation_connection  = @saved_col_connection */ ;\n\
+             ALTER DATABASE CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci ;\n\
+             CREATE TABLE `t` (`a` text COLLATE utf8mb4_uca1400_ai_ci);\n",
+            "a table's own is refused before the copy, not changed"
+        );
+        assert_eq!(reader.changes().collations, 2);
+    }
+
+    #[test]
+    fn a_file_loaded_under_another_name_changes_only_the_name() {
+        let dump = "ALTER DATABASE `my``shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_uca1400_ai_ci ;\n\
+             /*!50013 DEFINER=`app`@`%` SQL SECURITY DEFINER */\n";
+        let mut out = String::new();
+        Portable::renamed(dump.as_bytes())
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(out, dump.replace(" `my``shop`", ""));
     }
 
     #[test]
