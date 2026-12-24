@@ -62,7 +62,7 @@ jobs:
             echo "installer=false" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT" != "pull_request" ]; then
             echo "installer=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(apps/desktop/(src-tauri/|package-lock\.json$)|Cargo\.toml$|scripts/release\.ps1$|crates/kiln-cli/src/(uninstall|daemon)\.rs$|crates/kiln-supervisor/src/handle\.rs$|crates/kiln-sys/src/background\.rs$|tests/ci/windows-installer\.ps1$|\.github/workflows/(installer|scenario)\.yml$)'; then
+          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(apps/desktop/(src-tauri/|package-lock\.json$)|Cargo\.toml$|scripts/release\.ps1$|crates/kiln-cli/src/(uninstall|daemon|updates|self_update)\.rs$|crates/kiln-supervisor/src/handle\.rs$|crates/kiln-sys/src/background\.rs$|tests/ci/windows-installer\.ps1$|\.github/workflows/(installer|scenario)\.yml$)'; then
             echo "installer=true" >> "$GITHUB_OUTPUT"
           else
             echo "installer=false" >> "$GITHUB_OUTPUT"

@@ -37,6 +37,12 @@ interface World {
   notifications: { id: number; at: number; kind: string; title: string; body: string }[];
 }
 
+/** This Kiln, and a newer one when asked now or the page is opened with `?update`. */
+const kilnUpdate = (now: boolean) => {
+  const newer = now || new URLSearchParams(location.search).has("update");
+  return { version: "0.1.2", checking: true, latest: newer ? "v0.1.3" : "v0.1.2", update: newer, can_install: true, error: null, page: "https://github.com/sameedkun/kiln/releases" };
+};
+
 interface Script {
   /** Lines it prints first. */
   lines?: JobEvent[];
@@ -487,7 +493,9 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
     }),
-    "updates.check": () => ({ php: [], kiln: { version: "0.1.0", checking: true, latest: null, update: false, error: null, page: "https://github.com/sameedkun/kiln/releases" } }),
+    "updates.check": () => ({ php: [], kiln: kilnUpdate(false) }),
+    "updates.kiln": () => ({ kiln: kilnUpdate(false) }),
+    "updates.check_now": () => ({ kiln: kilnUpdate(true) }),
     "snapshots.settings": () => ({ auto: true, daily: false, keep: 10 }),
     "editor.get": () => ({ chosen: null, using: "code", found: [{ id: "code", name: "VS Code", exe: "code.exe" }], known: [{ id: "code", name: "VS Code" }] }),
     "ca.status": () => ({ intermediate_days_left: 300 }),

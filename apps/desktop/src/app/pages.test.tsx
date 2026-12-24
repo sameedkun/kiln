@@ -23,6 +23,7 @@ const { ToastProvider } = await import("../components/Toast");
 const { ChangeProvider } = await import("./Change");
 const { HistoryPage, DoctorPage } = await import("./HistoryDoctor");
 const { LogsPage } = await import("./LogsPage");
+const { KilnUpdateProvider, UpdatesSection } = await import("./KilnUpdate");
 const { Settings } = await import("./Pages");
 const { SitePage } = await import("./SitePage");
 const { ServicePage, size } = await import("./ServicePage");
@@ -32,7 +33,9 @@ const { ServicesPage } = await import("./ServicesPage");
 const shell = (page: ReactNode) =>
   render(
     <ToastProvider>
-      <ChangeProvider>{page}</ChangeProvider>
+      <ChangeProvider>
+        <KilnUpdateProvider>{page}</KilnUpdateProvider>
+      </ChangeProvider>
     </ToastProvider>,
   );
 
@@ -149,16 +152,61 @@ describe("Logs", () => {
   });
 });
 
+describe("Updating Kiln (ADR 0096)", () => {
+  const kiln = { version: "0.1.0", checking: false, latest: null as string | null, update: false, can_install: true, error: null as string | null, page: "https://github.com/sameedkun/kiln/releases" };
+
+  it("asks GitHub only when told to, then offers the update", async () => {
+    answers["updates.kiln"] = () => ({ kiln });
+    answers["updates.check_now"] = () => ({ kiln: { ...kiln, latest: "v0.2.0", update: true } });
+    shell(<UpdatesSection />);
+    expect(await screen.findByText("Not checked for a newer version yet.")).toBeTruthy();
+    expect(asked.some((a) => a.key === "updates.check_now")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("Kiln 0.2.0 is out.")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Update to 0.2.0" })).toBeTruthy();
+  });
+
+  it("says it's the newest after a check that found nothing", async () => {
+    answers["updates.kiln"] = () => ({ kiln });
+    answers["updates.check_now"] = () => ({ kiln: { ...kiln, latest: "v0.1.0" } });
+    shell(<UpdatesSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(await screen.findByText("This is the newest version.")).toBeTruthy();
+  });
+
+  it("runs the update once confirmed, and shows why it failed in the dialog", async () => {
+    answers["updates.kiln"] = () => ({ kiln: { ...kiln, checking: true, latest: "v0.2.0", update: true } });
+    let fail = true;
+    answers["jobs.start"] = () => ({ job: 7 });
+    answers["jobs.get"] = () => ({
+      job: 7,
+      running: false,
+      events: [],
+      finished: fail
+        ? { job: 7, ok: false, exit: 1, needs_confirmation: false, last: { type: "error", message: "this isn't an update signed by Kiln" } }
+        : { job: 7, ok: true, exit: 0, needs_confirmation: false, last: { type: "result" } },
+    });
+    shell(<UpdatesSection />);
+    await userEvent.click(await screen.findByRole("button", { name: "Update to 0.2.0" }));
+    await screen.findByRole("dialog", { name: "Update to Kiln 0.2.0?" });
+    expect(asked.some((a) => a.key === "jobs.start")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Update" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("isn't an update signed by Kiln");
+    expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["updates", "install"], mode: "apply" });
+    fail = false;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await screen.findByRole("dialog", { name: "Installing Kiln 0.2.0" });
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+});
+
 describe("Settings", () => {
   it("shows Kiln's settings and checks the ports typed", async () => {
     answers.settings_get = () => ({ start_in: "window", close_notice_shown: true, onboarding_dismissed: false, window: null });
     answers.login_item = () => "none";
     answers["settings.get"] = () => ({ tld: "test", http: { port: 8080, auto: true }, https: { port: 8443, auto: true }, php_workers: 4 });
     answers["setup.status"] = () => ({ ready: true, web: { installed: true, running: true } });
-    answers["updates.check"] = () => ({
-      php: [],
-      kiln: { version: "0.1.0", checking: true, latest: "v0.2.0", update: true, error: null, page: "https://github.com/sameedkun/kiln/releases" },
-    });
+    answers["updates.kiln"] = () => ({ kiln: { version: "0.1.0", checking: true, latest: "v0.2.0", update: true, can_install: false, error: null, page: "https://github.com/sameedkun/kiln/releases" } });
     answers["footprint.get"] = () => ({
       processes: [{ label: "PHP 8.4.27 workers", count: 4, memory_bytes: 90_000_000, cpu_percent: 0.4 }],
       memory_bytes: 90_000_000,
@@ -172,7 +220,10 @@ describe("Settings", () => {
     expect(await screen.findByText("PHP 8.4.27 workers")).toBeTruthy();
     expect(screen.getByText("100.0 MB")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clear the download cache" })).toBeTruthy();
-    expect(screen.getByText(/Kiln v0.2.0 is out; this is 0.1.0/)).toBeTruthy();
+    expect(await screen.findByText("Kiln 0.2.0 is out.")).toBeTruthy();
+    // A build run from its folder has no setup to replace it.
+    expect(screen.getByText(/runs from a build folder/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
     expect(screen.getByRole("switch", { name: "Check GitHub for a new Kiln" })).toBeTruthy();
     expect((screen.getByRole("combobox", { name: "PHP workers" }) as HTMLSelectElement).value).toBe("4");
 

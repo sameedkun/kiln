@@ -40,6 +40,7 @@ mod project;
 mod proxy;
 mod requests;
 mod run;
+mod self_update;
 mod service;
 mod service_update;
 mod services_up;
@@ -849,6 +850,21 @@ enum McpAction {
 
 #[derive(Debug, Subcommand)]
 enum UpdatesAction {
+    /// Ask GitHub once, now, for a newer Kiln.
+    Check,
+    /// The app's own read: like `check`, but only when `check-kiln` is on.
+    #[command(hide = true)]
+    Kiln,
+    /// Install the newest Kiln over this one: downloaded, checked against Kiln's signature,
+    /// then installed by its setup. Everything Kiln runs stops for it and starts again.
+    Install {
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+        /// Use the setup and signature in this folder instead of downloading them.
+        #[arg(long, value_name = "FOLDER")]
+        from: Option<std::path::PathBuf>,
+    },
     /// Let Kiln ask GitHub for its newest release (`on`), or not (`off`, the default).
     CheckKiln {
         #[arg(value_parser = ["on", "off"])]
@@ -916,6 +932,9 @@ enum PathAction {
 
 #[derive(Debug, Subcommand)]
 enum ShimsAction {
+    /// Bring shims that are already installed up to this Kiln's version (its setup runs it).
+    #[command(hide = true)]
+    Refresh,
     /// Install the `php`, `composer`, `node`, `npm`, `npx` and `corepack` shims and put them
     /// first on your user PATH (asks first; undoable).
     Install {
@@ -1681,9 +1700,7 @@ fn run(command: Command) -> Result<(), String> {
             PathAction::On { yes } => apply::path_on(yes),
             PathAction::Off { yes } => apply::path_off(yes),
         },
-        Command::Shims {
-            action: ShimsAction::Install { yes },
-        } => apply::shims_install(yes),
+        Command::Shims { action } => run_shims(&action),
         Command::Php { action } => run_php(action),
         Command::Node { action } => run_node(action),
         Command::Web { action } => run_web(action),
@@ -1812,9 +1829,19 @@ fn run_git(action: GitAction) -> Result<(), String> {
     }
 }
 
+fn run_shims(action: &ShimsAction) -> Result<(), String> {
+    match action {
+        ShimsAction::Install { yes } => apply::shims_install(*yes),
+        ShimsAction::Refresh => apply::shims_refresh(),
+    }
+}
+
 fn run_updates(action: Option<UpdatesAction>) -> Result<(), String> {
     match action {
         None => updates::updates(),
+        Some(UpdatesAction::Check) => updates::kiln(true),
+        Some(UpdatesAction::Kiln) => updates::kiln(false),
+        Some(UpdatesAction::Install { yes, from }) => self_update::install(from.as_deref(), yes),
         Some(UpdatesAction::CheckKiln { state }) => updates::set_check_kiln(state == "on"),
     }
 }

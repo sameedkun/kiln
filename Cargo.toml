@@ -4,7 +4,7 @@ members = ["crates/kiln-core", "crates/kiln-ops", "crates/kiln-platform", "crate
 exclude = ["spikes", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"
@@ -71,6 +71,8 @@ yaml-rust2 = { version = "0.13", default-features = false }
 # Node release signatures (ADR 0028 §2): the armored keys, and RSA / Ed25519 checks. Both are
 # already in the tree through the TLS stack.
 base64 = "0.23"
+# Kiln's own updates (ADR 0096): the signature on a downloaded setup. No dependencies of its own.
+minisign-verify = "0.3"
 ring = "0.17"
 
 [workspace.lints.rust]

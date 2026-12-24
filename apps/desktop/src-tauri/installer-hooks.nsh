@@ -4,9 +4,28 @@
 
 Var FreshInstall ; 1: no Kiln was in this folder before
 
+; A program still in use, such as `kiln mcp` an editor runs, can't be written over, but it can
+; be renamed: it carries on from the old file, which the next setup deletes (ADR 0096 §5).
+!macro MOVE_ASIDE_IF_USED NAME
+  ${If} ${FileExists} "$INSTDIR\${NAME}"
+    ClearErrors
+    FileOpen $0 "$INSTDIR\${NAME}" a
+    ${If} ${Errors}
+      GetTempFileName $1 "$INSTDIR"
+      Delete $1
+      ClearErrors
+      Rename "$INSTDIR\${NAME}" "$1.old"
+    ${Else}
+      FileClose $0
+    ${EndIf}
+    ClearErrors
+  ${EndIf}
+!macroend
+
 ; Before files are copied: an earlier Kiln in this folder stops.
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $FreshInstall 1
+  Delete "$INSTDIR\*.old"
   ${If} ${FileExists} "$INSTDIR\kiln.exe"
     StrCpy $FreshInstall 0
     DetailPrint "Stopping Kiln..."
@@ -16,8 +35,17 @@ Var FreshInstall ; 1: no Kiln was in this folder before
     ${If} $0 != "0"
     ${AndIf} $0 != "error"
       MessageBox MB_ICONSTOP "Kiln is still running and couldn't be stopped, so nothing was changed. Quit Kiln and try again." /SD IDOK
+      ; An update from the app closed it, so it comes back as it was.
+      ${If} $UpdateMode = 1
+        nsis_tauri_utils::RunAsUser "$INSTDIR\${MAINBINARYNAME}.exe" ""
+      ${EndIf}
       Abort
     ${EndIf}
+    !insertmacro MOVE_ASIDE_IF_USED "kiln.exe"
+    !insertmacro MOVE_ASIDE_IF_USED "kilnd.exe"
+    !insertmacro MOVE_ASIDE_IF_USED "kiln-supervisor.exe"
+    !insertmacro MOVE_ASIDE_IF_USED "kiln-helper.exe"
+    !insertmacro MOVE_ASIDE_IF_USED "kiln-shim.exe"
   ${EndIf}
 !macroend
 
@@ -26,6 +54,9 @@ Var FreshInstall ; 1: no Kiln was in this folder before
 !macro NSIS_HOOK_POSTINSTALL
   ${If} ${FileExists} "$APPDATA\Kiln\state.db"
     nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
+    Pop $0
+    ; php, node and the others in the user's terminals are copies of kiln-shim.exe.
+    nsExec::ExecToLog '"$INSTDIR\kiln.exe" shims refresh'
     Pop $0
     DetailPrint "Starting Kiln's services..."
     nsExec::ExecToLog '"$INSTDIR\kiln.exe" services resume'
@@ -48,6 +79,7 @@ Var FreshInstall ; 1: no Kiln was in this folder before
 ; Before files are deleted: programs only (and always for an update) stops Kiln; everything
 ; runs `kiln uninstall`, and keeps the programs if that fails, so it can be run again.
 !macro NSIS_HOOK_PREUNINSTALL
+  Delete "$INSTDIR\*.old"
   ${If} $RemoveEverything = 1
   ${AndIf} $UpdateMode <> 1
     SetDetailsView show

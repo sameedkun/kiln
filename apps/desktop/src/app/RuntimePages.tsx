@@ -28,7 +28,7 @@ export function useProgress() {
   return { progress, onLine, clear: () => setProgress(null) };
 }
 
-function ProgressLine({ progress }: { progress: ReturnType<typeof useProgress>["progress"] }) {
+export function ProgressLine({ progress }: { progress: ReturnType<typeof useProgress>["progress"] }) {
   if (!progress) return null;
   return (
     <div className="mt-4">

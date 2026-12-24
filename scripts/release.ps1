@@ -27,6 +27,8 @@ foreach ($place in $versions.Keys) {
     if ($versions[$place] -ne $version) { throw "$place says $($versions[$place]), Cargo.toml says $version" }
 }
 if ($Tag -and $Tag -ne "v$version") { throw "the tag is $Tag, but this is version $version" }
+# CI's installer check builds a Kiln that trusts its own key (ADR 0096); a release never does.
+if ($Tag -and $env:KILN_UPDATE_KEY) { throw 'KILN_UPDATE_KEY is set: a release trusts only its own key' }
 
 # A native program's exit code decides, not what it writes to stderr (cargo's progress).
 function Run([scriptblock] $command, [string] $what) {

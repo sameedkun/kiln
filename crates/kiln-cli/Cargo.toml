@@ -33,11 +33,14 @@ kiln-sites.workspace = true
 kiln-services.workspace = true
 kiln-supervisor.workspace = true
 kiln-web.workspace = true
+base64.workspace = true
+minisign-verify.workspace = true
 rustls.workspace = true
 rustls-pki-types.workspace = true
 time.workspace = true
 
 [dev-dependencies]
+sha2.workspace = true
 tempfile.workspace = true
 
 [lints]

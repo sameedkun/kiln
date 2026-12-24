@@ -271,9 +271,15 @@ says. Read it before you post it: it can contain your project names and folder p
 
 ## Update
 
-Kiln doesn't update itself yet. Download the new installer and run it over the old one: your
-sites, services, databases and settings stay. To be told when there's a new version, turn on
-**Settings → Check GitHub for a new Kiln**.
+**From 0.1.3 on, Kiln updates itself:** open **Settings → Updates**, choose **Check now**, then
+**Update**. Kiln downloads the new version, checks its signature, installs it and opens again.
+Your sites and services stop for about a minute; your data and settings stay. In a terminal it's
+`kiln updates install`.
+
+To be told when there's a new version, turn on **Check GitHub for a new Kiln** there. It's off
+until you do, and Kiln never installs an update by itself.
+
+**On 0.1.2 or older,** download the new installer and run it over the old one.
 
 ## Uninstall
 

@@ -210,7 +210,19 @@ export interface Footprint {
 
 export interface Updates {
   php: { version: string; newest: string; update: boolean }[];
-  kiln: { version: string; checking: boolean; latest: string | null; update: boolean; error: string | null; page: string };
+  kiln: KilnUpdate;
+}
+
+/** A newer Kiln (ADR 0096): `updates.kiln` when checking is on, `updates.check_now` once. */
+export interface KilnUpdate {
+  version: string;
+  checking: boolean;
+  latest: string | null;
+  update: boolean;
+  /** Installed with its setup, so it can update itself: not a build run from its folder. */
+  can_install?: boolean;
+  error: string | null;
+  page: string;
 }
 
 export interface SiteRequests {
