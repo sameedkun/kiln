@@ -110,6 +110,7 @@ working name). Start here.
 | [0092](adr/0092-process-logs-and-folders.md) | Process logs bounded (the supervisor reads programs' output from pipes and rotates it at 10 MB), dev processes in their own folder and apart from services in the app, a data folder for new services; moving an existing instance's data proposed | accepted §1–5, §6 proposed (Phase 4f) |
 | [0093](adr/0093-windows-release-and-installer.md) | A Windows release: a per-user Setup.exe (Kiln's copy of Tauri's NSIS template, into %LOCALAPPDATA%\Programs\Kiln), one version from Git tags, draft GitHub releases, `kiln shutdown` around file changes, an uninstaller that asks: programs only or everything | accepted (release build) |
 | [0094](adr/0094-when-windows-shuts-down.md) | When Windows shuts down: a hidden window hears the session end, `kilnd` first, then the supervisors; databases are asked directly to close; nothing is started or repaired until the next sign-in | accepted (exit run) |
+| [0095](adr/0095-winget.md) | Kiln in winget as `sameedkun.Kiln`: the same setup, manifests written by a script from a published release and checked on CI, sent to Microsoft by hand | accepted |
 | [0096](adr/0096-in-app-updates.md) | Kiln updates itself when asked: the newest release, only with a signature by Kiln's own key, installed by its setup; replaces 0064 §4 | accepted |
 
 ## Conventions

@@ -1,0 +1,55 @@
+name: winget
+
+# Kiln's winget package (ADR 0095), once a release is published: written from the release's own
+# files, validated, and installed with winget on a clean runner. The manifests are kept as an
+# artifact; sending them to microsoft/winget-pkgs is the owner's step.
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "A published version, such as 0.1.2 (empty: the newest)"
+        required: false
+  pull_request:
+    paths:
+      - "scripts/winget.ps1"
+      - "tests/ci/windows-winget.ps1"
+      - ".github/workflows/winget.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  package:
+    name: write, validate, install with winget
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: which version
+        id: version
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ASKED: ${{ inputs.version || github.event.release.tag_name }}
+        run: |
+          version="${ASKED:-$(gh release view --json tagName --jq .tagName)}"
+          echo "version=${version#v}" >> "$GITHUB_OUTPUT"
+      - name: write the manifests
+        shell: powershell
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: scripts\winget.ps1 -Version $env:VERSION
+      - name: validate and install
+        timeout-minutes: 8
+        shell: powershell
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: tests\ci\windows-winget.ps1 -Version $env:VERSION
+      - uses: actions/upload-artifact@v7
+        with:
+          name: winget-manifests
+          path: target/winget/*/manifests
+          if-no-files-found: error
