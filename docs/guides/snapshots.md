@@ -35,7 +35,7 @@ Before a step that could lose data, Kiln takes a snapshot of the database:
 | Deleting a database with Kiln | Nothing is deleted |
 | Going back to a snapshot | Nothing is changed |
 | Loading a dump over a database that has data | Nothing is loaded |
-| Updating a database service | It isn't updated |
+| Updating a database service that is running | It isn't updated |
 
 **This covers what you do through Kiln.** If you run `php artisan migrate:fresh` in a terminal
 yourself, Kiln doesn't see it and there is no snapshot.

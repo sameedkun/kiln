@@ -107,7 +107,8 @@ When there is a newer patch, the Services page offers **Update all…**, or:
 kiln service update mysql-9.7
 ```
 
-The data stays, and Kiln takes a snapshot of the databases first. If the new one doesn't start, Kiln goes back
+The data stays. If a database service is running, Kiln takes a snapshot of its databases first, unless you
+turned its own snapshots off. If the new one doesn't start, Kiln goes back
 to the old one. `kiln service rollback mysql-9.7` goes back later. New versions arrive with a new Kiln.
 
 This never moves you from one series to the next, such as MySQL 8.4 to 9.7. For that, add the new one
