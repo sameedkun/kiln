@@ -13,7 +13,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
-| 8 | **Documentation site, name, 1.0** | the name first | |
+| 8 | **Documentation site, logo, 1.0** | | |
 
 ## 2. Moving in
 
@@ -46,5 +46,4 @@ Worktrees come before Herd's sites only if agents turn out to matter more to the
 
 | Decision | Why it can't wait for its milestone |
 |---|---|
-| Keep the name Kiln, or change it | Each release makes a change dearer: update addresses, the winget id, `kiln.toml` in people's repositories. See [ENGINEERING_DECISIONS](ENGINEERING_DECISIONS.md#open) |
 | A copy of the state database before its format changes | Going back to an older Kiln isn't possible after such a change |

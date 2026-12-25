@@ -5,8 +5,9 @@ copies the databases you choose and checks each copy. **It only reads from the o
 can go back at any time.
 
 This is a job for the terminal for now; the app doesn't have it yet. Kiln's tests copy between real
-MySQL, MariaDB and PostgreSQL servers. Copies from DBngin's, Herd's and XAMPP's own servers and from
-containers work the same way but haven't been tried yet, so look at the result before you rely on it.
+MySQL, MariaDB and PostgreSQL servers, and copies from DBngin's MySQL 8.4 were tried too. Herd's and
+XAMPP's own servers and containers work the same way but haven't been tried yet, so look at the result
+before you rely on it.
 
 ## 1. See what is there
 

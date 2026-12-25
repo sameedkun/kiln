@@ -22,14 +22,11 @@ This page says which matter most, and what is open. It doesn't repeat them.
 - **Services stay native.** Containers are a source to copy from.
 - **Copying databases has a crate of its own** for what needs no server, `kiln-migrate`. The commands
   stay in `kiln-cli`, which the daemon and the MCP server run as a program.
+- **The name stays Kiln** (the owner, 2026-12-25), though other developer tools use it too. A new logo
+  comes later.
 
 ## Open
 
-- **The name.** "Kiln" is used by other developer tools, one of them an AI app that installs a
-  `Kiln.exe` on Windows, another a command called `kiln`. A change touches the update path of installed
-  copies, state folders, `kiln.toml` in people's repositories, the certificate authority's name, the
-  marks Kiln leaves so that it can undo, the winget id and MCP settings. Old names would have to be
-  read for good. No candidate has had a trademark or domain check.
 - **The state database and older versions.** A newer Kiln changes its format when it first opens it,
   and older ones then refuse it. A copy beside it first would be a way back.
 - **Languages.** The smallest seam seems to be a description of a toolchain (its tools, version files,
