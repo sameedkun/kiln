@@ -1726,13 +1726,6 @@ commits and PRs.
   the two decided the `php` used in that folder depended on their names.
 - **Fix:** a parked folder that is a linked worktree is served by its link only.
 
-### I-151: a new project's Composer and npm held up every other change (fixed)
-
-- **Cause:** `kiln new` and `kiln init` held the change lock from start to end, minutes of which are
-  Composer and npm working in one folder.
-- **Fix:** they let it go while those run, and take it again after. Making a worktree did so already
-  (ADR 0098).
-
 ### I-140: the app promised an undo that doesn't exist (fixed)
 
 - **Found:** the design work of 2026-12-26.
@@ -1756,15 +1749,6 @@ commits and PRs.
 - **Cause:** a service's Tools tab said "sites wired to it are updated". The command doesn't, and says so.
 - **Fix:** the tab says that they keep the old port until they are wired again.
 
-### I-153: a new project's APP_URL named artisan's own server (fixed)
-
-- **Found:** 2026-12-26, while the guides were written and tried.
-- **Cause:** Laravel's example `.env` says `http://localhost:8000`, and `kiln new` and `kiln init` left it.
-- **Effect:** links in mails and queued jobs led to a server that wasn't there.
-- **Fix:** where the `.env` was just made and still has the example's address, it gets the site's.
-- In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
-  has an `echo`, and a run without output says so.
-
 ### I-150: a test could have stopped the Kiln in use on the same PC (fixed)
 
 - **Found:** 2026-12-26, when it failed while other tests ran at the same time.
@@ -1773,6 +1757,13 @@ commits and PRs.
 - **Effect:** `cargo test` on a PC with Kiln running could make it stop its services, as for a real
   shutdown. Only for people who build Kiln.
 - **Fix:** it only takes a window of its own process.
+
+### I-151: a new project's Composer and npm held up every other change (fixed)
+
+- **Cause:** `kiln new` and `kiln init` held the change lock from start to end, minutes of which are
+  Composer and npm working in one folder.
+- **Fix:** they let it go while those run, and take it again after. Making a worktree did so already
+  (ADR 0098).
 
 ### I-152: recording could break or change a site (fixed before it was released)
 
@@ -1785,3 +1776,12 @@ commits and PRs.
   - It kept keys that were in an address, and took its file's name from the `Host` a visitor sends.
   - A removed site's name stayed recorded, for a later site of that name.
 - **Fix:** each of these, and the check now runs on Laravel 8, 11 and 13 with PHP 7.4 to 8.5.
+
+### I-153: a new project's APP_URL named artisan's own server (fixed)
+
+- **Found:** 2026-12-26, while the guides were written and tried.
+- **Cause:** Laravel's example `.env` says `http://localhost:8000`, and `kiln new` and `kiln init` left it.
+- **Effect:** links in mails and queued jobs led to a server that wasn't there.
+- **Fix:** where the `.env` was just made and still has the example's address, it gets the site's.
+- In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
+  has an `echo`, and a run without output says so.
