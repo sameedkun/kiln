@@ -24,7 +24,7 @@ Windows itself.
 | **Services** | | | | |
 | Databases, search, mail, storage | yes: 13 | `kiln-services` | about 40 | 9, in Pro |
 | Valkey, RabbitMQ, Memcached, Typesense and others | no | | yes | some |
-| Your own service | no | | yes | ? |
+| Your own service | yes, any Windows program | `defined.rs` | yes | ? |
 | A server Kiln doesn't run | yes | `external.rs` | yes | ? |
 | **Databases** | | | | |
 | Snapshots, also before risky steps | yes: MySQL, MariaDB, PostgreSQL | `snapshot.rs` | yes | ? |

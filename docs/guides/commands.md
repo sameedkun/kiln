@@ -727,6 +727,28 @@ kiln service attach [OPTIONS] --port <PORT> <KIND>
 - `--password-staged <PASSWORD_STAGED>`: Its password, staged by the app (`config.stage`), so it never shows in a job
 - `--bin <BIN>`: Its install folder (the one with bin\ in it), for its own client and dump tools (default: found from its running program, else Kiln's own)
 
+#### `kiln service define`
+
+Make a program of your own a service Kiln can run, from a small file that says how: shown first, and kept in Kiln's folder.
+
+```text
+kiln service define [OPTIONS] <FILE>
+```
+
+- `<FILE>`: The file, called after the service: nats.toml
+- `-y, --yes`: Do not ask for confirmation
+
+#### `kiln service undefine`
+
+Forget a service of your own, once none of it is left.
+
+```text
+kiln service undefine [OPTIONS] <KIND>
+```
+
+- `<KIND>`: Its name, e.g. nats
+- `-y, --yes`: Do not ask for confirmation
+
 #### `kiln service detach`
 
 Forget an attached server; nothing on it changes.

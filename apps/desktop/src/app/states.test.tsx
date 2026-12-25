@@ -147,6 +147,24 @@ describe("getting around with the keyboard", () => {
     expect(jobs.slice(1).every((j) => j[0] === "hosts" || j[0] === "dns")).toBe(true);
   });
 
+  it("adds a service of the user's own, and says why one can't be", async () => {
+    answers["settings.get"] = () => ({ services_data_default: "D:/data" });
+    answers["services.catalog"] = () => ({
+      kinds: [
+        { kind: "redis", name: "Redis", license: "AGPL", versions: ["8.2"], ports: [], runs_in_project: false },
+        { kind: "postbox", name: "Postbox", license: "not said", versions: ["local"], ports: [], runs_in_project: false, defined: true },
+      ],
+      wrong: [{ kind: "nats", why: "line 2: invalid type" }],
+    });
+    shell(<AddDialog onClose={() => {}} />);
+    expect(await screen.findByText(/Your own nats isn't offered.*line 2: invalid type/)).toBeTruthy();
+    expect(screen.getByText(/checks it against a pinned hash/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("radio", { name: /Postbox/ }));
+    // Kiln vouches for its own downloads only.
+    expect(screen.queryByText(/pinned hash/)).toBeNull();
+    expect(screen.getByRole("button", { name: "Add Postbox" }).hasAttribute("disabled")).toBe(false);
+  });
+
   it("moves through a radio group with the arrows, past what can't be chosen", async () => {
     answers["settings.get"] = () => ({});
     answers["services.catalog"] = () => ({

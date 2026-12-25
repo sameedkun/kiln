@@ -52,6 +52,13 @@ pub(crate) fn supervisor() -> Result<SupervisorHandle, String> {
 
 pub(crate) fn provider_of(kind: &str) -> Result<&'static dyn ServiceProvider, String> {
     kiln_services::provider(kind).ok_or_else(|| {
+        // The user's own, with something wrong in its file.
+        if let Some((_, Err(why))) = kiln_services::defined::all()
+            .into_iter()
+            .find(|(k, _)| k == kind)
+        {
+            return format!("{kind}.toml, your service of that name, can't be read: {why}");
+        }
         let known: Vec<_> = kiln_services::addable()
             .map(ServiceProvider::kind)
             .collect();
@@ -414,7 +421,14 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
         if !record.enabled {
             continue;
         }
-        let provider = provider_of(&record.kind)?;
+        // One the user defined whose file is wrong or gone (ADR 0110) is only its own trouble.
+        let provider = match provider_of(&record.kind) {
+            Ok(provider) => provider,
+            Err(why) => {
+                say!("Note: {} isn't started: {why}.", record.name);
+                continue;
+            }
+        };
         let dirs = dirs_of(&record)?;
         let launch = if provider.runs_in_project() {
             // The project's PHP as it is now (ADR 0047): a site pinned to another version
@@ -436,7 +450,7 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
                     .and_then(|release| install_binaries(provider, release, &dirs.bin))
             {
                 say!(
-                    "Note: {} isn't started: its files are incomplete and couldn't be unpacked again: {why}.",
+                    "Note: {} isn't started: its program is missing or incomplete, and couldn't be put back: {why}.",
                     record.name
                 );
                 continue;
@@ -679,8 +693,17 @@ fn is_free(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
-/// Whether `holder` is one of Kiln's own service programs (in `<services>/bin`).
+/// Whether `holder` is one of Kiln's own service programs (in `<services>/bin`), or one of the
+/// user's that Kiln started (ADR 0110), wherever it is.
 fn is_ours(holder: &kiln_coexist::Holder) -> bool {
+    is_our_program(holder)
+        || supervisor().is_ok_and(|s| match s.status() {
+            Ok(ProcStatus::Running { pid }) => crate::site_app::started_by(holder.pid, pid),
+            _ => false,
+        })
+}
+
+fn is_our_program(holder: &kiln_coexist::Holder) -> bool {
     let Ok(bin) = services_dir().map(|s| s.join("bin")) else {
         return false;
     };
@@ -905,7 +928,7 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         }
     );
     say!(
-        "Projects wired to its old ports need their .env changed (`kiln env use` comes with P3-08)."
+        "Projects wired to its old ports need their .env changed: `kiln env use {name}` in each folder does it."
     );
     Ok(())
 }
@@ -977,12 +1000,18 @@ pub(crate) fn install_binaries(
     release: &kiln_services::Release,
     bin: &Path,
 ) -> Result<(), String> {
+    let local = release.url.is_empty();
     if provider.installed(bin) {
-        say!(
-            "{} {} is already installed.",
-            provider.display_name(),
-            release.version
-        );
+        if !local {
+            say!(
+                "{} {} is already installed.",
+                provider.display_name(),
+                release.version
+            );
+        }
+    } else if local {
+        // A service of the user's own whose program is on this PC, or was.
+        return Err(format!("{} isn't there", release.executable));
     } else {
         let archive = download(release)?;
         crate::out::step(&format!(
@@ -992,8 +1021,13 @@ pub(crate) fn install_binaries(
         ));
         kiln_services::install(provider, release, &archive, bin).map_err(|e| e.to_string())?;
         say!(
-            "Verified {} (SHA-256 matches the pinned release) and installed {} {}.",
+            "Verified {} (SHA-256 matches {}) and installed {} {}.",
             release.archive,
+            if provider.defined() {
+                "your file"
+            } else {
+                "the pinned release"
+            },
             provider.display_name(),
             release.version,
         );
@@ -1102,6 +1136,8 @@ fn say_added(
             "It listens on this computer only, and runs in {} with its {runtime}.",
             dir.display()
         ),
+        // Where it listens is its own file's business.
+        None if provider.defined() => say!("It runs in {}.", dirs.data.display()),
         None => say!(
             "It listens on this computer only. Its data is in {}.",
             dirs.data.display()
@@ -1162,7 +1198,17 @@ pub fn add_with(
             None,
         )
     };
-    let name = name.map_or_else(|| format!("{kind}-{series}"), str::to_owned);
+    let name = name.map_or_else(
+        || {
+            // A program that is on the PC as it is: nothing to tell two versions apart by.
+            if version == kiln_services::defined::LOCAL {
+                kind.to_owned()
+            } else {
+                format!("{kind}-{series}")
+            }
+        },
+        str::to_owned,
+    );
     if name.is_empty()
         || !name
             .chars()
@@ -1384,6 +1430,10 @@ pub fn catalog() {
             (p, versions)
         })
         .collect();
+    let wrong: Vec<(String, String)> = kiln_services::defined::all()
+        .into_iter()
+        .filter_map(|(kind, p)| Some((kind, p.err()?)))
+        .collect();
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "kinds": kinds.iter().map(|(p, versions)| serde_json::json!({
@@ -1397,12 +1447,16 @@ pub fn catalog() {
                     "what": port.what,
                 })).collect::<Vec<_>>(),
                 "runs_in_project": p.runs_in_project(),
+                "defined": p.defined(),
             })).collect::<Vec<_>>(),
+            "wrong": wrong.iter().map(|(kind, why)| serde_json::json!({"kind": kind, "why": why})).collect::<Vec<_>>(),
         }));
         return;
     }
     for (p, versions) in &kinds {
-        let shown = if p.runs_in_project() {
+        let shown = if p.defined() {
+            format!("{}, yours", versions.join(", "))
+        } else if p.runs_in_project() {
             "runs in its project (composer require)".to_owned()
         } else if versions.is_empty() {
             "not for this machine yet".to_owned()
@@ -1416,7 +1470,12 @@ pub fn catalog() {
             p.license()
         );
     }
-    say!("Add one with `kiln service add <kind> [--version X]`.");
+    for (kind, why) in &wrong {
+        say!("{kind:<12} your own, and its file can't be read: {why}");
+    }
+    say!(
+        "Add one with `kiln service add <kind> [--version X]`, or make a program of your own one with `kiln service define`."
+    );
 }
 
 /// The instances whose process keeps exiting soon after each start (I-94): the supervisor
@@ -1548,6 +1607,20 @@ fn state_text(record: &ServiceRecord, up: bool, crashing: bool) -> String {
     }
 }
 
+/// Those the supervisor was given: one that was left out said why, and doesn't run.
+fn were_given<'a>(names: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let given = supervisor()?.pools().ok().flatten().unwrap_or_default();
+    let left: Vec<&str> = names
+        .map(String::as_str)
+        .filter(|name| !given.pools.iter().any(|p| p.id == *name))
+        .collect();
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not started: {}", left.join(", ")))
+    }
+}
+
 fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
     for name in names {
         crate::external::refuse(name, if enabled { "start" } else { "stop" })?;
@@ -1616,6 +1689,12 @@ fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
     };
     served?;
     ran?;
+    if enabled && !names.is_empty() {
+        let services = targets
+            .iter()
+            .filter(|t| !apps.iter().any(|a| a.name == **t));
+        were_given(services)?;
+    }
     if targets.is_empty() {
         return Ok(());
     }

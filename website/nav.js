@@ -27,6 +27,7 @@ export default [
     pages: [
       ["services", "Databases and services"],
       ["snapshots", "Snapshots and dumps"],
+      ["your-own-service", "A service of your own"],
     ],
   },
   {

@@ -928,11 +928,13 @@ dependencies = [
  "kiln-migrate",
  "kiln-sys",
  "lzma-rust2",
+ "serde",
  "serde_json",
  "sha2",
  "tar",
  "tempfile",
  "thiserror",
+ "toml",
  "zip",
 ]
 

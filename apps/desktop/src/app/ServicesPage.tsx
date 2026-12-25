@@ -363,7 +363,11 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
         )
       }
     >
-      <p className="mt-0">Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1).</p>
+      <p className="mt-0">
+        {kind?.defined
+          ? "Kiln runs it as the file you gave it says, and knows nothing more of it."
+          : "Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1)."}
+      </p>
       <ReadState read={catalog} what="what Kiln can add" />
       <div role="radiogroup" aria-label="Service" onKeyDown={radioKeys} className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
         {offered.map((k) => (
@@ -382,12 +386,17 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
           >
             <div className="text-sm font-medium text-text">{k.name}</div>
             <div className="truncate text-xs text-text-3" title={k.license}>
-              {k.runs_in_project ? "runs in a Laravel project" : k.versions.join(" · ") || "not for this PC yet"}
+              {k.defined ? `your own${k.versions[0] === "local" ? "" : `, ${k.versions[0]}`}` : k.runs_in_project ? "runs in a Laravel project" : k.versions.join(" · ") || "not for this PC yet"}
             </div>
           </button>
         ))}
       </div>
-      {kind && !kind.runs_in_project && (
+      {catalog.data?.wrong?.map((w) => (
+        <p key={w.kind} className="mb-0 text-[13px] text-text-2">
+          Your own {w.kind} isn't offered, as its file can't be read: {w.why}
+        </p>
+      ))}
+      {kind && !kind.runs_in_project && !kind.defined && (
         // The licence level with the select box, not with its label (the third run's point 10).
         <div className="mt-4 flex items-end gap-4">
           {/* The select keeps its width: a long licence squeezed "8.10.3" to "8" (P4G-10). */}

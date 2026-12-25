@@ -519,6 +519,11 @@ fn descends(parents: &HashMap<u32, u32>, mut pid: u32, root: u32) -> bool {
     false
 }
 
+/// Whether `pid` was started by `root`, however far down. False where that can't be told.
+pub(crate) fn started_by(pid: u32, root: u32) -> bool {
+    parents().is_some_and(|parents| descends(&parents, pid, root))
+}
+
 /// One look at what runs: the supervisor's workers, who listens where, and who started whom.
 pub(crate) struct Look {
     workers: Vec<WorkerState>,

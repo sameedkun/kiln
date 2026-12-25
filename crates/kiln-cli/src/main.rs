@@ -40,6 +40,7 @@ mod migrate;
 mod migrate_sites;
 mod new;
 mod node;
+mod own_service;
 mod pecl;
 mod php;
 mod pool;
@@ -874,6 +875,23 @@ enum ServiceAction {
         #[arg(long)]
         bin: Option<PathBuf>,
     },
+    /// Make a program of your own a service Kiln can run, from a small file that says how: shown
+    /// first, and kept in Kiln's folder (ADR 0110).
+    Define {
+        /// The file, called after the service: nats.toml.
+        file: PathBuf,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Forget a service of your own, once none of it is left.
+    Undefine {
+        /// Its name, e.g. nats.
+        kind: String,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Forget an attached server; nothing on it changes.
     Detach { name: String },
     /// Where new services keep their data and logs (default: Kiln's own folder). Existing
@@ -1620,6 +1638,7 @@ fn main() -> ExitCode {
 
 fn kiln_main() -> ExitCode {
     quiet_on_closed_output();
+    own_service::look();
     let cli = Cli::parse();
     out::start(cli.json, cli.confirmed);
     if cli.confirmed && !cli.json {
@@ -1823,6 +1842,8 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             bin,
         ),
         ServiceAction::Detach { name } => external::detach(&name),
+        ServiceAction::Define { file, yes } => own_service::define(&file, yes),
+        ServiceAction::Undefine { kind, yes } => own_service::undefine(&kind, yes),
         ServiceAction::DataFolder { folder, default } => {
             service::set_data_folder(folder.as_deref(), default)
         }

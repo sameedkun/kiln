@@ -2192,10 +2192,12 @@ dependencies = [
  "kiln-migrate",
  "kiln-sys",
  "lzma-rust2",
+ "serde",
  "serde_json",
  "sha2 0.11.1",
  "tar",
  "thiserror 2.0.21",
+ "toml 1.2.1+spec-1.1.0",
  "zip",
 ]
 

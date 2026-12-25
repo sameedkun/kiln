@@ -45,6 +45,46 @@ Check 'service add mailpit: downloaded, checked, running on loopback' {
     if (-not $script:smtp -or -not $script:http) { throw "no ports in:`n$out" }
     Expect "mailpit.test proxies to http://127.0.0.1:$($script:http)" $out   # its inbox as a site (ADR 0044)
 }
+Check 'a service of the user''s own (ADR 0110): defined from a file, run from its own folder, told from a stranger, and one bad file stops no other' {
+    # Mailpit again, from a folder that isn't Kiln's: any program would do.
+    $own = Join-Path $dir 'own-tools'
+    New-Item -ItemType Directory -Force $own | Out-Null
+    Copy-Item (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mailpit" -Recurse -Filter 'kiln-mailpit.exe' | Select-Object -First 1).FullName (Join-Path $own 'postbox.exe')
+    $file = Join-Path $own 'postbox.toml'
+    $text = @"
+name = "Postbox"
+program = '$own\postbox.exe'
+args = ["--smtp", "127.0.0.1:{port}", "--listen", "127.0.0.1:{port.http}", "--database", "{data}/mail.db"]
+[ports]
+main = 26025
+http = 29025
+[dotenv]
+MAIL_PORT = "{port}"
+"@
+    [IO.File]::WriteAllText($file, $text)
+    # Shown and asked first: without a yes, nothing is kept.
+    & $Kiln --json service define $file | Out-Null
+    $global:LASTEXITCODE = 0
+    if (Test-Path "$env:APPDATA\Kiln\services\postbox.toml") { throw 'kept without a yes' }
+    Expect 'a service of your own' (Kiln service define $file --yes)
+    Expect 'postbox' (Kiln service catalog)
+    Expect 'is running as postbox' (Kiln service add postbox)
+    $web = curl.exe -sS -o NUL -w '%{http_code}' --max-time 20 http://127.0.0.1:29025/
+    if ($web -ne '200') { throw "its page answered $web" }
+    # Its port is held by a program outside Kiln's folder, and it is Kiln's all the same.
+    Expect 'Restarted postbox' (Kiln service restart postbox)
+    $row = (Kiln service list) -split "`n" | Where-Object { $_ -like 'postbox *' }
+    if ($row -notmatch 'running' -or $row -match 'not running') { throw "listed as: $row" }
+    # A file that is wrong: said, and the others start.
+    [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", 'name = 1')
+    Expect 'line 1' (Kiln service restart mailpit-1)
+    [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
+    $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+    $global:LASTEXITCODE = 0
+    Kiln service remove postbox --delete-data | Out-Null
+    Expect 'Forgot postbox' (Kiln service undefine postbox --yes)
+}
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 Check 'a mail sent over SMTP is caught (Mailpit''s API counts 1)' {
     Send-MailMessage -SmtpServer 127.0.0.1 -Port $script:smtp -From app@example.test -To you@example.test `

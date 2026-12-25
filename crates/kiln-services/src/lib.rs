@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod copy;
+pub mod defined;
 pub mod devprocs;
 pub mod hot;
 pub mod install;
@@ -458,6 +459,13 @@ pub trait ServiceProvider: Sync {
         false
     }
 
+    /// Whether the user defined it ([ADR 0110]): Kiln knows of it only what their file says.
+    ///
+    /// [ADR 0110]: ../../../docs/adr/0110-a-service-of-your-own.md
+    fn defined(&self) -> bool {
+        false
+    }
+
     /// A web UI to serve as a Kiln site ([ADR 0044]): the site's name (`mailpit` for
     /// `mailpit.test`) and the port role it listens on. None by default.
     ///
@@ -515,7 +523,7 @@ pub trait ServiceProvider: Sync {
     }
 }
 
-/// Every provider Kiln has.
+/// Every provider Kiln has of its own.
 #[must_use]
 pub fn providers() -> &'static [&'static dyn ServiceProvider] {
     static PROVIDERS: [&dyn ServiceProvider; 19] = [
@@ -542,19 +550,24 @@ pub fn providers() -> &'static [&'static dyn ServiceProvider] {
     &PROVIDERS
 }
 
-/// The kinds `kiln service add` takes: every one but a project's own app, which `kiln app start`
+/// The kinds `kiln service add` takes, the user's own among them: every one but a project's own app, which `kiln app start`
 /// adds.
 pub fn addable() -> impl Iterator<Item = &'static dyn ServiceProvider> {
     providers()
         .iter()
         .copied()
         .filter(|p| p.runtime() != Runtime::Project)
+        .chain(defined::all().into_iter().filter_map(|(_, p)| p.ok()))
 }
 
 /// The provider of `kind`.
 #[must_use]
 pub fn provider(kind: &str) -> Option<&'static dyn ServiceProvider> {
-    providers().iter().copied().find(|p| p.kind() == kind)
+    providers()
+        .iter()
+        .copied()
+        .find(|p| p.kind() == kind)
+        .or_else(|| defined::provider(kind))
 }
 
 /// The pinned release of `provider` for this OS and CPU: `version` if given (exactly, or

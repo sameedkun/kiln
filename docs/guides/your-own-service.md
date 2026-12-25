@@ -1,0 +1,94 @@
+# Run a service of your own
+
+Kiln has the usual databases and tools. For anything else, such as a message broker or a vector database,
+you write a small file that says how to run it. Kiln then starts it, keeps it running, keeps its log and
+gives it a port, as it does for its own.
+
+You need a program for Windows. Kiln doesn't run containers.
+
+## A program you have
+
+Say you have NATS in `D:\Tools`. Write `nats.toml`. The file's name is the service's name:
+
+```toml
+name = "NATS"
+program = 'D:\Tools\nats-server.exe'
+args = ["--addr", "127.0.0.1", "--port", "{port}", "--store_dir", "{data}", "--jetstream"]
+
+[ports]
+main = 4222
+
+[dotenv]
+NATS_URL = "nats://127.0.0.1:{port}"
+```
+
+Then:
+
+```powershell
+kiln service define nats.toml
+kiln service add nats
+```
+
+The first shows what the file would run, and asks. Kiln keeps its own copy of the file. The second adds the
+service and starts it. It is on the **Services** page now, with its log, and in **Add a service**.
+
+> **It runs as you, with all you may do.** Kiln checks that the file makes sense, not what the program does.
+> Don't define a file from somebody you don't trust.
+
+## A program Kiln downloads
+
+Say where it comes from, and its checksum. Its publisher lists that, often in a file called `SHA256SUMS`:
+
+```toml
+name = "NATS"
+version = "2.15.4"
+program = "nats-server-v2.15.4-windows-amd64/nats-server.exe"
+args = ["--addr", "127.0.0.1", "--port", "{port}", "--store_dir", "{data}", "--jetstream"]
+
+[ports]
+main = 4222
+
+[download]
+url = "https://github.com/nats-io/nats-server/releases/download/v2.15.4/nats-server-v2.15.4-windows-amd64.zip"
+sha256 = "77775b4a249eaceb3c582c3332cd8861ad0588fbdfaef07107cacb8ab601530e"
+```
+
+`program` is then its path in the archive. Kiln unpacks that one file. If it needs the others beside it, add
+`folder` to `[download]`, with the name of the archive's top folder, and leave that folder out of `program`.
+
+Kiln doesn't use a download whose checksum is another one.
+
+## What the file can say
+
+| Setting | What it is |
+|---|---|
+| `name` | What the service is called |
+| `program` | The program's whole path, or with `[download]` its path in the archive |
+| `args` | What it is started with, each word on its own |
+| `[ports]` | A name and the usual port for each. The first is the one apps connect to. If it is taken, Kiln uses the next free one |
+| `[dotenv]` | What `kiln env use` writes into a project's `.env` |
+| `[variables]` | Environment variables for the program |
+| `stop` | A command that ends it cleanly, its program first. Without it, Kiln ends the program |
+| `web` | The name of the port that has a web page. Kiln serves it as `nats.test` |
+| `version`, `license` | For you to see. A download needs its version |
+
+In `args`, `[variables]` and `stop`, these are filled in. In `[dotenv]`, the first two:
+
+- `{port}`: the first port.
+- `{port.http}`: the port you called `http`.
+- `{data}`: a folder of the service's own, for its files. The program is started in it.
+- `{program}`: the program's path.
+
+Write `{{` for a brace that is meant as one.
+
+## Good to know
+
+- **Let it listen on `127.0.0.1` only,** if it has a setting for that. Many programs answer your whole network
+  otherwise.
+- **A database needs a `stop`.** Without one it is ended like a program that hangs, and may have to repair its files.
+- **To change it,** edit your file and run `kiln service define` again. A running one goes on as it is until you
+  restart it.
+- **To be rid of it:** `kiln service remove nats`, then `kiln service undefine nats`.
+- **Kiln takes no snapshots of it,** and doesn't look for its updates.
+- **A project can't bring one with it.** `kiln.toml` can't define a service, so a project you clone doesn't
+  run a program of somebody else's this way.
