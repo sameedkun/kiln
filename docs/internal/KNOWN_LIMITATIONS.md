@@ -47,8 +47,6 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
   worktree can be removed.
 - A WordPress worktree isn't ready when it is made: `wp-config.php` isn't copied, and Bedrock's `WP_HOME`
   still names the project's site.
-- `kiln new` and `kiln init` still hold the change lock while Composer runs.
-- `composer.json` and `.php-version` don't choose the PHP version; `kiln.toml` and `kiln isolate` do.
 - One site per folder. A repository with several apps is linked folder by folder.
 - Rust, Go and Python apps are reached through `kiln proxy`, started by hand.
 

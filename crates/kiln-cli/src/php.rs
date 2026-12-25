@@ -837,11 +837,11 @@ pub fn which(dir: Option<PathBuf>) -> Result<(), String> {
     };
     let store = open_store()?;
     let here = kiln_runtime::php_for_dir(&store, &dir).map_err(|e| e.to_string())?;
-    let asks = if here.php.from_project {
-        "asks in its kiln.toml for"
-    } else {
-        "is pinned to"
-    };
+    let asks = here
+        .php
+        .asked_by
+        .unwrap_or(kiln_runtime::Asked::Pin)
+        .words();
     let why = match (&here.site, &here.php.pinned, here.php.fell_back) {
         (Some(site), Some(pin), false) => format!("{site} {asks} {pin}"),
         (Some(site), Some(pin), true) => {

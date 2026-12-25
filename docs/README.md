@@ -118,6 +118,7 @@ working name). Start here.
 | [0098](adr/0098-worktrees-ready-to-use.md) | A worktree works when it is made: the project's `.env` with its own address, PHP version, HTTPS and packages, and the same, an empty or a copied database; a failed one is undone; removal keeps the database unless told; installs no longer hold the change lock | accepted |
 | [0099](adr/0099-moving-databases-in-the-app.md) | Moving databases in the app: one job that kilnd keeps and the page finds again, states as data, dialogs that stay open when their command fails | accepted |
 | [0100](adr/0100-what-assistants-may-do.md) | What AI assistants may do through `kiln mcp`: read, work on worktrees and databases of their own, or change the user's; tests only on a database no site uses (`kiln test`); a bounded log of every change and refusal | accepted |
+| [0106](adr/0106-php-version-files.md) | A site's PHP also comes from its `.php-version`, and from `composer.json` when the default doesn't meet it | accepted |
 
 ## Conventions
 

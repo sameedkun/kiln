@@ -965,11 +965,11 @@ pub fn sites() -> Result<(), String> {
             _ if !site.driver.uses_php() => "-".to_owned(),
             Some(v) => {
                 let version = v.php.as_ref().map_or("none", |p| p.version.as_str());
-                let what = if v.from_project { "kiln.toml" } else { "pin" };
+                let what = v.asked_by.map_or("pin", kiln_runtime::Asked::name);
                 match (&v.pinned, v.fell_back) {
                     (Some(pin), true) => format!("{version} ({what} {pin} missing)"),
-                    (Some(_), false) if v.from_project => format!("{version} (kiln.toml)"),
-                    (Some(_), false) => format!("{version} (pinned)"),
+                    (Some(_), false) if what == "pin" => format!("{version} (pinned)"),
+                    (Some(_), false) => format!("{version} ({what})"),
                     (None, _) => version.to_owned(),
                 }
             }
@@ -1177,7 +1177,8 @@ fn sites_data(
                     json!({
                         "version": v.php.as_ref().map(|p| p.version.clone()),
                         "pinned": v.pinned,
-                        "from_project": v.from_project,
+                        "from_project": v.asked_by == Some(kiln_runtime::Asked::KilnToml),
+                        "asked_by": v.asked_by.map(kiln_runtime::Asked::name),
                         "fell_back": v.fell_back,
                     })
                 });

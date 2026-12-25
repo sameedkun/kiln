@@ -141,6 +141,9 @@ version = "8.4"
 version = "22"
 ```
 
+Without that, Kiln goes by the project's `.php-version`, or by `composer.json` when the default PHP
+doesn't meet it.
+
 Extensions are switches on the PHP page. Xdebug can stay on: a request reaches the debug worker
 only when it carries an Xdebug trigger (your browser's Xdebug helper sets it), and every other
 request stays fast.
@@ -260,6 +263,9 @@ a new terminal to use it.
 | `kiln doctor` | Check everything, or one site: `kiln doctor shop` |
 | `kiln history` and `kiln undo` | See what changed, and undo it |
 | `kiln shutdown` | Stop everything Kiln runs |
+
+For Tab to complete commands, add `kiln completion powershell | Out-String | Invoke-Expression` to
+your PowerShell profile.
 
 `kiln --help` lists all of them, and `kiln <command> --help` explains one. `--json` gives output
 for scripts.

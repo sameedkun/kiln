@@ -17,7 +17,7 @@ export interface Site {
   secure: boolean;
   source: "parked" | "link" | "alias";
   parked_in: string | null;
-  php: { version: string | null; pinned: string | null; from_project: boolean; fell_back: boolean } | null;
+  php: { version: string | null; pinned: string | null; from_project: boolean; /** `pin`, `kiln.toml`, `.php-version` or `composer.json` (ADR 0106). */ asked_by?: string | null; fell_back: boolean } | null;
   in_hosts: boolean;
   /** The project's folder (ADR 0055 §1). */
   project: string;

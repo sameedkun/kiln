@@ -1725,3 +1725,10 @@ commits and PRs.
 - **Effect:** `shop-x.test` beside `x.shop.test`, without the link's HTTPS and PHP version. Which of
   the two decided the `php` used in that folder depended on their names.
 - **Fix:** a parked folder that is a linked worktree is served by its link only.
+
+### I-151: a new project's Composer and npm held up every other change (fixed)
+
+- **Cause:** `kiln new` and `kiln init` held the change lock from start to end, minutes of which are
+  Composer and npm working in one folder.
+- **Fix:** they let it go while those run, and take it again after. Making a worktree did so already
+  (ADR 0098).
