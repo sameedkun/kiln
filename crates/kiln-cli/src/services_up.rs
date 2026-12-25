@@ -9,7 +9,7 @@ use kiln_services::{Release, ServiceProvider};
 use kiln_sites::manifest::{self, ServiceWant};
 
 /// A kind as `kiln.toml` may write it, as Kiln names it.
-fn kind_of(name: &str) -> &str {
+pub(crate) fn kind_of(name: &str) -> &str {
     match name {
         "pgsql" | "postgresql" => "postgres",
         "minio" => "rustfs",
@@ -151,19 +151,44 @@ pub fn up(project: Option<PathBuf>, yes: bool) -> Result<(), String> {
 /// into its `.env`. `true` if a database was wired.
 pub fn up_in(dir: &Path, wants: &[ServiceWant], yes: bool) -> Result<bool, String> {
     let mut chosen: Vec<(String, &'static dyn ServiceProvider)> = Vec::new();
+    // One that can't be had doesn't keep the project from the others.
+    let mut failed: Vec<String> = Vec::new();
     for want in wants {
-        let provider = crate::service::provider_of(kind_of(&want.kind))?;
-        let name = if provider.runs_in_project() {
-            project_instance(provider, want, dir)?
-        } else {
-            instance_for(provider, want, release_for(provider, want)?)?
+        let found = || -> Result<(String, &'static dyn ServiceProvider), String> {
+            let provider = crate::service::provider_of(kind_of(&want.kind))?;
+            let name = if provider.runs_in_project() {
+                project_instance(provider, want, dir)?
+            } else {
+                instance_for(provider, want, release_for(provider, want)?)?
+            };
+            Ok((name, provider))
         };
-        chosen.push((name, provider));
+        match found() {
+            Ok(one) => chosen.push(one),
+            Err(why) => failed.push(format!("{}: {why}", want.kind)),
+        }
     }
     let names: Vec<String> = chosen.iter().map(|(name, _)| name.clone()).collect();
-    crate::service::start(&names)?;
-    say!("Running: {}.", names.join(", "));
-    wire(dir, &chosen, yes)
+    if !names.is_empty()
+        && let Err(why) = crate::service::start(&names)
+    {
+        failed.push(why);
+        let left: Vec<String> = crate::service::left_out(names.iter())
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        chosen.retain(|(name, _)| !left.contains(name));
+    }
+    let wired = if chosen.is_empty() {
+        false
+    } else {
+        wire(dir, &chosen, yes)?
+    };
+    if failed.is_empty() {
+        Ok(wired)
+    } else {
+        Err(failed.join("\n"))
+    }
 }
 
 /// Offers `kiln env use` for each instance with `.env` keys. Only the first database is

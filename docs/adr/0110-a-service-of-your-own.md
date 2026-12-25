@@ -31,7 +31,11 @@ Windows from their own publisher, so Kiln can't offer them natively whatever it 
 - Kiln knows of such a service what the file says: no snapshots, no updates, no check that it only listens on
   this PC.
 - Without `stop`, it is ended after the usual ten seconds.
-- An instance keeps the version it was added with. A newer one in the file is for the next instance.
+- An instance keeps the version it was added with. A newer one in the file is for the next instance, and
+  `kiln service update` leaves it alone.
+- A running instance goes on as it was started until it is started again, whatever becomes of its file. It then
+  gets a port for each the file names.
+- Another download under the version an instance has is refused: the two would be one folder.
 - The definition's texts are kept in memory for as long as the program runs, once for each change.
 - Checked with NATS 2.15.4 as a download, and with a Mailpit from another folder.
 

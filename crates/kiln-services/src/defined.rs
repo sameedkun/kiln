@@ -18,9 +18,12 @@
 //! [ADR 0110]: ../../../docs/adr/0110-a-service-of-your-own.md
 
 use std::collections::BTreeMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock, PoisonError};
+
+use sha2::Digest as _;
 
 use crate::{EXE_SUFFIX, InstanceDirs, Launch, PortRole, Release, ServiceProvider};
 
@@ -226,9 +229,55 @@ impl Definition {
         plain.then_some(name)
     }
 
-    /// What it means, for the user to agree to: what would run, from where, and with what.
+    /// What tells the downloaded program from another of the same version: the checksum, and which
+    /// files of it are kept. Part of its file's name, so that another one isn't taken for it.
+    fn mark(&self) -> String {
+        let Some(d) = &self.file.download else {
+            return String::new();
+        };
+        let all = format!(
+            "{}\n{}\n{}",
+            d.sha256.to_ascii_lowercase(),
+            self.file.program,
+            d.folder.as_deref().unwrap_or_default()
+        );
+        let digest = sha2::Sha256::digest(all.as_bytes());
+        digest.iter().take(4).fold("-".to_owned(), |mut s, b| {
+            let _ = write!(s, "{b:02x}");
+            s
+        })
+    }
+
+    /// Whether `other` is another program under the same version: the two can't be there at once.
+    #[must_use]
+    pub fn clashes_with(&self, other: &Self) -> bool {
+        self.version() == other.version() && self.mark() != other.mark()
+    }
+
+    /// What it means, for the user to agree to: all the file says, and nothing in it can change how
+    /// the rest is shown.
     #[must_use]
     pub fn describe(&self) -> Vec<(String, String)> {
+        let plain = |text: String| -> String {
+            text.chars()
+                .flat_map(|c| {
+                    // Also what turns the direction of the text round.
+                    let odd = c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
+                    if odd {
+                        c.escape_unicode().collect::<Vec<char>>()
+                    } else {
+                        vec![c]
+                    }
+                })
+                .collect()
+        };
+        self.lines()
+            .into_iter()
+            .map(|(what, text)| (what, plain(text)))
+            .collect()
+    }
+
+    fn lines(&self) -> Vec<(String, String)> {
         let mut all = vec![("Runs".to_owned(), {
             let mut words = vec![self.file.program.clone()];
             words.extend(self.file.args.iter().cloned());
@@ -237,6 +286,9 @@ impl Definition {
         if let Some(d) = &self.file.download {
             all.push(("Downloaded from".to_owned(), d.url.clone()));
             all.push(("Its SHA-256".to_owned(), d.sha256.to_ascii_lowercase()));
+            if let Some(folder) = &d.folder {
+                all.push(("Kept of it".to_owned(), format!("all of {folder}")));
+            }
         }
         let list = |of: &BTreeMap<String, String>| {
             of.iter()
@@ -254,6 +306,16 @@ impl Definition {
         }
         if !self.file.dotenv.is_empty() {
             all.push((".env of a project".to_owned(), list(&self.file.dotenv)));
+        }
+        if let Some(web) = &self.file.web {
+            let site = format!("{}.test, from its port {web}", self.kind);
+            all.push(("Its page".to_owned(), site));
+        }
+        if let Some(version) = &self.file.version {
+            all.push(("Version".to_owned(), version.clone()));
+        }
+        if let Some(license) = &self.file.license {
+            all.push(("Licence".to_owned(), license.clone()));
         }
         all
     }
@@ -287,7 +349,7 @@ impl Definition {
         match &self.file.download {
             None => PathBuf::from(&self.file.program),
             Some(d) if d.folder.is_some() => bin.join(&self.file.program),
-            Some(_) => bin.join(format!("kiln-{}{EXE_SUFFIX}", self.kind)),
+            Some(_) => bin.join(format!("kiln-{}{}{EXE_SUFFIX}", self.kind, self.mark())),
         }
     }
 }
@@ -399,7 +461,7 @@ impl Defined {
             license: forever(of.file.license.as_deref().unwrap_or("not said")),
             ports: Vec::leak(ports),
             releases: Vec::leak(vec![release]),
-            link: forever(&format!("kiln-{kind}")),
+            link: forever(&format!("kiln-{kind}{}", of.mark())),
             web: of.file.web.as_deref().map(|role| (kind, forever(role))),
             dotenv: of
                 .file
@@ -444,7 +506,7 @@ impl ServiceProvider for Defined {
     fn installed(&self, bin: &Path) -> bool {
         match self.of.file.download {
             None => Path::new(&self.of.file.program).is_file(),
-            Some(_) => self.executable(bin).is_file(),
+            Some(_) => self.executable(bin).is_file() && self.of.launched(bin).is_file(),
         }
     }
 
@@ -713,6 +775,48 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
         ] {
             assert!(Definition::read("x", &bad).is_err(), "{bad}");
         }
+    }
+
+    #[test]
+    fn another_download_of_the_same_version_isnt_taken_for_the_one_that_is_there() {
+        let text = |sha: &str, program: &str, folder: &str| {
+            let text = format!(
+                "name = \"X\"\nversion = \"1.0\"\nprogram = \"{program}\"\n[ports]\nmain = 4222\n[download]\nurl = \"https://e.com/x.zip\"\nsha256 = \"{}\"\n{folder}",
+                sha.repeat(32)
+            );
+            Definition::read("x", &text).unwrap()
+        };
+        let first = text("ab", "x.exe", "");
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Defined::new(first.clone());
+        assert!(!provider.installed(dir.path()));
+        fs::write(provider.executable(dir.path()), "").unwrap();
+        assert!(provider.installed(dir.path()));
+        assert!(!first.clashes_with(&text("AB", "x.exe", "")));
+        for other in [
+            text("cd", "x.exe", ""),
+            text("ab", "y.exe", ""),
+            text("ab", "x.exe", "folder = \"x\""),
+        ] {
+            assert!(first.clashes_with(&other));
+            assert!(!Defined::new(other).installed(dir.path()));
+        }
+    }
+
+    #[test]
+    fn what_is_shown_is_all_of_it_and_as_it_is() {
+        let text = nats()
+            .replace("name = \"NATS\"", "name = \"NATS\"\nlicense = \"MIT\"")
+            .replace("\"-m\"", "\"\\u001b[2K\\r  Runs: nice.exe\\u202e\"");
+        let said = Definition::read("nats", &text).unwrap().describe();
+        let of = |what: &str| &said.iter().find(|(w, _)| w == what).unwrap().1;
+        assert!(
+            of("Runs").contains("\\u{1b}[2K\\u{d}  Runs: nice.exe\\u{202e}"),
+            "{said:?}"
+        );
+        assert_eq!(of("Its page"), "nats.test, from its port http");
+        assert_eq!(of("Licence"), "MIT");
+        assert!(of("Stopped by").contains("quit") && of("With").contains("NATS_LOG"));
     }
 
     #[test]

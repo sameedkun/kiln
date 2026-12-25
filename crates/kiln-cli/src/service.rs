@@ -403,6 +403,92 @@ fn share_args(
     Ok(args)
 }
 
+/// What the supervisor has now, while it runs.
+fn given() -> Pools {
+    let of = || {
+        let supervisor = supervisor().ok()?;
+        matches!(supervisor.status(), Ok(ProcStatus::Running { .. }))
+            .then(|| supervisor.pools().ok().flatten())
+            .flatten()
+    };
+    of().unwrap_or_default()
+}
+
+/// The pool that runs `record` now, if it is of a kind that isn't Kiln's own and is on the ports it
+/// should be: a changed, wrong or missing file counts from its next start, not when another
+/// service's does.
+fn goes_on(current: &Pools, record: &ServiceRecord) -> Option<PoolSpec> {
+    let kilns = kiln_services::providers()
+        .iter()
+        .any(|p| p.kind() == record.kind);
+    let pool = current.pools.iter().find(|p| p.id == record.name)?;
+    let spec = pool.program_spec.as_ref()?;
+    let on: std::collections::BTreeSet<u16> = pool
+        .workers
+        .iter()
+        .map(|w| w.port)
+        .chain(spec.also_listens.iter().copied())
+        .collect();
+    (!kilns && on == record.ports.values().copied().collect()).then(|| pool.clone())
+}
+
+/// `record` with a port for each its kind has now, kept: the user's file may name others than when
+/// it was added (ADR 0110). Kiln's own kinds have what they were added with.
+fn with_its_ports(
+    store: &StateStore,
+    provider: &dyn ServiceProvider,
+    mut record: ServiceRecord,
+) -> Result<ServiceRecord, (String, String)> {
+    let roles: Vec<&str> = provider.ports().iter().map(|p| p.role).collect();
+    let same = roles.len() == record.ports.len()
+        && roles.iter().all(|role| record.ports.contains_key(*role));
+    if !provider.defined() || same {
+        return Ok(record);
+    }
+    let name = record.name.clone();
+    let fit = || -> Result<ServiceRecord, String> {
+        record
+            .ports
+            .retain(|role, _| roles.contains(&role.as_str()));
+        let mut taken = ports_of_others(store, &record.name)?;
+        for port in record.ports.values() {
+            taken.insert(*port, record.name.clone());
+        }
+        for (role, port) in free_ports_for(provider, &record.ports, &taken)? {
+            record.ports.insert(role, port);
+        }
+        crate::web::open_store()?
+            .put_service(&record)
+            .map_err(|e| e.to_string())?;
+        say!(
+            "{} has the ports its file names now: {}.",
+            record.name,
+            describe_ports(provider, &record.ports)
+        );
+        Ok(record)
+    };
+    fit().map_err(|why| (name, why))
+}
+
+/// A free port for each role of `provider` that isn't in `has`: the usual one, or the next.
+fn free_ports_for(
+    provider: &dyn ServiceProvider,
+    has: &BTreeMap<String, u16>,
+    taken: &BTreeMap<u16, String>,
+) -> Result<BTreeMap<String, u16>, String> {
+    let mut new = BTreeMap::new();
+    for role in provider.ports() {
+        if has.contains_key(role.role) {
+            continue;
+        }
+        let port = (role.usual..role.usual.saturating_add(PORT_SEARCH))
+            .find(|&p| is_free(p) && !taken.contains_key(&p) && !new.values().any(|&n| n == p))
+            .ok_or_else(|| format!("no free port from {} for {}", role.usual, role.role))?;
+        new.insert(role.role.to_owned(), port);
+    }
+    Ok(new)
+}
+
 /// What the supervisor should run: every enabled instance but projects' own apps, which have a
 /// supervisor of their own ([`crate::site_app::apply`]).
 fn desired(store: &StateStore) -> Result<Pools, String> {
@@ -411,6 +497,7 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
     // counts as all of it.
     let running = supervisor().ok().and_then(|s| s.workers().ok().flatten());
     let folders = services_dir().and_then(|s| Ok((s, processes_dir()?)));
+    let current = given();
     for record in services_of(store)? {
         if let (Some(running), Ok((services, processes))) = (&running, &folders)
             && record.project.is_some()
@@ -421,11 +508,23 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
         if !record.enabled {
             continue;
         }
+        // One of the user's own that runs goes on as it is, whatever became of its file (ADR 0110).
+        if let Some(as_it_is) = goes_on(&current, &record) {
+            pools.push(as_it_is);
+            continue;
+        }
         // One the user defined whose file is wrong or gone (ADR 0110) is only its own trouble.
         let provider = match provider_of(&record.kind) {
             Ok(provider) => provider,
             Err(why) => {
                 say!("Note: {} isn't started: {why}.", record.name);
+                continue;
+            }
+        };
+        let record = match with_its_ports(store, provider, record) {
+            Ok(record) => record,
+            Err((name, why)) => {
+                say!("Note: {name} isn't started: {why}.");
                 continue;
             }
         };
@@ -1637,17 +1736,38 @@ fn state_text(record: &ServiceRecord, up: bool, crashing: bool) -> String {
     }
 }
 
-/// Those the supervisor was given: one that was left out said why, and doesn't run.
-fn were_given<'a>(names: impl Iterator<Item = &'a String>) -> Result<(), String> {
-    let given = supervisor()?.pools().ok().flatten().unwrap_or_default();
-    let left: Vec<&str> = names
+/// Which of `names` the supervisor wasn't given.
+pub(crate) fn left_out<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+    let given = given();
+    names
         .map(String::as_str)
         .filter(|name| !given.pools.iter().any(|p| p.id == *name))
-        .collect();
+        .collect()
+}
+
+/// Those the supervisor was given: one that was left out said why, and doesn't run.
+fn were_given<'a>(names: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let left = left_out(names);
     if left.is_empty() {
         Ok(())
     } else {
         Err(format!("not started: {}", left.join(", ")))
+    }
+}
+
+/// Serves the web UI of each of `names` that has none yet as a site.
+fn attach_uis(store: &StateStore, names: &[String]) {
+    // A web UI an instance doesn't have yet (its first start failed before P4D-01).
+    let proxies = crate::web::proxy_specs(store).unwrap_or_default();
+    for name in names {
+        if let Ok(record) = record_of(store, name)
+            && let Ok(provider) = provider_of(&record.kind)
+            && provider.web_ui().is_some()
+            && web_host(&record, &proxies).is_none()
+            && let Err(e) = attach_ui(provider, &record)
+        {
+            say!("Note: {name}'s web UI wasn't served as a site: {e}");
+        }
     }
 }
 
@@ -1729,20 +1849,24 @@ fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
         return Ok(());
     }
     let verb = if enabled { "Running" } else { "Stopped" };
+    if enabled {
+        // Without names, one that was left out is no failure; it doesn't run either.
+        let left: Vec<String> = left_out(
+            targets
+                .iter()
+                .filter(|t| !apps.iter().any(|a| a.name == **t)),
+        )
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        targets.retain(|t| !left.contains(t));
+        if targets.is_empty() {
+            return Ok(());
+        }
+    }
     say!("{verb}: {}.", targets.join(", "));
     if enabled {
-        // A web UI an instance doesn't have yet (its first start failed before P4D-01).
-        let proxies = crate::web::proxy_specs(&store).unwrap_or_default();
-        for name in &targets {
-            if let Ok(record) = record_of(&store, name)
-                && let Ok(provider) = provider_of(&record.kind)
-                && provider.web_ui().is_some()
-                && web_host(&record, &proxies).is_none()
-                && let Err(e) = attach_ui(provider, &record)
-            {
-                say!("Note: {name}'s web UI wasn't served as a site: {e}");
-            }
-        }
+        attach_uis(&store, &targets);
     }
     Ok(())
 }

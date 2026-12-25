@@ -56,16 +56,32 @@ fn read(file: &Path) -> Result<(Definition, String), String> {
 pub fn define(file: &Path, yes: bool) -> Result<(), String> {
     let (new, text) = read(file)?;
     let kind = new.kind().to_owned();
+    // `kiln.toml` means one of Kiln's by it.
+    let meant = crate::services_up::kind_of(&kind);
+    if meant != kind {
+        return Err(format!(
+            "{kind} is another name for Kiln's {meant}: call the file something else"
+        ));
+    }
     let to = kept(&kind)?;
     let old = std::fs::read_to_string(&to).ok();
     if old.as_deref() == Some(text.as_str()) {
         say!("Kiln has {kind} as this file says: `kiln service add {kind}` runs one.");
         return Ok(());
     }
-    let before = old
-        .and_then(|old| Definition::read(&kind, &old).ok())
-        .map(|d| d.describe())
-        .unwrap_or_default();
+    let before = old.and_then(|old| Definition::read(&kind, &old).ok());
+    let there = instances(&kind)?;
+    if let Some(before) = &before
+        && new.clashes_with(before)
+        && !there.is_empty()
+    {
+        return Err(format!(
+            "{} runs version {} with another program: give this one another `version`",
+            there.join(", "),
+            new.version()
+        ));
+    }
+    let before = before.map(|d| d.describe()).unwrap_or_default();
     let summary = if before.is_empty() {
         format!("{} ({kind}), a service of your own", new.name())
     } else {
@@ -78,6 +94,10 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
             .find(|(w, _)| w == what)
             .map(|(_, v)| v.clone())
     };
+    let gone: Vec<&(String, String)> = before
+        .iter()
+        .filter(|(what, _)| !said.iter().any(|(w, _)| w == what))
+        .collect();
     if crate::out::json() {
         crate::out::preview(&kiln_ops::Preview {
             summary: summary.clone(),
@@ -88,6 +108,11 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
                     before: was(what),
                     after: Some(now.clone()),
                 })
+                .chain(gone.iter().map(|(what, was)| kiln_ops::Change {
+                    target: what.clone(),
+                    before: Some(was.clone()),
+                    after: None,
+                }))
                 .collect(),
         });
     } else {
@@ -97,6 +122,10 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
             if let Some(was) = was(what).filter(|w| w != now) {
                 say!("    was: {was}");
             }
+        }
+        for (what, was) in &gone {
+            say!("  {what}: nothing any more");
+            say!("    was: {was}");
         }
         say!("It runs as you, with all you may do. Kiln knows of it only what the file says.");
     }
@@ -108,7 +137,6 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
         .and_then(|()| std::fs::write(&to, &text))
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     say!("Kept as {}.", to.display());
-    let there = instances(&kind)?;
     if there.is_empty() {
         say!("`kiln service add {kind}` runs one.");
     } else {

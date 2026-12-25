@@ -65,7 +65,7 @@ Kiln doesn't use a download whose checksum is another one.
 | `name` | What the service is called |
 | `program` | The program's whole path, or with `[download]` its path in the archive |
 | `args` | What it is started with, each word on its own |
-| `[ports]` | A name and the usual port for each. The first is the one apps connect to. If it is taken, Kiln uses the next free one |
+| `[ports]` | A name and the usual port for each, only of ports the program opens: Kiln waits for all of them. The first is the one apps connect to. If it is taken, Kiln uses the next free one |
 | `[dotenv]` | What `kiln env use` writes into a project's `.env` |
 | `[variables]` | Environment variables for the program |
 | `stop` | A command that ends it cleanly, its program first. Without it, Kiln ends the program |
