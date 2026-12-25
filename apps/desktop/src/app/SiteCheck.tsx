@@ -5,10 +5,11 @@ import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import type { DoctorReport, Finding, Site } from "./api";
 import { useChanges } from "./Change";
-import { byArea, fixWay, statusOf, statusWord } from "./HistoryDoctor";
+import { byArea, fixWay, statusOf, statusWord, worstFirst } from "./HistoryDoctor";
 
-export { fixWay };
+export { fixWay, worstFirst };
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 const areaTitles: Record<string, string> = {
   project: "Project",
@@ -17,15 +18,6 @@ const areaTitles: Record<string, string> = {
   database: "Database",
   answer: "The site's answer",
 };
-
-/** Problems first, then notes, then what's fine; each group in the doctor's order. */
-export function worstFirst(findings: Finding[]): Finding[] {
-  const rank = { fail: 0, warn: 1, info: 2, ok: 3 } as const;
-  return findings
-    .map((f, i) => [f, i] as const)
-    .sort(([a, i], [b, j]) => rank[a.status] - rank[b.status] || i - j)
-    .map(([f]) => f);
-}
 
 // The site's own checks (ADR 0081 §8): `kiln doctor <site>`, each fix run through its preview
 // or a question first.
@@ -50,20 +42,20 @@ export function SiteCheck({ site }: { site: Site }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3 px-1">
-        <p className="m-0 mr-auto max-w-[68ch] text-[13px] text-text-2">
-          {report.data
-            ? problems.length === 0
-              ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
-              : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look.`
-            : report.error
-              ? report.error
-              : `Checking ${site.host}'s .env, packages, database, PHP and its answer…`}
+        <p role="status" className="m-0 mr-auto max-w-[68ch] text-[13px] text-text-2">
+          {report.loading
+            ? `Checking ${site.host}'s .env, packages, database, PHP and its answer…`
+            : report.data &&
+              (problems.length === 0
+                ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
+                : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look.`)}
         </p>
         <Switch label="Show what's fine" checked={everything} onChange={setEverything} />
-        <Button size="sm" onClick={report.reload}>
-          Check again
+        <Button size="sm" disabled={report.loading} onClick={report.reload}>
+          {report.loading ? "Checking…" : "Check again"}
         </Button>
       </div>
+      {report.error && <ReadState read={report} what={`${site.host}'s checks`} />}
       {byArea(worstFirst(shown).sort((a, b) => Object.keys(areaTitles).indexOf(a.area) - Object.keys(areaTitles).indexOf(b.area))).map(([area, group]) => (
         <Section key={area} title={areaTitles[area] ?? area}>
           {group.map((f, i) => (

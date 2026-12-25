@@ -127,6 +127,11 @@
     transform: translateY(8px) scale(0.98);
   }
 }
+@keyframes appear {
+  from {
+    opacity: 0;
+  }
+}
 @keyframes pop {
   from {
     opacity: 0;

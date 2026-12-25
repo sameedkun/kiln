@@ -16,6 +16,16 @@ async function open(page: Page, at: string, scenario = "demo") {
 
 const pages: { at: string; tabs?: string[]; ready: string }[] = [
   { at: "site:shop.test", tabs: ["Overview", "Requests"], ready: "mysql-9.7" },
+  { at: "home", ready: "Everything's running" },
+  { at: "sites", ready: "shop.test" },
+  { at: "services", ready: "mysql-9.7" },
+  { at: "service:mysql-9.7", tabs: ["Overview", "Databases", "Snapshots", "Logs", ".env", "Tools"], ready: "Sites that use it" },
+  { at: "php", ready: "PHP 8.5.1" },
+  { at: "node", ready: "Node 24.11.0" },
+  { at: "logs", ready: "shop.test" },
+  { at: "history", ready: "Undo" },
+  { at: "doctor", ready: "Needs a look" },
+  { at: "notifications", ready: "None yet." },
   { at: "settings", tabs: ["General", "Sites", "Data", "AI assistants", "About"], ready: "Set up Kiln" },
 ];
 
@@ -56,6 +66,24 @@ test("the set-up: each step passes, and the keyboard can't leave it", async ({ p
     expect(violations, step).toEqual([]);
     expect(unexplained, step).toEqual([]);
   }
+});
+
+test("a read that fails says so with a way on, and a page starts at its heading", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${HARNESS}/dev.html?scenario=demo&dns=on&page=home&fail=sites.list`);
+  await expect(page.getByText(/Couldn't read your sites/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  const { violations, unexplained } = await scan(page);
+  expect(violations).toEqual([]);
+  expect(unexplained).toEqual([]);
+
+  // By its keys, and by "Go to…", whose dialog must not take focus back.
+  await page.keyboard.press("Control+4");
+  await expect(page.getByRole("heading", { name: "PHP", level: 1 })).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("history");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "History", level: 1 })).toBeFocused();
 });
 
 test("nothing runs out of the smallest window", async ({ page }) => {

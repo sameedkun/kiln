@@ -22,7 +22,8 @@ import { downLabel, mainPort, serviceState } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
-import { framework, frameworkId } from "./SitesPage";
+import { ReadState } from "./ReadState";
+import { framework, frameworkId, unlinkText } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
 import { SiteCheck } from "./SiteCheck";
 import { ConfigEditor } from "./ConfigEditor";
@@ -76,7 +77,13 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       </Page>
     );
   }
-  if (!site) return <Page title={host} leading={back}>{null}</Page>;
+  if (!site) {
+    return (
+      <Page title={host} leading={back}>
+        <ReadState read={sites} what={host} />
+      </Page>
+    );
+  }
 
   const lines = [...new Set((php.data?.versions ?? []).filter((v) => v.installed).map((v) => minor(v.version)))];
   const current = site.php?.pinned && !site.php.fell_back ? minor(site.php.pinned) : "default";
@@ -241,7 +248,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       {site.source === "link" && (
         <Button
           onClick={() =>
-            ask(`Unlink ${site.host}?`, `Kiln stops serving it. Its folder (${site.project}) stays as it is, and History can undo this.`, "Unlink", ["unlink", site.host], `Unlinked ${site.host}.`)
+            ask(`Unlink ${site.host}?`, unlinkText(site.project), "Unlink", ["unlink", site.host], `Unlinked ${site.host}.`)
           }
         >
           Unlink {site.host}
@@ -582,7 +589,13 @@ function SiteGit({ site, go }: { site: Site; go: (page: string) => void }) {
       </Section>
     );
   }
-  if (!git.data) return null;
+  if (!git.data) {
+    return (
+      <Section title="Git">
+        <ReadState as="li" read={git} what="its branches" />
+      </Section>
+    );
+  }
   const g = git.data;
   const target = branch || g.current;
   return (
@@ -1001,12 +1014,12 @@ function SiteRequestsTab({ host }: { host: string }) {
       title="Requests"
       meta={r ? `since ${new Date(r.since * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" })}` : undefined}
       action={
-        <Button variant="quiet" size="sm" onClick={requests.reload}>
-          Read again
+        <Button variant="quiet" size="sm" disabled={requests.loading} onClick={requests.reload}>
+          {requests.loading ? "Reading…" : "Read again"}
         </Button>
       }
     >
-      {requests.error && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{requests.error}</li>}
+      <ReadState as="li" read={requests} what="its requests" />
       {requests.data && !r && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No requests to {host} recorded yet. Open it, then read again.</li>}
       {r && (
         <>
@@ -1049,7 +1062,7 @@ function SiteRequestsTab({ host }: { host: string }) {
 /** What the site's dump() calls sent to its dump server (ADR 0062). */
 function SiteDumps({ site }: { site: Site }) {
   const services = useRead<ServicesList>("services.list");
-  if (!services.data) return null;
+  if (!services.data) return <ReadState read={services} what="its dumps" />;
   const dumps = services.data.instances.find((i) => i.kind === "dumps" && i.project === site.project);
   if (!dumps) {
     return (
@@ -1079,7 +1092,7 @@ function SiteLog({ site, first, onChoose }: { site: Site; first: string | null; 
   const chosen = first ?? files[0]?.id ?? procs[0]?.source.id ?? null;
   const isApp = chosen === null || chosen === main || chosen.startsWith(`${main}/`);
   const log = isApp ? (files.find((s) => s.id === chosen) ?? files[0]) : all.find((s) => s.id === chosen);
-  if (!sources.data) return null;
+  if (!sources.data) return <ReadState read={sources} what="its logs" />;
   const choices = [...(files.length ? [{ id: "app", label: "App" }] : []), ...procs.map((p) => ({ id: p.source.id, label: p.label }))];
   return (
     <div>
@@ -1117,7 +1130,7 @@ function SiteEnv({ site }: { site: Site }) {
   return (
     <Section title=".env" meta={env.data?.path} action={env.data && <Button size="sm" onClick={() => setEditing(true)}>Edit…</Button>}>
       {editing && <ConfigEditor target={`env:${site.host}`} onClose={() => setEditing(false)} />}
-      {env.error && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{env.error}</li>}
+      <ReadState as="li" read={env} what="its .env" />
       {env.data?.keys.map((k) => {
         const hidden = k.secret && k.value !== "" && !shown.includes(k.key);
         return (

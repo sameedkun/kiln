@@ -58,12 +58,12 @@ describe("History", () => {
     shell(<HistoryPage />);
     expect(await screen.findByText("Link shop.test")).toBeTruthy();
     expect(screen.getByRole("region", { name: "Today" })).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^Undo #/ })).toHaveLength(1);
 
     await userEvent.click(screen.getByRole("switch", { name: "Show undone" }));
     expect(await screen.findByText("Park C:\\Sites")).toBeTruthy();
     expect(screen.getByText("undone")).toBeTruthy();
-    expect(screen.getAllByRole("button", { name: "Undo" })).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: /^Undo #/ })).toHaveLength(1);
   });
 
   it("says when nothing is in effect", async () => {
@@ -78,12 +78,16 @@ describe("Doctor", () => {
     answers["doctor.report"] = () => ({
       findings: [
         { area: "web", status: "ok", message: "Caddy installed" },
+        { area: "php", status: "info", message: "PHP 8.3 gets security fixes only" },
         { area: "dns", status: "warn", message: "in the hosts file but no longer sites: old.test", fix: "kiln hosts sync" },
       ],
     });
     shell(<DoctorPage />);
     expect(await screen.findByText(/1 thing needs a look/)).toBeTruthy();
     expect(screen.getByText("kiln hosts sync")).toBeTruthy();
+    // What needs the user first, though the doctor found it last.
+    expect(screen.getAllByRole("region").map((r) => r.getAttribute("aria-label"))).toEqual(["Needs a look", "Worth knowing"]);
+    expect(within(screen.getByRole("region", { name: "Needs a look" })).getByText("Site names")).toBeTruthy();
     expect(screen.queryByText("Caddy installed")).toBeNull();
     await userEvent.click(screen.getByRole("switch", { name: "Show what's fine" }));
     expect(screen.getByText("Caddy installed")).toBeTruthy();
@@ -572,7 +576,7 @@ describe("a site's Git (ADR 0075)", () => {
     });
     shell(<SitePage host="shop.test" go={() => {}} />);
     const git = await screen.findByRole("region", { name: "Git" });
-    expect(git.textContent).toContain("uncommitted changes");
+    await vi.waitFor(() => expect(git.textContent).toContain("uncommitted changes"));
     expect(git.textContent).toContain("feature-checkout.shop.test");
     await userEvent.selectOptions(screen.getByLabelText("Branch"), "feature/checkout");
     expect((screen.getByRole("button", { name: "Switch" }) as HTMLButtonElement).disabled).toBe(true);
@@ -890,7 +894,7 @@ describe("Notifications (ADR 0087)", () => {
     expect(screen.getByText("queue-shop failed")).toBeTruthy();
     expect(screen.getByText("10 min ago")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByText("none yet")).toBeTruthy();
+    expect(await screen.findByText("None yet.")).toBeTruthy();
   });
 });
 
@@ -931,6 +935,7 @@ describe("adding a service (ADR 0092 §5)", () => {
     answers["jobs.start"] = () => ({ job: 1 });
     shell(<ServicesPage go={() => {}} />);
     await userEvent.click(await screen.findByRole("button", { name: "Add a service" }));
+    await userEvent.click(screen.getByRole("menuitem", { name: "Add a service…" }));
     // A site's processes are added on its page, not here.
     expect(await screen.findByRole("radio", { name: /MySQL/ })).toBeTruthy();
     expect(screen.queryByRole("radio", { name: /Queue worker/ })).toBeNull();

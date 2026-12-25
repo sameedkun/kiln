@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useState } from "react";
 import { call, daemonState, message, onDaemon, onEvent, onReconnected, type DaemonState, type SetupStatus } from "./api";
 
 export interface Read<T> {
@@ -34,8 +34,12 @@ export function useRead<T>(method: string | null, params?: unknown): Read<T> {
     setState((s) => ({ ...s, loading: true }));
     load();
   }, [load]);
-  return { ...state, reload };
+  // Reading nothing isn't reading: a stopped service's databases aren't on their way.
+  return { ...state, loading: method !== null && state.loading, reload };
 }
+
+/** Whether kilnd answers, for what a page says when a read fails; the main window provides it. */
+export const DaemonContext = createContext<DaemonState>("running");
 
 /**
  * Whether a new site starts on HTTPS: once Windows trusts Kiln's CA (P4G-02). Browsers try

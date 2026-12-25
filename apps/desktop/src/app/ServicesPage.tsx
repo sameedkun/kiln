@@ -1,18 +1,19 @@
 import {
   Add16Regular,
   ArrowDownload16Regular,
+  ArrowImport16Regular,
   ArrowUpload16Regular,
   Delete16Regular,
   MoreHorizontal16Regular,
   Open16Regular,
   Play16Filled,
+  PlugConnected16Regular,
   Stop16Filled,
   Table16Regular,
 } from "@fluentui/react-icons";
 import { useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Notice } from "../components/Notice";
-import { Chips } from "../components/Chips";
 import { Dialog } from "../components/Dialog";
 import { Menu, type MenuItem } from "../components/Menu";
 import { Page } from "../components/Page";
@@ -21,22 +22,24 @@ import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
+import { radioKeys } from "../components/radio";
 import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type JobRecord, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 import { useProgress } from "./RuntimePages";
 import { Meter } from "../components/Meter";
 
-/** The kinds of service, for grouping and the filter chips. */
-const categories: { id: string; label: string; kinds: string[] }[] = [
-  { id: "databases", label: "Databases", kinds: ["mysql", "mariadb", "postgres", "mongodb"] },
-  { id: "cache", label: "Cache", kinds: ["redis"] },
-  { id: "search", label: "Search", kinds: ["meilisearch", "opensearch", "elasticsearch"] },
-  { id: "mail", label: "Mail", kinds: ["mailpit"] },
-  { id: "storage", label: "Storage", kinds: ["rustfs"] },
-  { id: "tools", label: "Data tools", kinds: ["pgadmin"] },
-  { id: "realtime", label: "Realtime", kinds: ["reverb"] },
+/** The kinds of service: their order, their headings in a long list, and what one is. */
+const categories: { id: string; label: string; one: string; kinds: string[] }[] = [
+  { id: "databases", label: "Databases", one: "Database", kinds: ["mysql", "mariadb", "postgres", "mongodb"] },
+  { id: "cache", label: "Cache", one: "Cache", kinds: ["redis"] },
+  { id: "search", label: "Search", one: "Search", kinds: ["meilisearch", "opensearch", "elasticsearch"] },
+  { id: "mail", label: "Mail", one: "Mail", kinds: ["mailpit"] },
+  { id: "storage", label: "Storage", one: "Storage", kinds: ["rustfs"] },
+  { id: "tools", label: "Data tools", one: "Data tool", kinds: ["pgadmin"] },
+  { id: "realtime", label: "Realtime", one: "Realtime", kinds: ["reverb"] },
 ];
 export const categoryOf = (kind: string) => categories.find((c) => c.kinds.includes(kind))?.id ?? "other";
 
@@ -46,7 +49,10 @@ export const isCopy = (job: JobRecord) => job.mode === "apply" && job.args[0] ==
 /** A database name as the dump and restore commands take it. */
 export const databaseName = (text: string) => (/^[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}$/.test(text.trim()) ? text.trim() : null);
 
-const cols = "minmax(180px,1.2fr) 80px minmax(140px,1.3fr) 150px 112px";
+const cols = "minmax(136px,1.2fr) 56px minmax(96px,1.3fr) 112px 96px";
+
+/** Up to this many, one list: a heading over every row said the same as the row (ADR 0103). */
+const ONE_LIST = 8;
 
 type Open =
   | { kind: "add" }
@@ -67,7 +73,6 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
   const copying = (useRead<JobRecord[]>("jobs.list").data ?? []).some((j) => j.running && isCopy(j));
   const due = (updates.data?.instances ?? []).filter((u) => u.newer);
   const { run, open: visit, confirm } = useChanges();
-  const [category, setCategory] = useState("all");
   const [open, setOpen] = useState<Open | null>(null);
   // Services only: a site's processes are on its page (ADR 0092 §4).
   const instances = (services.data?.instances ?? []).filter((i) => !isDevProcess(i));
@@ -88,6 +93,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
     });
   };
 
+  const grouped = instances.length > ONE_LIST;
   const row = (i: Instance) => {
     const state = serviceState(i);
     const running = state === "running";
@@ -131,14 +137,14 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
           </>
         }
       >
-        <RowName sub={i.project ? `runs in ${i.project}` : i.kind}>
+        <RowName sub={i.project ? `runs in ${i.project}` : i.external ? "Not run by Kiln" : grouped ? i.kind : categories.find((c) => c.kinds.includes(i.kind))?.one}>
           <button type="button" className="hover:underline" onClick={() => go(`service:${i.name}`)}>
             {i.name}
           </button>{" "}
           <span className="figures text-[12.5px] font-normal text-text-2">{i.version}</span>
         </RowName>
         <Detail mono>{mainPort(i) ? `:${mainPort(i)}` : ""}</Detail>
-        <Detail title={i.used_by.join(", ")}>{i.used_by.length ? `used by ${fewNames(i.used_by)}` : i.project ? "for its project" : "no site uses it"}</Detail>
+        <Detail truncate title={i.used_by.length ? `Used by ${i.used_by.join(", ")}` : undefined}>{i.used_by.length ? fewNames(i.used_by) : i.project ? "for its project" : "no site uses it"}</Detail>
         <span className="flex justify-end">
           <Status state={state} label={state === "attention" ? downLabel(i) : undefined} />
         </span>
@@ -147,11 +153,9 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
   };
 
   const running = instances.filter((i) => i.running).length;
-  const chips = [
-    { id: "all", label: "All", count: instances.length },
-    ...categories.map((c) => ({ id: c.id, label: c.label, count: instances.filter((i) => c.kinds.includes(i.kind)).length })).filter((c) => c.count > 0),
-  ];
-  const shown = categories.filter((c) => category === "all" || category === c.id);
+  // In the order of the kinds, and one this app doesn't know at the end.
+  const kinds = [...categories, { id: "other", label: "Other", one: "", kinds: instances.filter((i) => categoryOf(i.kind) === "other").map((i) => i.kind) }];
+  const lists = kinds.map((c) => ({ ...c, list: instances.filter((i) => c.kinds.includes(i.kind)) })).filter((c) => c.list.length > 0);
 
   return (
     <Page
@@ -159,44 +163,51 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
       after={services.data && <span className="figures text-[13px] text-text-3">{`${running} of ${instances.length} running`}</span>}
       actions={
         <>
-          <Button variant="quiet" onClick={() => go("migrate")}>
-            {copying ? "See the running copy" : "Move databases in…"}
-          </Button>
-          <Button variant="quiet" onClick={() => setOpen({ kind: "attach" })}>
-            Connect to a server…
-          </Button>
-          <Button icon={<Add16Regular />} onClick={() => setOpen({ kind: "add" })}>
-            Add a service
-          </Button>
+          {copying && (
+            <Button variant="quiet" onClick={() => go("migrate")}>
+              See the running copy
+            </Button>
+          )}
+          <Menu
+            label="Add a service"
+            trigger={(props) => (
+              <Button icon={<Add16Regular />} {...props}>
+                Add a service
+              </Button>
+            )}
+            items={[
+              { label: "Add a service…", icon: <Add16Regular />, onSelect: () => setOpen({ kind: "add" }) },
+              { label: "Connect to a server…", icon: <PlugConnected16Regular />, groupStart: true, onSelect: () => setOpen({ kind: "attach" }) },
+              { label: "Move databases in…", icon: <ArrowImport16Regular />, onSelect: () => go("migrate") },
+            ]}
+          />
         </>
       }
     >
-      {services.error && <p className="text-[13px] text-bad">{services.error}</p>}
+      <ReadState read={services} what="your services" />
       {due.length > 0 && (
         <Notice
           tone="attention"
           title={`${due.length} service${due.length === 1 ? " has" : "s have"} a newer patch`}
           actions={<Button variant="ink" onClick={() => confirm("Update services?", ["service", "update", "--all"], "Updated: each previous version is kept to go back to.")}>Update all…</Button>}
         >
-          {due.map((u) => `${u.name} ${u.version} → ${u.newer}`).join(" · ")}. Their data stays; a database is snapshotted first.
+          {due.map((u) => `${u.name} ${u.version} → ${u.newer}`).join(" · ")}. Data stays; a database is snapshotted first.
         </Notice>
       )}
       {services.data && instances.length === 0 && (
         <p className="m-0 max-w-[60ch] text-[13px] text-text-2">No services yet. "Add a service" downloads one, checks it against Kiln's pinned hash, and runs it on this PC only.</p>
       )}
-      {instances.length > 0 && (
-        <div className="mb-6">
-          <Chips label="Kind of service" value={category} onChange={setCategory} options={chips} />
-        </div>
-      )}
-      {shown.map((c) => {
-        const list = instances.filter((i) => c.kinds.includes(i.kind));
-        return list.length ? (
-          <Section key={c.id} title={c.label}>
-            {list.map(row)}
-          </Section>
-        ) : null;
-      })}
+      {grouped
+        ? lists.map((c) => (
+            <Section key={c.id} title={c.label}>
+              {c.list.map(row)}
+            </Section>
+          ))
+        : instances.length > 0 && (
+            <ul aria-label="Services" className="m-0 mt-2 mb-7 list-none border-t border-line p-0">
+              {lists.flatMap((c) => c.list).map(row)}
+            </ul>
+          )}
 
       {open?.kind === "add" && <AddDialog sites={sites.data} onClose={() => setOpen(null)} />}
       {open?.kind === "attach" && <AttachDialog onClose={() => setOpen(null)} />}
@@ -333,6 +344,8 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
   // Reverb, the one service here that runs in a project, needs a Laravel one.
   const projects = (sites?.sites ?? []).filter((s) => s.source !== "alias" && s.driver === "laravel");
   const ready = kind !== null && (kind.runs_in_project ? project !== "" : version !== "");
+  const offered = (catalog.data?.kinds ?? []).filter((k) => !isDevProcess(k));
+  const canAdd = (k: ServiceKind) => k.runs_in_project || k.versions.length > 0;
   return (
     <JobDialog
       title="Add a service"
@@ -351,15 +364,16 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
       }
     >
       <p className="mt-0">Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1).</p>
-      {catalog.error && <p className="text-text">{catalog.error}</p>}
-      <div role="radiogroup" aria-label="Service" className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
-        {catalog.data?.kinds.filter((k) => !isDevProcess(k)).map((k) => (
+      <ReadState read={catalog} what="what Kiln can add" />
+      <div role="radiogroup" aria-label="Service" onKeyDown={radioKeys} className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
+        {offered.map((k) => (
           <button
             key={k.kind}
             type="button"
             role="radio"
             aria-checked={kind?.kind === k.kind}
-            disabled={!k.runs_in_project && k.versions.length === 0}
+            tabIndex={(kind ?? offered.find(canAdd))?.kind === k.kind ? 0 : -1}
+            disabled={!canAdd(k)}
             onClick={() => {
               setKind(k);
               setVersion(k.versions[0] ?? "");
@@ -430,7 +444,7 @@ function LogsDialog({ instance, onClose }: { instance: Instance; onClose: () => 
   const logs = useRead<ServiceLogs>("services.logs", { name: instance.name, lines: 300 });
   return (
     <Dialog open wide onClose={onClose} title={`${instance.name}'s log`} footer={<Button onClick={onClose}>Close</Button>}>
-      {logs.error && <p className="m-0 text-text">{logs.error}</p>}
+      <ReadState read={logs} what="its log" />
       {logs.data && logs.data.files.length === 0 && <p className="m-0">It hasn't written anything yet.</p>}
       {logs.data?.files.map((f) => (
         <div key={f.path} className="mb-3">

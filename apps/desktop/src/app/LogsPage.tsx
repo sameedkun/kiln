@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Button } from "../components/Button";
 import { Chips } from "../components/Chips";
 import { LogView, type LogLine } from "../components/LogView";
 import { Page } from "../components/Page";
@@ -7,6 +8,7 @@ import { TextField } from "../components/TextField";
 import { call, message, openLogFolder, type LogSources, type LogTail } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 type Level = LogLine["level"];
 
@@ -118,6 +120,7 @@ export function useLogFollow(source: string | null, follow: boolean) {
   const [lines, setLines] = useState<LogLine[]>([]);
   const [error, setError] = useState<string>();
   const [path, setPath] = useState<string>();
+  const [asking, setAsking] = useState(true);
   const offset = useRef<number | null>(null);
   const busy = useRef(false);
 
@@ -136,6 +139,7 @@ export function useLogFollow(source: string | null, follow: boolean) {
       setError(message(e));
     } finally {
       busy.current = false;
+      setAsking(false);
     }
   }, [source]);
 
@@ -153,7 +157,12 @@ export function useLogFollow(source: string | null, follow: boolean) {
     return () => clearInterval(timer);
   }, [follow, source, poll]);
 
-  return { lines, error, path, reload: poll };
+  const reload = useCallback(() => {
+    setAsking(true);
+    void poll();
+  }, [poll]);
+  // As a read's (ReadState): its content is there once the file has answered.
+  return { lines, path, data: path, error, loading: asking, reload };
 }
 
 type Shown = "all" | "warn" | "error";
@@ -163,7 +172,8 @@ export function LogPanel({ source, label, older, tall = false }: { source: strin
   const [follow, setFollow] = useState(true);
   const [shown, setShown] = useState<Shown>("all");
   const [find, setFind] = useState("");
-  const { lines, error, path } = useLogFollow(source, follow);
+  const log = useLogFollow(source, follow);
+  const { lines, path } = log;
   const { run } = useChanges();
   // A site's own log: a file at a line opens in the editor (ADR 0085 §4).
   const host = source.startsWith("site:") ? source.slice(5).split("/")[0] : null;
@@ -192,9 +202,22 @@ export function LogPanel({ source, label, older, tall = false }: { source: strin
           </div>
         </div>
       </div>
-      {error && <p className="m-0 mb-2 text-[13px] text-bad">{error}</p>}
-      {lines.length === 0 && !error ? (
-        <p className="m-0 rounded-xl border border-line px-4 py-6 text-[13px] text-text-2">{path ? `${label}: nothing written yet.` : "Reading…"}</p>
+      <ReadState read={log} what="this log" />
+      {!path ? null : lines.length === 0 || visible.length === 0 ? (
+        <div className="flex items-center gap-3 rounded-xl border border-line px-4 py-5 text-[13px] text-text-2">
+          <span className="flex-1">{lines.length === 0 ? `${label}: nothing written yet.` : `None of its last ${lines.length} line${lines.length === 1 ? "" : "s"} match${lines.length === 1 ? "es" : ""}.`}</span>
+          {lines.length > 0 && (
+            <Button
+              size="sm"
+              onClick={() => {
+                setShown("all");
+                setFind("");
+              }}
+            >
+              Show everything
+            </Button>
+          )}
+        </div>
       ) : (
         <LogView label={`${label} log`} lines={visible} follow={follow} tall={tall} onPath={onPath} />
       )}
@@ -222,7 +245,7 @@ export function LogsPage({ first }: { first?: string }) {
   const groups = [...new Set(all.map((s) => s.group))];
   return (
     <Page title="Logs">
-      {sources.error && <p className="m-0 px-1 text-[13px] text-text-2">{sources.error}</p>}
+      <ReadState read={sources} what="which logs there are" />
       <div className="grid grid-cols-[200px_1fr] gap-6">
         <nav aria-label="Logs">
           {groups.map((g) => (

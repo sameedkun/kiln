@@ -1,12 +1,12 @@
 import { Add16Regular, ArrowDownload16Regular, Delete16Regular, Folder16Regular, Globe20Regular, Link16Regular, LockClosed12Regular, MoreHorizontal16Regular, Open16Regular } from "@fluentui/react-icons";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Button } from "../components/Button";
 import { FrameworkMark } from "../components/FrameworkMark";
 import { Dialog } from "../components/Dialog";
 import { Menu } from "../components/Menu";
 import { Page } from "../components/Page";
 import { Select } from "../components/Select";
-import { Detail, Row, RowName, Section } from "../components/Rows";
+import { Detail, Empty, Row, RowName, Section } from "../components/Rows";
 import { Switch } from "../components/Switch";
 import { Tag } from "../components/Tag";
 import { TextField } from "../components/TextField";
@@ -15,8 +15,12 @@ import { useChanges } from "./Change";
 import { useHttpsByDefault, useRead } from "./hooks";
 import { WebStopped } from "./Home";
 import { NewSiteDialog } from "./NewSiteDialog";
+import { ReadState } from "./ReadState";
 
-const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(0,1fr) 112px";
+const cols = "minmax(150px,1fr) 128px 64px 64px 96px";
+
+/** Under the name of a site that browsers can't find. */
+const lost = <span className="block font-sans text-warn">browsers can't find it by name yet</span>;
 
 /** Every site but another name of one: an alias shows under its main site's row (the third
  * run's point 15), unless its main site isn't in the list. */
@@ -54,6 +58,10 @@ const phpLabel = (s: Site) => (s.php?.version ? `PHP ${s.php.version.split(".").
 const lockIcon = (secure: boolean) => (
   <LockClosed12Regular aria-label={secure ? "HTTPS" : undefined} aria-hidden={secure ? undefined : true} className={`shrink-0 text-text-3 ${secure ? "" : "invisible"}`} />
 );
+
+/** What unlinking does; it isn't in History, so it says the way back. */
+export const unlinkText = (project: string) =>
+  `Kiln stops serving it and forgets what was set for it here: its PHP version, HTTPS and other names. Its folder (${project}) stays as it is: link it again to bring it back.`;
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
@@ -118,7 +126,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
                       danger: true,
                       groupStart: true,
                       onSelect: () =>
-                        ask(`Unlink ${s.host}?`, `Kiln stops serving it. Its folder (${s.project}) stays as it is, and History can undo this.`, "Unlink", ["unlink", s.host], `Unlinked ${s.host}.`),
+                        ask(`Unlink ${s.host}?`, unlinkText(s.project), "Unlink", ["unlink", s.host], `Unlinked ${s.host}.`),
                     },
                   ]
                 : []),
@@ -137,6 +145,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
         sub={
           <>
             {s.project}
+            {!s.in_hosts && lost}
             {(s.aliases ?? []).length > 0 && <span className="block truncate font-sans">also {s.aliases!.map((a) => a.host).join(", ")}</span>}
           </>
         }
@@ -156,7 +165,6 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       </Detail>
       <Detail>{phpLabel(s)}</Detail>
       <Detail>{s.node.version ? `Node ${s.node.version.split(".")[0]}` : "—"}</Detail>
-      <Detail>{s.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
 
@@ -184,7 +192,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
         </>
       }
     >
-      <RowName before={lockIcon(s.secure)} sub={<span className="font-sans">{s.tool!.display}</span>} mono>
+      <RowName before={lockIcon(s.secure)} sub={<span className="font-sans">{s.tool!.display}{!s.in_hosts && lost}</span>} mono>
         {s.host}
       </RowName>
       <Detail>
@@ -192,7 +200,6 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       </Detail>
       <Detail>{phpLabel(s)}</Detail>
       <Detail>—</Detail>
-      <Detail>{s.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
 
@@ -207,12 +214,17 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
             variant="quiet"
             aria-label={`Remove ${p.host}`}
             icon={<Delete16Regular />}
-            onClick={() => ask(`Remove ${p.host}?`, `Kiln stops sending ${p.host} to ${p.target ?? "its target"}. History can undo this.`, "Remove", ["unproxy", p.host], `Removed ${p.host}.`)}
+            onClick={() => ask(`Remove ${p.host}?`, `Kiln stops sending ${p.host} to ${p.target ?? "its target"}. Add it again to bring it back.`, "Remove", ["unproxy", p.host], `Removed ${p.host}.`)}
           />
         </>
       }
     >
-      <RowName before={lockIcon(p.url.startsWith("https"))} sub={p.target ? `→ ${p.target}` : undefined} mono>
+      <RowName before={lockIcon(p.url.startsWith("https"))} sub={
+          <>
+            {p.target && `→ ${p.target}`}
+            {!p.in_hosts && lost}
+          </>
+        } mono>
         {p.host}
       </RowName>
       <Detail>
@@ -220,7 +232,6 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       </Detail>
       <Detail>—</Detail>
       <Detail>—</Detail>
-      <Detail>{p.in_hosts ? "" : "not found by name"}</Detail>
     </Row>
   );
 
@@ -249,7 +260,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
     >
       <WebStopped />
       <TextField label="Find a site" placeholder="Name or framework" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-6 max-w-[320px]" />
-      {sites.error && <p className="text-[13px] text-bad">{sites.error}</p>}
+      <ReadState read={sites} what="your sites" />
       {sites.data && total === 0 && (
         <p className="m-0 max-w-[60ch] text-[13px] text-text-2">No sites yet. Link a project's folder, park a folder of projects, or proxy a name to a dev server: "Add a site" above.</p>
       )}
@@ -273,7 +284,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
                 variant="quiet"
                 size="sm"
                 onClick={() =>
-                  ask(`Unpark ${folder}?`, `Kiln stops serving the projects in it. The folder and its projects stay as they are, and History can undo this.`, "Unpark", ["unpark", folder], `Unparked ${folder}.`)
+                  ask(`Unpark ${folder}?`, `Kiln stops serving the projects in it. The folder and its projects stay as they are: park it again to bring them back.`, "Unpark", ["unpark", folder], `Unparked ${folder}.`)
                 }
               >
                 Unpark
@@ -303,10 +314,6 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       {grouping && <GroupDialog site={grouping} groups={[...new Set((sites.data?.sites ?? []).flatMap((s) => (s.group ? [s.group] : [])))]} onClose={() => setGrouping(null)} />}
     </Page>
   );
-}
-
-function Empty({ children }: { children: ReactNode }) {
-  return <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{children}</li>;
 }
 
 function LinkDialog({ folder, onClose }: { folder: string; onClose: () => void }) {
@@ -414,7 +421,7 @@ function SetUpDialog({ folder, onClose }: { folder: string; onClose: () => void 
   );
 }
 
-function ProxyDialog({ onClose }: { onClose: () => void }) {
+export function ProxyDialog({ onClose }: { onClose: () => void }) {
   const { run } = useChanges();
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");

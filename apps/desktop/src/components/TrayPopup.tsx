@@ -12,6 +12,8 @@ export interface TrayService {
   id: string;
   name: string;
   state: StatusState;
+  /** Its state in words, when "Running" or "Stopped" isn't the whole of it. */
+  label?: string;
   /** Shown beside a running service: its port. */
   port?: number;
 }
@@ -23,6 +25,7 @@ export function TrayPopup({
   attention,
   sites,
   services,
+  more,
   onOpenSite,
   onToggleService,
   onOpenKiln,
@@ -33,6 +36,8 @@ export function TrayPopup({
   summary: string;
   attention?: { text: string; actionLabel: string; onAction: () => void };
   sites: TraySite[];
+  /** How many sites aren't in the list, which is kept short. */
+  more?: number;
   services: TrayService[];
   onOpenSite: (name: string) => void;
   onToggleService: (id: string) => void;
@@ -73,6 +78,11 @@ export function TrayPopup({
             <Open16Regular aria-hidden="true" className="text-text-2 opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100" />
           </button>
         ))}
+        {!!more && (
+          <button type="button" onClick={onOpenKiln} className={`${item} pl-[30px] text-text-2 hover:bg-hover hover:text-text`}>
+            {more} more in Kiln
+          </button>
+        )}
       </div>
       )}
       {services.length > 0 && (
@@ -90,7 +100,7 @@ export function TrayPopup({
                     Running <span className="font-mono">:{s.port}</span>
                   </>
                 ) : (
-                  "Stopped"
+                  (s.label ?? "Stopped")
                 )}
               </span>
               <Button

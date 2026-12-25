@@ -17,20 +17,28 @@ export function Section({ title, meta, action, children }: { title: string; meta
 
 /**
  * One row. `columns` is the CSS grid template shared by a list's rows, with a column for
- * `actions` when there are any (they show on hover or keyboard focus).
+ * `actions` when there are any. They are always there: on hover only, nobody knew of them (ADR 0103).
  */
 export function Row({ columns, children, actions }: { columns: string; children: ReactNode; actions?: ReactNode }) {
   return (
     <li
-      className="group grid min-h-12 items-center gap-4 border-b border-line py-1.5 pl-1 pr-2 hover:bg-[linear-gradient(90deg,transparent,var(--hover)_8%,var(--hover)_92%,transparent)]"
+      className="grid min-h-12 items-center gap-4 border-b border-line py-1.5 pl-1 pr-2 hover:bg-[linear-gradient(90deg,transparent,var(--hover)_8%,var(--hover)_92%,transparent)]"
       style={{ gridTemplateColumns: columns }}
     >
       {children}
       {actions && (
-        <span className="flex justify-end gap-0.5 opacity-0 transition-opacity duration-100 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100">
-          {actions}
-        </span>
+        <span className="flex justify-end gap-0.5">{actions}</span>
       )}
+    </li>
+  );
+}
+
+/** What a list says when there is nothing in it, and the button that changes that. */
+export function Empty({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <li className="flex items-center gap-4 border-b border-line px-1 py-4 text-[13px] text-text-2">
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
     </li>
   );
 }
@@ -49,6 +57,10 @@ export function RowName({ children, sub, before, mono }: { children: ReactNode; 
 }
 
 /** A quiet detail cell. */
-export function Detail({ children, mono, title }: { children: ReactNode; mono?: boolean; title?: string }) {
-  return <span title={title} className={`figures text-[12.5px] text-text-2 ${mono ? "font-mono text-xs" : ""}`}>{children}</span>;
+export function Detail({ children, mono, title, truncate }: { children: ReactNode; mono?: boolean; title?: string; truncate?: boolean }) {
+  return (
+    <span title={title} className={`figures text-[12.5px] text-text-2 ${mono ? "font-mono text-xs" : ""} ${truncate ? "min-w-0 truncate" : ""}`}>
+      {children}
+    </span>
+  );
 }
