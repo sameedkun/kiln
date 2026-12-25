@@ -1155,7 +1155,18 @@ pub fn add(
     project: Option<PathBuf>,
     chosen_folder: Option<&Path>,
 ) -> Result<String, String> {
-    add_with(kind, version, name, ports, project, chosen_folder, true)
+    let begin = Begin {
+        start: true,
+        from_data: None,
+    };
+    add_with(kind, version, name, ports, project, chosen_folder, &begin)
+}
+
+/// How a new service begins.
+pub struct Begin<'a> {
+    pub start: bool,
+    /// With a copy of this data, not empty (ADR 0111).
+    pub from_data: Option<&'a Path>,
 }
 
 /// `kiln service add`, started or (`--stopped`) not: another queue worker for a site whose
@@ -1168,7 +1179,7 @@ pub fn add_with(
     ports: &[String],
     project: Option<PathBuf>,
     chosen_folder: Option<&Path>,
-    start: bool,
+    begin: &Begin<'_>,
 ) -> Result<String, String> {
     let provider = provider_of(kind)?;
     if provider.runtime() == kiln_services::Runtime::Project {
@@ -1182,6 +1193,12 @@ pub fn add_with(
             "{kind} runs in a project and keeps only its log, in Kiln's processes folder; --data-folder is for services"
         ));
     }
+    let mut store = crate::web::open_store()?;
+    let kept = begin
+        .from_data
+        .filter(|_| !provider.runs_in_project())
+        .map(|folder| crate::kept::look(&store, provider, folder, version))
+        .transpose()?;
     let (version, series, project) = if provider.runs_in_project() {
         let (dir, version, label) = in_project(provider, project)?;
         (version, label, Some(dir))
@@ -1191,7 +1208,10 @@ pub fn add_with(
                 "{kind} doesn't run in a project; --project is for reverb, queue, scheduler and vite"
             ));
         }
-        let release = release_of(provider, version)?;
+        let release = match &kept {
+            Some(kept) => kept.release,
+            None => release_of(provider, version)?,
+        };
         (
             release.version.to_owned(),
             provider.series(release.version),
@@ -1221,7 +1241,6 @@ pub fn add_with(
             "{name:?} can't be a service name: use letters, digits, '.', '-' and '_'"
         ));
     }
-    let mut store = crate::web::open_store()?;
     if store.service(&name).map_err(|e| e.to_string())?.is_some() {
         return Err(format!(
             "a service called {name} already exists; pass --name to add another"
@@ -1237,7 +1256,8 @@ pub fn add_with(
     let dirs = InstanceDirs::in_folder(&services, &folder, kind, &version, &name);
     if dirs.data.exists() {
         return Err(format!(
-            "{} already holds data from an earlier {name}; remove that folder or pick another --name",
+            "{} already holds data from an earlier {name}. To use it: `kiln service add {kind} --name <another> --from-data \"{}\"`, which works on a copy. Otherwise remove that folder or pick another --name",
+            dirs.data.display(),
             dirs.data.display()
         ));
     }
@@ -1261,7 +1281,11 @@ pub fn add_with(
     }
 
     write_config(provider, &dirs, &chosen)?;
-    if let Err(e) = provider.init_data(&dirs, &chosen) {
+    let made = match &kept {
+        Some(kept) => kept.copy_into(&dirs),
+        None => provider.init_data(&dirs, &chosen),
+    };
+    if let Err(e) = made {
         // Only what was made now: an earlier instance's snapshots or settings may be there.
         let made = if existed { &dirs.data } else { dirs.instance() };
         let _ = std::fs::remove_dir_all(made);
@@ -1272,7 +1296,7 @@ pub fn add_with(
         kind: kind.to_owned(),
         version: version.clone(),
         ports: chosen,
-        enabled: start,
+        enabled: begin.start,
         project: project.clone(),
         data_root,
     };
@@ -1282,7 +1306,13 @@ pub fn add_with(
     if let Err(e) = attach_ui(provider, &record) {
         say!("Note: its web UI wasn't served as a site: {e}");
     }
-    if !start {
+    if let Some(kept) = &kept {
+        say!(
+            "{name} has a copy of {}, which stays as it is.",
+            kept.from().display()
+        );
+    }
+    if !begin.start {
         say!("Added {name}, stopped: `kiln service start {name}` runs it.");
         return Ok(name);
     }
@@ -1890,6 +1920,13 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
             dirs.data.display(),
             crate::uninstall::mb(crate::uninstall::dir_size(&dirs.data))
         );
+        if provider_of(&record.kind).is_ok_and(|p| !p.runs_in_project()) && has_files(&dirs.data) {
+            say!(
+                "`kiln service add {} --name <another> --from-data \"{}\"` runs a copy of it again.",
+                record.kind,
+                dirs.data.display()
+            );
+        }
     }
     // Its binaries go when no other instance uses that version.
     let shared = store

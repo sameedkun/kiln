@@ -128,6 +128,7 @@ working name). Start here.
 | [0108](adr/0108-databases-in-containers.md) | Databases in Docker and Podman, found by the container's name from what both programs list; copied through their port like any other server | accepted |
 | [0109](adr/0109-stopping-a-copy.md) | A copy of databases can be stopped: it is asked, and ends where nothing is half-made | accepted |
 | [0110](adr/0110-a-service-of-your-own.md) | A service of the user's own from a small file: a program on the PC or a download with its checksum, run like Kiln's others; never from a project | accepted |
+| [0111](adr/0111-kept-data-runs-again.md) | Data that an uninstall or a removed service left runs again: a new service begins with a copy of it, on the series that wrote it | accepted |
 
 ## Conventions
 

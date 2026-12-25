@@ -191,6 +191,23 @@ Check 'data survives a restart' {
     Kiln service restart mysql-8.4 | Out-Null
     Expect 'kept' (Sql 'mysql-8.4' 'SELECT v FROM kiln_ci.t;')
 }
+Check 'data that was kept runs again as a new service (ADR 0111): a copy, the folder as it was, and never while it runs' {
+    $data = "$env:LOCALAPPDATA\Kiln\services\mysql-8.4\data"
+    $out = & $Kiln service add mysql --name mysql-again --from-data $data 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'which runs') { throw "a running one's data: $out" }
+    $global:LASTEXITCODE = 0
+    Kiln service stop mysql-8.4 | Out-Null
+    $before = (Get-FileHash (Join-Path $data 'ibdata1')).Hash
+    Expect 'has a copy of' (Kiln service add mysql --name mysql-again --from-data $data)
+    Expect 'kept' (Sql 'mysql-again' 'SELECT v FROM kiln_ci.t;')
+    if ((Get-FileHash (Join-Path $data 'ibdata1')).Hash -ne $before) { throw 'the kept folder changed' }
+    $out = & $Kiln service add mariadb --name wrong --from-data $data 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'data of MySQL') { throw "MySQL's data as MariaDB's: $out" }
+    $global:LASTEXITCODE = 0
+    Kiln service remove mysql-again --delete-data | Out-Null
+    Kiln service start mysql-8.4 | Out-Null
+    Expect 'kept' (Sql 'mysql-8.4' 'SELECT v FROM kiln_ci.t;')
+}
 Check 'a stop shuts it down cleanly (its own log says so), and start brings it back' {
     Kiln service stop mariadb-11.8 | Out-Null
     $out = Kiln service logs mariadb-11.8 --lines 8
@@ -2520,6 +2537,8 @@ if ($Uninstall -eq 'delete-data') {
     if (-not (Get-ChildItem (Join-Path $script:kept 'mysql-8.4\shop') -ErrorAction SilentlyContinue)) {
         throw 'the shop database isn''t in the kept MySQL data'
     }
+    $was = Get-Content (Join-Path $script:kept 'kiln-services.json') -Raw | ConvertFrom-Json
+    if ($was.'mysql-8.4'.kind -ne 'mysql' -or $was.'mailpit-1'.version -notmatch '^\d') { throw "the list of what was kept: $($was | ConvertTo-Json)" }
 } }
 # The kept data is the one thing uninstall leaves; the test removes it before comparing.
 if ($script:kept) { Remove-Item $script:kept -Recurse -Force -ErrorAction SilentlyContinue }

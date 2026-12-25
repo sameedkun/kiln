@@ -32,6 +32,7 @@ mod herd_plan;
 mod history;
 mod init;
 mod lock;
+mod kept;
 mod logs;
 mod mcp;
 mod mcp_log;
@@ -942,6 +943,10 @@ enum ServiceAction {
         /// one `kiln service data-folder` set, or Kiln's own).
         #[arg(long, conflicts_with = "project")]
         data_folder: Option<PathBuf>,
+        /// Begin with a copy of data that was kept: a folder in `Kiln data (<date>)`, as
+        /// `kiln uninstall --keep-data` made it, or one a removed service left (ADR 0111).
+        #[arg(long, value_name = "FOLDER", conflicts_with = "project")]
+        from_data: Option<PathBuf>,
         /// Add it without starting it (`kiln service start` runs it later).
         #[arg(long)]
         stopped: bool,
@@ -1804,6 +1809,7 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             ports,
             project,
             data_folder,
+            from_data,
             stopped,
         } => service::add_with(
             &kind,
@@ -1812,7 +1818,10 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             &ports,
             project,
             data_folder.as_deref(),
-            !stopped,
+            &service::Begin {
+                start: !stopped,
+                from_data: from_data.as_deref(),
+            },
         )
         .map(|_| ()),
         ServiceAction::List => service::list(),

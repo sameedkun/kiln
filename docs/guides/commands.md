@@ -804,6 +804,7 @@ kiln service add [OPTIONS] <KIND>
 - `--port <ROLE=PORT>`: A port by role, e.g. smtp=2525 (default: the usual one, or the next free one)
 - `--project <PROJECT>`: For reverb: the Laravel project it runs in (default: the current folder)
 - `--data-folder <DATA_FOLDER>`: The folder it is made in, as \<folder>/\<name>, for this one service (default: the one `kiln service data-folder` set, or Kiln's own)
+- `--from-data <FOLDER>`: Begin with a copy of data that was kept: a folder in `Kiln data (<date>)`, as `kiln uninstall --keep-data` made it, or one a removed service left
 - `--stopped`: Add it without starting it (`kiln service start` runs it later)
 
 #### `kiln service list`
