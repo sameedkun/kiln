@@ -68,6 +68,14 @@ jobs:
       - run: cargo test --workspace --locked
         env:
           PROPTEST_CASES: "512"
+      # docs/guides/commands.md is written from `kiln --help` (ADR 0104). On Windows, as the help
+      # says a little else on other systems. Also every `kiln …` line in the guides.
+      - name: the command reference is what kiln --help says
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo build -p kiln-cli --bin kiln --locked
+          node website/scripts/commands.mjs --check target/debug/kiln.exe
       # Against a real Caddy (ADR 0011): `kiln web install` downloads the pinned, hash-checked
       # release into the runner's Kiln folder, then the end-to-end test runs against it.
       - name: real Caddy test

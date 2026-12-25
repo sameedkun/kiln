@@ -9,7 +9,7 @@ working name). Start here.
 | [progress.md](progress.md) | Where we are: phase status, what's done, in progress, next, and a dated log | Every working session |
 | [issues.md](issues.md) | Every problem hit so far (bugs, environment, design surprises), with cause, fix and status | A problem is found or resolved |
 | [dev-setup.md](dev-setup.md) | Building, testing and running spikes on a developer machine, plus the machine footprint | Tooling changes |
-| [guides/](guides/) | How to do something with Kiln, step by step, for its users | The commands in it change |
+| [guides/](guides/) | How to do something with Kiln, step by step, for its users. The documentation site (`website/`) is made from them | What they describe changes; `commands.md` by its script |
 | [internal/](internal/ROADMAP.md) | The vision, roadmap, architecture map, feature matrix, limits and test strategy | A milestone ends |
 | [adr/](adr/) | Architecture decision records: *why* things are the way they are | A significant decision is made |
 | [spikes/](spikes/) | Time-boxed experiments and their measured results | A spike is planned or finished |
@@ -119,6 +119,7 @@ working name). Start here.
 | [0099](adr/0099-moving-databases-in-the-app.md) | Moving databases in the app: one job that kilnd keeps and the page finds again, states as data, dialogs that stay open when their command fails | accepted |
 | [0100](adr/0100-what-assistants-may-do.md) | What AI assistants may do through `kiln mcp`: read, work on worktrees and databases of their own, or change the user's; tests only on a database no site uses (`kiln test`); a bounded log of every change and refusal | accepted |
 | [0103](adr/0103-the-app-finished.md) | The desktop app's design, finished: pages start with what they are opened for, Settings in tabs, the set-up in five steps, one form for loading and errors, the keyboard | accepted |
+| [0104](adr/0104-documentation-site.md) | The documentation site: made from `docs/guides` with Eleventy and Pagefind, nothing from another host; the command reference written from `kiln --help` and checked on CI; put online only by hand | accepted |
 
 ## Conventions
 
