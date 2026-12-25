@@ -301,8 +301,9 @@ fn wait_gone(supervisor: &SupervisorHandle, before: &Pools, now: &Pools) {
 /// [`run`], and the web server told: it forwards to an app only while it is meant to run.
 pub(crate) fn apply(store: &StateStore) -> Result<(), String> {
     let ran = run(store);
-    crate::web::apply_site_change(store)?;
-    ran
+    let told = crate::web::apply_site_change(store);
+    ran?;
+    told
 }
 
 /// `kiln app resume`, and part of `kiln services resume` ([ADR 0048]): the apps that should run,

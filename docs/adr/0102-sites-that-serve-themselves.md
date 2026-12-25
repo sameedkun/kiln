@@ -49,7 +49,8 @@ come from the project, and running one runs whatever the project says.
      the `package.json` scripts behind it and the extra environment, and asks.
    - The scripts are those the command reaches, also from a command in `kiln.toml` and through one
      another. What a script's own files do, or a script in another folder
-     that it calls, isn't followed; a command in `kiln.toml` that runs another folder's is refused.
+     that it calls, isn't followed; a command in `kiln.toml` with a package manager's option Kiln
+     doesn't know is refused, as it may lead to another folder's.
    - What was agreed is kept: command, environment, scripts, and the program found for it. **Only what
      was kept is ever handed to the supervisor**, whoever asks: `kiln service start`, `kiln services
      up`, kilnd after a sign-in, an assistant.

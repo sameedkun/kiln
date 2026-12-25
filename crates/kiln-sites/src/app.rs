@@ -440,7 +440,9 @@ fn script_named(command: &[String]) -> Result<Option<&str>, String> {
         .to_ascii_lowercase();
     if program == "node" {
         let at = rest.iter().position(|w| w == "--run");
-        return Ok(at.and_then(|at| rest.get(at + 1)).map(String::as_str));
+        return Ok(at
+            .and_then(|at| rest.get(at + 1).map(String::as_str))
+            .or_else(|| rest.iter().find_map(|w| w.strip_prefix("--run="))));
     }
     if !matches!(program.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
         return Ok(None);
@@ -450,25 +452,21 @@ fn script_named(command: &[String]) -> Result<Option<&str>, String> {
     let name = own().find(|w| !w.starts_with('-') && !matches!(*w, "run" | "run-script"));
     // npm takes its options anywhere before `--`; the others give what follows the name to the script.
     let until_name = own().take_while(|w| program == "npm" || Some(*w) != name);
-    let leaves = |w: &str| {
+    // Only options that can't lead elsewhere: there are too many ways to name another folder
+    // (`-C`, `--prefix`, `-ws`, their abbreviations) to know them all.
+    let harmless = |w: &str| {
         matches!(
-            w.split('=').next().unwrap_or_default(),
-            "--prefix"
-                | "--filter"
-                | "--dir"
-                | "--cwd"
-                | "--workspace"
-                | "--workspaces"
-                | "--recursive"
-                | "-C"
-                | "-F"
-                | "-w"
-                | "-r"
+            w,
+            "-s" | "--silent" | "-q" | "--quiet" | "--if-present" | "--bun" | "--hot" | "--watch"
         )
     };
-    if until_name.into_iter().any(leaves) || matches!(name, Some("workspace" | "workspaces")) {
+    let unknown = until_name
+        .filter(|w| w.starts_with('-'))
+        .find(|w| !harmless(w))
+        .or(name.filter(|n| matches!(*n, "workspace" | "workspaces")));
+    if let Some(unknown) = unknown {
         return Err(format!(
-            "Kiln can't see which script `{}` runs in another folder: link that folder itself, or name the program in its {}",
+            "Kiln can't see which script `{}` runs, for its `{unknown}`: that may be another folder's. Link that folder itself, put options for the script after `--`, or name the program in its {}",
             manifest::join_command(command),
             manifest::FILE
         ));
@@ -925,6 +923,7 @@ mod tests {
             "pnpm dev",
             "yarn --silent dev",
             "node --run dev",
+            "node --run=dev",
         ] {
             let toml = format!("[app]\ncommand = \"{command}\"\n");
             let dir = project(&[("package.json", &text), ("kiln.toml", &toml)]);
@@ -955,6 +954,8 @@ mod tests {
             "npm run --workspace=web dev",
             "npm run dev --workspace web",
             "npm run dev --prefix=web",
+            "npm run dev -ws",
+            "npm run dev --some-later-option",
             "pnpm --filter web dev",
             "pnpm -C web dev",
             "yarn workspace web dev",
@@ -962,7 +963,7 @@ mod tests {
             let toml = format!("[app]\ncommand = \"{command}\"\n");
             let dir = project(&[("package.json", &text), ("kiln.toml", &toml)]);
             let why = plan(dir.path()).unwrap_err();
-            assert!(why.contains("in another folder"), "{command}: {why}");
+            assert!(why.contains("another folder's"), "{command}: {why}");
         }
         // No package.json, so no script; and one as Windows' editors may save it.
         let dir = project(&[("kiln.toml", "[app]\ncommand = \"bun server.ts\"\n")]);

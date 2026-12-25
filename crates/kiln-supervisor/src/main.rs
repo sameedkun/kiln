@@ -20,11 +20,20 @@ const SESSION_END_WAIT: Duration = Duration::from_secs(30);
 type Done = Arc<(Mutex<bool>, Condvar)>;
 
 /// Sets `stop` when the Windows session ends, and holds Windows until `done` (ADR 0094).
-fn stop_with_the_session(stop: &Arc<AtomicBool>, done: &Done) {
+fn stop_with_the_session(dir: &std::path::Path, stop: &Arc<AtomicBool>, done: &Done) {
+    // Projects' own apps have a supervisor of their own, in `processes` (ADR 0102).
+    let apps = dir
+        .parent()
+        .and_then(std::path::Path::file_name)
+        .is_some_and(|n| n == "processes");
     let (stop, done) = (Arc::clone(stop), Arc::clone(done));
     let heard = kiln_sys::session::on_end(
         kiln_sys::session::SUPERVISOR_ORDER,
-        "Kiln is closing your databases",
+        if apps {
+            "Kiln is closing your projects' apps"
+        } else {
+            "Kiln is closing your databases"
+        },
         Box::new(move || {
             stop.store(true, Ordering::SeqCst);
             let finished = done.0.lock().unwrap_or_else(PoisonError::into_inner);
@@ -59,7 +68,7 @@ fn main() -> ExitCode {
     };
     let stop = Arc::new(AtomicBool::new(false));
     let done = Done::default();
-    stop_with_the_session(&stop, &done);
+    stop_with_the_session(&dir, &stop, &done);
     let result =
         kiln_supervisor::run::run(&dir.join(POOLS_FILE), &dir.join(LOG_FILE), launcher, &stop);
     *done.0.lock().unwrap_or_else(PoisonError::into_inner) = true;

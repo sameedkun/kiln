@@ -864,7 +864,9 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         }
         // Its own current port is fine; anything else must be free.
         let own = record.ports.get(role) == Some(&port);
-        if !own && !is_free(port) {
+        // One on every address leaves 127.0.0.1 to be bound on Windows, and would be shown as the app.
+        let held = is_app(&record) && listeners.holder(port).is_some();
+        if !own && (held || !is_free(port)) {
             return Err(format!(
                 "port {port} is {}",
                 crate::coexist::why_busy_service(
