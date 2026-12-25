@@ -293,6 +293,30 @@ export interface SiteRequests {
   failing_hours?: number[];
   statuses?: { "2xx": number; "3xx": number; "4xx": number; "5xx": number };
 }
+/** A job that failed, as the app's own list has it (ADR 0107). */
+export interface FailedJob {
+  id: string;
+  job: string;
+  connection: string;
+  queue: string;
+  /** Seconds since 1970; 0 when the app doesn't say. */
+  at: number;
+  /** The first line of what went wrong. */
+  error: string;
+}
+export interface SiteQueue {
+  host: string;
+  connection: string;
+  driver: string;
+  queues: { queue: string; jobs: number }[];
+  queue_error: string | null;
+  failed_total: number;
+  /** The newest 50. */
+  failed: FailedJob[];
+  failed_error: string | null;
+  /** Kiln's queue worker for it: whether it should run, or null for none. */
+  worker: boolean | null;
+}
 export interface RequestsList {
   log: string;
   sites: SiteRequests[];

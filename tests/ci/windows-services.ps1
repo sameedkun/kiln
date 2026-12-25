@@ -1952,6 +1952,47 @@ Check 'automatic snapshots (ADR 0086): before migrations and a drop, pruned to t
         $global:LASTEXITCODE = 0
     }
 }
+Check 'kiln queue (ADR 0107): what waits and what failed on a real app, run again, deleted only when asked, nothing it was given shown' {
+    New-Item -ItemType Directory -Force (Join-Path $shop 'app\Jobs') | Out-Null
+    Set-Content (Join-Path $shop 'app\Jobs\KilnFails.php') -Encoding ascii -Value @'
+<?php
+
+namespace App\Jobs;
+
+class KilnFails implements \Illuminate\Contracts\Queue\ShouldQueue
+{
+    use \Illuminate\Foundation\Queue\Queueable;
+
+    public $tries = 1;
+
+    public function __construct(public string $given) {}
+
+    public function handle(): void
+    {
+        throw new \RuntimeException('the printer is on fire');
+    }
+}
+'@
+    foreach ($n in 1, 2) { Kiln tinker shop "App\Jobs\KilnFails::dispatch('kiln-secret-$n')->onConnection('database');" | Out-Null }
+    Kiln run shop artisan queue:work database --stop-when-empty | Out-Null
+    $data = (& $Kiln --json queue show shop | Select-Object -Last 1 | ConvertFrom-Json).data
+    if ($data.failed_total -ne 2 -or $data.failed[0].job -ne 'App\Jobs\KilnFails' -or $data.failed[0].error -notmatch 'printer is on fire') { throw "queue: $($data | ConvertTo-Json -Depth 5)" }
+    if (($data | ConvertTo-Json -Depth 5) -match 'kiln-secret') { throw 'what a job was given is shown' }
+    $id = $data.failed[0].id
+    Expect 'KilnFails.php' (Kiln queue show shop $id)
+    # Without a yes, nothing is deleted.
+    & $Kiln --json queue forget shop $id | Out-Null
+    $global:LASTEXITCODE = 0
+    Expect '2 jobs failed' (Kiln queue show shop)
+    Expect 'Deleted the failed job' (Kiln queue forget shop $id --yes)
+    $out = & $Kiln queue retry shop $id 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'has no failed job') { throw "a job that is gone: $out" }
+    $global:LASTEXITCODE = 0
+    Expect 'Back on the queue: 1 job' (Kiln queue retry shop all)
+    Expect 'No failed jobs' (Kiln queue show shop)
+    Kiln run shop artisan queue:clear database --force | Out-Null
+    Remove-Item (Join-Path $shop 'app\Jobs\KilnFails.php')
+}
 Check 'kiln tinker shop (ADR 0079): PHP run in the app with its PHP' {
     Expect '42' (Kiln tinker shop 'echo 6*7;')
 }

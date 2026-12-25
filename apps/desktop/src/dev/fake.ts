@@ -7,6 +7,7 @@ import type {
   AppSettings,
   CopyItem,
   CopyPlan,
+  FailedJob,
   Instance,
   JobEvent,
   JobFinished,
@@ -245,6 +246,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   let nextJob = 1;
   let nextOp = 100;
   const jobs = new Map<number, JobRecord & { events: JobEvent[] }>();
+  // A Laravel app's own queue (ADR 0107).
+  let waitingJobs = 4;
+  let failedJobs: FailedJob[] = [
+    { id: "6f0c2a4e-0000-4000-8000-000000000003", job: "App\\Jobs\\SendInvoice", connection: "database", queue: "mail", at: Date.now() / 1000 - 600, error: "Symfony\\Component\\Mailer\\Exception\\TransportException: Connection could not be established with host \"smtp.example.com:587\"" },
+    { id: "6f0c2a4e-0000-4000-8000-000000000002", job: "App\\Jobs\\ResizePhoto", connection: "database", queue: "default", at: Date.now() / 1000 - 7_400, error: "RuntimeException: The file \"products/1042.webp\" isn't an image" },
+    { id: "6f0c2a4e-0000-4000-8000-000000000001", job: "App\\Jobs\\SendInvoice", connection: "database", queue: "mail", at: Date.now() / 1000 - 90_000, error: "Illuminate\\Database\\Eloquent\\ModelNotFoundException: No query results for model [App\\Models\\Order]." },
+  ];
   // What Kiln's servers hold, by server; the copies come here.
   const held: Record<string, { name: string; bytes: number; used_by: string[] }[]> = { "mysql-9.7": [{ name: "shopchan", bytes: 48_234_496, used_by: ["shopchan.test"] }] };
   const using: Record<string, string> = scenario === "demo" ? {} : { "shopchan.test": "shopchan" };
@@ -337,6 +345,16 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     };
     if (a === "hosts" && b === "sync") return hostsSync();
     if (a === "migrate") return migrate(args);
+    if (a === "queue") {
+      const gone = () => {
+        const back = failedJobs.filter((f) => args[3] === "all" || f.id === args[3]);
+        if (b === "retry") waitingJobs += back.length;
+        failedJobs = failedJobs.filter((f) => !back.includes(f));
+      };
+      if (b === "retry") return { apply: gone };
+      const which = args[3] === "all" ? `its ${failedJobs.length} failed jobs` : `the failed job ${failedJobs.find((f) => f.id === args[3])?.job}`;
+      return { preview: { summary: `Delete ${which} of ${c}`, changes: [{ target: `${c}'s failed jobs`, before: which, after: null }] }, question: `Delete ${which}? A deleted job can't be run again.`, apply: gone };
+    }
     if (a === "service" && b === "attach") {
       const name = flag("--name") ?? `${c}-${flag("--port")}`;
       if (flag("--user") === "nobody") return { fail: `Kiln couldn't log in to 127.0.0.1:${flag("--port")} as nobody: Access denied for user 'nobody'@'localhost'` };
@@ -649,6 +667,14 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       database: { on: "mysql-9.7", name: "shop" },
       shared_only: null,
     }),
+    "queue.get": ({ host, job }) => {
+      if (job) {
+        const f = failedJobs.find((x) => x.id === job)!;
+        return { ...f, exception: `${f.error} in D:\\Code\\shopchan\\app\\Jobs\\SendInvoice.php:42\nStack trace:\n#0 app\\Jobs\\SendInvoice.php(31): App\\Services\\Mailer->send(Object(App\\Mail\\Invoice))\n#1 vendor\\laravel\\framework\\src\\Illuminate\\Container\\BoundMethod.php(36): App\\Jobs\\SendInvoice->handle()` };
+      }
+      const worker = w.instances.find((i) => i.kind === "queue" && i.project === SHOP);
+      return { host, connection: "database", driver: "database", queues: [{ queue: "default", jobs: waitingJobs }, { queue: "mail", jobs: 1 }], queue_error: null, failed_total: failedJobs.length, failed: failedJobs, failed_error: null, worker: worker ? (worker.enabled ?? true) : null };
+    },
     "requests.get": ({ host }) => ({
       log: `${DIR}\\logs\\access.log`,
       sites: [{ host, count: 42, failures: 1, median_ms: 18, p95_ms: 160, since: Date.now() / 1000 - 86_400, slowest: [], hours: Array.from({ length: 24 }, (_, i) => (i > 18 ? 6 : 0)), failing_hours: Array(24).fill(0), statuses: { "2xx": 40, "3xx": 1, "4xx": 0, "5xx": 1 } }],
