@@ -546,6 +546,77 @@ describe("a site's Git (ADR 0075)", () => {
     await userEvent.selectOptions(screen.getByLabelText("Branch"), "feature/checkout");
     expect((screen.getByRole("button", { name: "Switch" }) as HTMLButtonElement).disabled).toBe(true);
   });
+
+  const shopSite = {
+    host: "shop.test",
+    url: "http://shop.test",
+    driver: "laravel",
+    framework: "laravel",
+    document_root: "D:/Code/shop/public",
+    secure: false,
+    source: "link",
+    parked_in: null,
+    php: { version: "8.4.27", pinned: null, from_project: false, fell_back: false },
+    in_hosts: true,
+    project: "D:/Code/shop",
+    framework_version: "12.38.1",
+    node: { version: null, asked_by: null, asks_for: null, fell_back: false },
+  };
+  /** The site's page, with this from `git.branches`, and jobs that end this way. */
+  const page = (git: object, last: object = { type: "result" }) => {
+    answers["sites.list"] = () => ({ parked: [], sites: [shopSite], proxies: [], skipped: [], warnings: [] });
+    answers["php.list"] = () => ({ versions: [], default: null });
+    answers["ca.status"] = () => ({ intermediate_days_left: 20 });
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [] });
+    answers["settings.get"] = () => ({ tld: "test", wildcard_dns: true });
+    answers["git.branches"] = () => ({ host: "shop.test", current: "main", branches: ["feature/x", "main"], dirty: false, worktrees: [], ...git });
+    const ok = (last as { type: string }).type === "result";
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: false, finished: { job: 1, ok, exit: ok ? 0 : 1, needs_confirmation: false, last }, events: [] });
+    shell(<SitePage host="shop.test" go={() => {}} />);
+  };
+  const started = () => asked.filter((a) => a.key === "jobs.start").map((a) => a.args.args);
+
+  it("makes a worktree with the database asked for, and keeps the dialog open when it fails (ADR 0098)", async () => {
+    page({ database: { on: "mysql-9.7", name: "shop" }, shared_only: null }, { type: "error", message: "composer install failed (exit code 1)\nnothing of it was kept." });
+    await userEvent.click(await screen.findByRole("button", { name: "New worktree…" }));
+    const dialog = await screen.findByRole("dialog");
+    await userEvent.type(screen.getByLabelText("Branch", { selector: "input" }), "feature/y");
+    expect((screen.getByLabelText("Database") as HTMLSelectElement).value).toBe("shared");
+    expect(dialog.textContent).toContain("shop.test sees too");
+    await userEvent.selectOptions(screen.getByLabelText("Database"), "copy");
+    await userEvent.click(screen.getByRole("switch", { name: "Install its packages" }));
+    await userEvent.click(screen.getByRole("button", { name: "Make it" }));
+    expect((await screen.findByRole("alert")).textContent).toContain("composer install failed");
+    expect(started()).toEqual([["git", "worktree", "add", "shop.test", "feature/y", "--new", "--db", "copy", "--no-install"]]);
+    expect((screen.getByLabelText("Branch", { selector: "input" }) as HTMLInputElement).value).toBe("feature/y");
+  });
+
+  it("says why a worktree can only share the database", async () => {
+    page({ database: null, shared_only: "its .env sets DB_URL, which counts before DB_DATABASE" });
+    await userEvent.click(await screen.findByRole("button", { name: "New worktree…" }));
+    expect((await screen.findByRole("dialog")).textContent).toContain("its .env sets DB_URL");
+    expect(screen.queryByLabelText("Database")).toBeNull();
+  });
+
+  it("deletes a worktree's database only when switched on, and offers only one Kiln made", async () => {
+    const tree = { path: "D:/Code/shop-feature-x", branch: "feature/x", host: "feature-x.shop.test" };
+    page({ worktrees: [{ ...tree, database: { on: "mysql-9.7", name: "shop_feature_x" } }] });
+    await userEvent.click(await screen.findByRole("button", { name: "Remove the worktree of feature/x" }));
+    const drop = await screen.findByRole("switch", { name: "Delete its database too (shop_feature_x on mysql-9.7)" });
+    expect(drop.getAttribute("aria-checked")).toBe("false");
+    await userEvent.click(drop);
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() => expect(started()).toEqual([["git", "worktree", "remove", "shop.test", "feature/x", "--delete-database"]]));
+    cleanup();
+    asked.length = 0;
+    page({ worktrees: [{ ...tree, database: null }] });
+    await userEvent.click(await screen.findByRole("button", { name: "Remove the worktree of feature/x" }));
+    await screen.findByRole("dialog");
+    expect(screen.queryByRole("switch", { name: /Delete its database/ })).toBeNull();
+    await userEvent.click(screen.getByRole("button", { name: "Remove" }));
+    await vi.waitFor(() => expect(started()).toEqual([["git", "worktree", "remove", "shop.test", "feature/x"]]));
+  });
 });
 
 describe("Tinker (ADR 0079)", () => {

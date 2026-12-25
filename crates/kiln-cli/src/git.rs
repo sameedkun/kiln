@@ -1,7 +1,6 @@
-//! `kiln git branches|switch|worktree` ([ADR 0075]): a site's Git branch switched, and Git
-//! worktrees served as sites of their own, through the user's own Git. Kiln never forces:
-//! a tree with uncommitted changes isn't switched, and Git refuses to remove a worktree that
-//! has any.
+//! `kiln git branches|switch|trust` ([ADR 0075]): a site's Git branch switched, through the
+//! user's own Git, and what the worktrees in [`crate::worktree`] need of it. Kiln never forces:
+//! a tree with uncommitted changes isn't switched.
 //!
 //! [ADR 0075]: ../../../docs/adr/0075-git-branches-and-worktrees.md
 
@@ -24,9 +23,13 @@ fn git_exe() -> Result<PathBuf, String> {
 }
 
 /// Runs Git in `dir` without a console window; its output, or its last lines as the error.
-fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
+/// Paths over Windows' 260 characters are allowed, as `node_modules` in a worktree has them.
+pub(crate) fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
     let mut command = Command::new(git_exe()?);
-    command.args(args).current_dir(dir);
+    command
+        .args(["-c", "core.longpaths=true"])
+        .args(args)
+        .current_dir(dir);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -51,7 +54,7 @@ fn git(dir: &Path, args: &[&str]) -> Result<String, String> {
 
 /// Git's refusal of a folder another Windows account owns ("dubious ownership"), said plainly
 /// with what fixes it (P4D-06).
-fn ownership(error: String, project: &Path) -> String {
+pub(crate) fn ownership(error: String, project: &Path) -> String {
     if error.contains("dubious ownership") {
         format!(
             "dubious ownership: Git won't work in {} because another Windows account owns the folder (a guard since 2022). `kiln git trust` adds it to your Git's safe.directory list, as Git suggests.",
@@ -87,7 +90,7 @@ pub fn trust(name: &str) -> Result<(), String> {
 }
 
 /// A branch name Kiln passes to Git: not an option, and one Git itself accepts.
-fn check_branch(dir: &Path, branch: &str) -> Result<(), String> {
+pub(crate) fn check_branch(dir: &Path, branch: &str) -> Result<(), String> {
     if branch.is_empty() || branch.starts_with('-') || branch.chars().any(char::is_whitespace) {
         return Err(format!("{branch:?} isn't a branch name"));
     }
@@ -116,7 +119,7 @@ pub fn slug(branch: &str) -> String {
 }
 
 /// A served site's host and folder, by its name.
-fn site(name: &str) -> Result<(String, PathBuf), String> {
+pub(crate) fn site(name: &str) -> Result<(String, PathBuf), String> {
     let store = crate::web::open_store()?;
     let tld = kiln_runtime::tld(&store).map_err(|e| e.to_string())?;
     let host = crate::web::host_name_under(name, &tld)?.as_str().to_owned();
@@ -129,12 +132,23 @@ fn site(name: &str) -> Result<(String, PathBuf), String> {
 }
 
 /// Whether the tree has changes Git would carry or lose: anything but ignored files.
-fn dirty(dir: &Path) -> Result<bool, String> {
+pub(crate) fn dirty(dir: &Path) -> Result<bool, String> {
     Ok(!git(dir, &["status", "--porcelain"])?.trim().is_empty())
 }
 
-/// The worktrees of the repository at `dir`: (path, branch or None when detached).
-fn worktrees(dir: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
+/// Whether two paths are one folder, however each is spelled.
+pub(crate) fn same_folder(a: &Path, b: &Path) -> bool {
+    let full = |p: &Path| {
+        std::fs::canonicalize(p)
+            .ok()
+            .map(crate::web::strip_verbatim)
+    };
+    full(a).is_some() && full(a) == full(b)
+}
+
+/// The worktrees of the repository at `dir`, the main one first: (path, branch or None when
+/// detached).
+pub(crate) fn worktrees(dir: &Path) -> Result<Vec<(PathBuf, Option<String>)>, String> {
     let text = git(dir, &["worktree", "list", "--porcelain"])?;
     let mut all = Vec::new();
     let mut path: Option<PathBuf> = None;
@@ -171,33 +185,39 @@ pub fn branches(name: &str) -> Result<(), String> {
     let dirty = dirty(&project)?;
     let store = crate::web::open_store()?;
     let served = crate::web::resolved(&store)?;
-    let same = |a: &Path, b: &Path| {
-        std::fs::canonicalize(a)
-            .ok()
-            .map(crate::web::strip_verbatim)
-            == std::fs::canonicalize(b)
-                .ok()
-                .map(crate::web::strip_verbatim)
-    };
     let trees: Vec<_> = worktrees(&project)?
         .into_iter()
-        .filter(|(path, _)| !same(path, &project))
+        .filter(|(path, _)| !same_folder(path, &project))
         .map(|(path, branch)| {
             let site = served
                 .sites
                 .iter()
-                .find(|s| same(&s.project, &path))
+                .find(|s| same_folder(&s.project, &path))
                 .map(|s| s.host.as_str().to_owned());
-            json!({"path": path, "branch": branch, "host": site})
+            let own = crate::worktree_db::made_for(&store, &path);
+            json!({
+                "path": path,
+                "branch": branch,
+                "host": site,
+                // The database Kiln made for it, if any (ADR 0098).
+                "database": own.map(|d| d.to_json()),
+            })
         })
         .collect();
     if crate::out::json() {
+        // The database a worktree would share, or why it can't have one of its own.
+        let database = std::fs::read_to_string(project.join(".env"))
+            .map_err(|_| "it has no .env".to_owned())
+            .and_then(|env| crate::worktree_db::of_project(&store, &project, &env));
+        let why = database.as_ref().err().cloned();
         crate::out::data(json!({
             "host": host,
             "current": current,
             "branches": all,
             "dirty": dirty,
             "worktrees": trees,
+            "database": database.ok().map(|d| d.to_json()),
+            "shared_only": why,
         }));
         return Ok(());
     }
@@ -218,10 +238,14 @@ pub fn branches(name: &str) -> Result<(), String> {
         say!("  {}{b}", if *b == current { "* " } else { "  " });
     }
     for t in &trees {
+        let own = t["database"]["name"]
+            .as_str()
+            .map(|n| format!(", its own database {n}"));
         say!(
-            "  worktree {} ({})",
+            "  worktree {} ({}{})",
             t["path"].as_str().unwrap_or_default(),
-            t["host"].as_str().unwrap_or("not served")
+            t["host"].as_str().unwrap_or("not served"),
+            own.unwrap_or_default()
         );
     }
     Ok(())
@@ -246,68 +270,12 @@ pub fn switch(name: &str, branch: &str) -> Result<(), String> {
 
 /// The folder a worktree of `project` for `branch` goes in: beside it, `<project>-<slug>`.
 #[must_use]
-pub fn worktree_folder(project: &Path, branch: &str) -> PathBuf {
+pub(crate) fn worktree_folder(project: &Path, branch: &str) -> PathBuf {
     let name = project
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     project.with_file_name(format!("{name}-{}", slug(branch)))
-}
-
-/// `kiln git worktree add <site> <branch> [--new]`: a worktree beside the project, served as
-/// `<branch>.<site>`. With `--new`, the branch is made from the current one.
-pub fn worktree_add(name: &str, branch: &str, new: bool) -> Result<(), String> {
-    let (host, project) = site(name)?;
-    check_branch(&project, branch)?;
-    let label = slug(branch);
-    if label.is_empty() {
-        return Err(format!("{branch:?} gives no name for a site"));
-    }
-    let folder = worktree_folder(&project, branch);
-    if folder.exists() {
-        return Err(format!("{} already exists", folder.display()));
-    }
-    let path = folder.to_string_lossy().into_owned();
-    if new {
-        git(&project, &["worktree", "add", "-b", branch, &path])?;
-    } else {
-        git(&project, &["worktree", "add", &path, branch])?;
-    }
-    say!("Made a worktree of {branch} in {}.", folder.display());
-    let site_name = format!("{label}.{}", host.split('.').next().unwrap_or_default());
-    crate::web::link(Some(site_name), Some(folder), false)
-}
-
-/// `kiln git worktree remove <site> <branch>`: no longer served, then removed by Git, which
-/// refuses when it has uncommitted changes (Kiln never forces).
-pub fn worktree_remove(name: &str, branch: &str) -> Result<(), String> {
-    let (host, project) = site(name)?;
-    check_branch(&project, branch)?;
-    let tree = worktrees(&project)?
-        .into_iter()
-        .find(|(_, b)| b.as_deref() == Some(branch))
-        .map(|(p, _)| p)
-        .ok_or_else(|| format!("{host} has no worktree on {branch}"))?;
-    if dirty(&tree)? {
-        return Err(format!(
-            "{} has uncommitted changes: commit or stash them first; Kiln doesn't remove them",
-            tree.display()
-        ));
-    }
-    let label = format!(
-        "{}.{}",
-        slug(branch),
-        host.split('.').next().unwrap_or_default()
-    );
-    if let Err(e) = crate::web::unlink(&label) {
-        say!("Note: {e}.");
-    }
-    git(&project, &["worktree", "remove", &tree.to_string_lossy()])?;
-    say!(
-        "Removed the worktree in {}; the branch {branch} stays.",
-        tree.display()
-    );
-    Ok(())
 }
 
 #[cfg(test)]

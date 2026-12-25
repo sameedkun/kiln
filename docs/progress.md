@@ -1549,7 +1549,7 @@ Plan: [plan.md, Phase 4c](plan.md#phase-4c-a-richer-app-windows). Asked for by t
 | P4C-08 | phpredis with every new PHP | built | [ADR 0072](adr/0072-phpredis-by-default.md); the Scenario's PHP 8.5 comes with it |
 | P4C-09 | Stripe listener | built | [ADR 0073](adr/0073-stripe-webhooks.md); pin checked against Stripe's checksums file; the Scenario runs it with a fake key |
 | P4C-10 | Site groups | built | [ADR 0074](adr/0074-site-groups.md); render-tested; the Scenario sets and clears one |
-| P4C-11 | Git branches and worktrees | built | [ADR 0075](adr/0075-git-branches-and-worktrees.md); a unit test with real Git; the Scenario switches and serves a worktree |
+| P4C-11 | Git branches and worktrees | built | [ADR 0075](adr/0075-git-branches-and-worktrees.md), [0098](adr/0098-worktrees-ready-to-use.md); `tests/worktrees.rs` with real Git; the Scenario makes two at once with their own databases |
 | P4C-12 | LAN and tunnel sharing | built | [ADR 0076](adr/0076-sharing-sites.md); the Scenario fetches the site through a real tunnel |
 | P4C-13 | Elasticsearch and OpenSearch | built | [ADR 0077](adr/0077-search-engines.md); pins computed on a runner; their own CI workflow |
 | P4C-14 | Names without the hosts file (spike) | spike passed; waiting for the user | [ADR 0078](adr/0078-names-without-the-hosts-file.md) (proposed): building it changes a Windows setting once, so it waits for the user's yes |
@@ -1971,6 +1971,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-25 | **0.1.4**: the data-loss fixes and `kiln migrate`. Copies from DBngin's own MySQL 8.4.2 to Kiln's 9.7 tried: `tests/databases.rs` takes another tool's programs for the source. The name stays Kiln. |
 | 2026-12-25 | **Moving databases in the app** ([ADR 0099](adr/0099-moving-databases-in-the-app.md)): Services → "Move databases in…" finds other tools' servers, copies the databases chosen, shows how each ended, and points the sites at the copies. The copy is one job kilnd keeps, so leaving the page or closing the window doesn't stop it. `--as shop=shop_2` can be given for each database. A dialog whose command failed now stays open with what was typed. Tested on real MySQL servers, in app tests, and through kilnd's API in the Scenario; the screens were looked at with a fake daemon, not yet in the installed app. |
 | 2026-12-25 | **"Go to…" works** (Ctrl+K): it finds pages, sites and services, opens a site in the browser, and starts, stops and restarts services. It was drawn in the title bar from the start and did nothing. "Attach" is "Connect" in the app, as on the Migrate page. |
+| 2026-12-25 | **Worktrees ready to use** ([ADR 0098](adr/0098-worktrees-ready-to-use.md)): `kiln git worktree add` copies the `.env` with the new address, inherits PHP and HTTPS, installs the packages, and with `--db empty` or `--db copy` makes a database of its own; the app itself is asked that it uses it. A failed one is undone. `remove` keeps the database unless told. None of it holds the change lock while Composer runs. Checked with real Git, SQLite and MySQL 9.7 (`tests/worktrees.rs`, `tests/databases.rs`) and with Laravel in the Scenario. Found and fixed on the way: [I-124](issues.md#i-124), [I-125](issues.md#i-125). A guide: [parallel-work.md](guides/parallel-work.md). |
 
 ## How to update this file
 

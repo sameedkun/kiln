@@ -54,6 +54,8 @@ mod uninstall;
 mod updates;
 mod web;
 mod wordpress;
+mod worktree;
+mod worktree_db;
 mod xdebug;
 
 #[derive(Debug, Parser)]
@@ -512,7 +514,9 @@ enum GitAction {
 
 #[derive(Debug, Subcommand)]
 enum WorktreeAction {
-    /// A worktree of a branch beside the project, served as <branch>.<site>.
+    /// A worktree of a branch beside the project, served as <branch>.<site> and ready to use:
+    /// the project's .env with its own address, its PHP version and HTTPS, its packages
+    /// installed (ADR 0098). Runs the project's Composer and npm scripts.
     Add {
         /// The site, e.g. shop.
         site: String,
@@ -521,14 +525,24 @@ enum WorktreeAction {
         /// Make the branch, from the one the site is on.
         #[arg(long)]
         new: bool,
+        /// Its database: the site's (shared), or one of its own, empty and migrated (empty) or
+        /// with the site's data (copy).
+        #[arg(long, value_parser = ["shared", "empty", "copy"], default_value = "shared")]
+        db: String,
+        /// Leave out Composer, npm and the migrations.
+        #[arg(long)]
+        no_install: bool,
     },
     /// Stop serving a worktree and remove it (Git refuses if it has uncommitted changes).
-    /// The branch stays.
+    /// The branch stays, and so does a database Kiln made for it.
     Remove {
         /// The site, e.g. shop.
         site: String,
         /// The worktree's branch.
         branch: String,
+        /// Delete the database Kiln made for it as well; a snapshot is kept.
+        #[arg(long)]
+        delete_database: bool,
     },
 }
 
@@ -1345,7 +1359,9 @@ fn changes_state(command: &Command) -> bool {
                 action: DomainAction::List { .. }
             }
             | Command::Git {
-                action: GitAction::Branches { .. }
+                // A worktree is minutes of checkout, copying and Composer: it takes the lock
+                // itself for the moments it changes Kiln's state (ADR 0098).
+                action: GitAction::Branches { .. } | GitAction::Worktree { .. }
             }
             | Command::Env {
                 action: EnvAction::Show { .. }
@@ -1885,11 +1901,29 @@ fn run_git(action: GitAction) -> Result<(), String> {
         GitAction::Switch { site, branch } => git::switch(&site, &branch),
         GitAction::Trust { site } => git::trust(&site),
         GitAction::Worktree {
-            action: WorktreeAction::Add { site, branch, new },
-        } => git::worktree_add(&site, &branch, new),
+            action:
+                WorktreeAction::Add {
+                    site,
+                    branch,
+                    new,
+                    db,
+                    no_install,
+                },
+        } => worktree::add(&worktree::Add {
+            site: &site,
+            branch: &branch,
+            new,
+            database: worktree_db::Choice::parse(&db),
+            install: !no_install,
+        }),
         GitAction::Worktree {
-            action: WorktreeAction::Remove { site, branch },
-        } => git::worktree_remove(&site, &branch),
+            action:
+                WorktreeAction::Remove {
+                    site,
+                    branch,
+                    delete_database,
+                },
+        } => worktree::remove(&site, &branch, delete_database),
     }
 }
 
@@ -1991,6 +2025,11 @@ mod tests {
             &["db", "dump", "mysql-9.7"],
             &["db", "snapshot", "mysql-9.7", "shop"],
             &["db", "snapshot-due"],
+            // Minutes of Composer must not stop every other change (ADR 0098).
+            &[
+                "git", "worktree", "add", "shop", "x", "--new", "--db", "copy",
+            ],
+            &["git", "worktree", "remove", "shop", "x"],
         ] {
             assert!(!locks(args), "{args:?}");
         }

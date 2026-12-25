@@ -721,6 +721,7 @@ dependencies = [
  "kiln-sys",
  "kiln-web",
  "minisign-verify",
+ "rusqlite",
  "rustls",
  "rustls-pki-types",
  "serde_json",

@@ -405,6 +405,23 @@ pub(crate) fn composer(
     crate::out::run_shown(&mut command).map_err(|e| format!("cannot run Composer: {e}"))
 }
 
+/// Composer installed if Kiln has none yet, under the change lock: for a caller that runs
+/// Composer without holding it (ADR 0098).
+pub(crate) fn ensure_composer() -> Result<(), String> {
+    let local =
+        kiln_state::default_local_dir().ok_or("cannot determine Kiln's local data directory")?;
+    if local.join(COMPOSER_PHAR).is_file() {
+        return Ok(());
+    }
+    let _lock = crate::change_lock()?;
+    // Another one may have put it there while this one waited.
+    if local.join(COMPOSER_PHAR).is_file() {
+        return Ok(());
+    }
+    say!("Composer isn't installed yet; installing it first.");
+    crate::php::composer_install()
+}
+
 /// Kiln's Composer for `dir` with `record`'s PHP (first on `PATH`), installed if missing.
 pub(crate) fn composer_command(
     args: Vec<OsString>,

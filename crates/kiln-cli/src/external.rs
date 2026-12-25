@@ -277,6 +277,9 @@ pub fn detach(name: &str) -> Result<(), String> {
         ));
     }
     save(&mut store, &every)?;
+    drop(store);
+    // Another server may get this name: what Kiln made for worktrees on this one isn't there.
+    crate::worktree_db::forget(name, None)?;
     say!("Detached {name}: Kiln forgot it; the server and its data are as they were.");
     Ok(())
 }

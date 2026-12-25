@@ -254,13 +254,24 @@ impl Endpoint<'_> {
             .provider
             .create_database(self.dirs, self.ports, database)
             .ok_or("this server has no databases")??;
-        if made && is_word(&defaults.charset) && is_word(&defaults.collation) {
+        if made {
+            self.set_defaults(database, defaults)?;
+        }
+        Ok(made)
+    }
+
+    /// Gives `database`, which Kiln has just made, the character set `defaults` says.
+    ///
+    /// # Errors
+    /// The server refused.
+    pub fn set_defaults(&self, database: &str, defaults: &Defaults) -> Result<(), String> {
+        if is_word(&defaults.charset) && is_word(&defaults.collation) {
             self.ask(&format!(
                 "ALTER DATABASE `{database}` CHARACTER SET {} COLLATE {};",
                 defaults.charset, defaults.collation
             ))?;
         }
-        Ok(made)
+        Ok(())
     }
 }
 

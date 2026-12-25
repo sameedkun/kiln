@@ -120,6 +120,7 @@ pub fn drop(name: &str, database: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot delete {database}: {e}"))?;
     crate::migrate::forget(name, database);
+    crate::worktree_db::forget(name, Some(database))?;
     say!("Deleted the database {database} on {name}.");
     Ok(())
 }
@@ -307,6 +308,34 @@ pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), Str
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot empty {database}: {e}"))?;
     load(name, file, Some(database))
+}
+
+/// `from` copied into `to`, a database just made on the same server, through `file`, which is
+/// gone again afterwards (ADR 0098). `from` is only read.
+pub(crate) fn copy_within(
+    server: &kiln_services::copy::Endpoint<'_>,
+    from: &str,
+    to: &str,
+    file: &Path,
+) -> Result<(), String> {
+    let cannot = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
+    let through = || {
+        let out = File::create_new(file).map_err(cannot)?;
+        run(&server.dump(from)?, None, Stdio::from(out))?;
+        let dump = File::open(file).map_err(cannot)?;
+        let input: Box<dyn Read + Send> = if matches!(server.provider.kind(), "mysql" | "mariadb") {
+            // Under another name, it must not reach the database that has its own (I-123).
+            Box::new(kiln_migrate::rewrite::Portable::renamed(BufReader::new(
+                dump,
+            )))
+        } else {
+            Box::new(dump)
+        };
+        run(&server.load(to)?, Some(input), Stdio::null())
+    };
+    let result = through();
+    let _ = std::fs::remove_file(file);
+    result
 }
 
 /// What a dump would be loaded over: `database` if it holds anything, or without one, every

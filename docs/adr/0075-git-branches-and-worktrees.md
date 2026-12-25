@@ -1,6 +1,7 @@
 # 0075. Git branches and worktrees
 
-- **Status:** accepted
+- **Status:** accepted; §4 extended by [ADR 0098](0098-worktrees-ready-to-use.md) (a worktree's `.env`,
+  packages and database)
 - **Date:** 2026-11-14
 - **Task:** P4C-11 (from Phase 5's "git worktrees as sites")
 

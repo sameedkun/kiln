@@ -115,6 +115,7 @@ working name). Start here.
 | [0095](adr/0095-winget.md) | Kiln in winget as `sameedkun.Kiln`: the same setup, manifests written by a script from a published release and checked on CI, sent to Microsoft by hand | accepted |
 | [0096](adr/0096-in-app-updates.md) | Kiln updates itself when asked: the newest release, only with a signature by Kiln's own key, installed by its setup; replaces 0064 §4 | accepted |
 | [0097](adr/0097-copying-databases.md) | Databases copied from another tool's server into one of Kiln's: the source only read, every copy compared row by row, nothing that is there replaced | accepted |
+| [0098](adr/0098-worktrees-ready-to-use.md) | A worktree works when it is made: the project's `.env` with its own address, PHP version, HTTPS and packages, and the same, an empty or a copied database; a failed one is undone; removal keeps the database unless told; installs no longer hold the change lock | accepted |
 | [0099](adr/0099-moving-databases-in-the-app.md) | Moving databases in the app: one job that kilnd keeps and the page finds again, states as data, dialogs that stay open when their command fails | accepted |
 
 ## Conventions

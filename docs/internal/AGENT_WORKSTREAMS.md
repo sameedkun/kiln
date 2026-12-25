@@ -17,7 +17,7 @@ How work on Kiln is split when several agents take part.
 | Stream | Its own files | Waits for |
 |---|---|---|
 | Moving in: Herd's sites | `kiln-sites/src/herd.rs`, `kiln-coexist` | nothing |
-| Parallel work: worktrees | `kiln-cli/src/git.rs`, `kiln-sites/src/resolve.rs` | nothing |
+| Parallel work: worktrees | `kiln-cli/src/worktree.rs`, `worktree_db.rs`, `git.rs` | nothing; done 2026-12-25 |
 | Parallel work: MCP | `kiln-cli/src/mcp.rs` | worktrees |
 | The app, finished | the rest of `apps/desktop/src` | nothing |
 

@@ -151,18 +151,73 @@ fn plan(found: &Found, options: &Options) -> (Vec<Step>, Vec<String>) {
             steps.push(Step::StorageLink);
         }
     }
-    if found.package_json && !found.node_modules && !options.no_build {
-        match found.lock {
-            Lock::Other(tool) => notes.push(format!(
-                "Its front end uses {tool} (its lock file): run `{tool} install` and `{tool} run build` yourself."
-            )),
-            lock => steps.push(Step::Npm {
-                ci: lock == Lock::Npm,
-                build: found.build_script,
-            }),
-        }
+    if !options.no_build {
+        plan_front_end(found, &mut steps, &mut notes);
     }
     (steps, notes)
+}
+
+/// The front end's step, or what to run when it isn't npm's.
+fn plan_front_end(found: &Found, steps: &mut Vec<Step>, notes: &mut Vec<String>) {
+    if !found.package_json || found.node_modules {
+        return;
+    }
+    match found.lock {
+        Lock::Other(tool) => notes.push(format!(
+            "Its front end uses {tool} (its lock file): run `{tool} install` and `{tool} run build` yourself."
+        )),
+        lock => steps.push(Step::Npm {
+            ci: lock == Lock::Npm,
+            build: found.build_script,
+        }),
+    }
+}
+
+/// What a new worktree needs before its app can run ([ADR 0098]): Composer's packages, and a
+/// key if its `.env` has none.
+///
+/// [ADR 0098]: ../../../docs/adr/0098-worktrees-ready-to-use.md
+fn worktree_packages(found: &Found) -> Vec<Step> {
+    let mut steps = Vec::new();
+    if found.composer && !found.vendor {
+        steps.push(Step::ComposerInstall);
+    }
+    if found.artisan && found.env && !found.app_key {
+        steps.push(Step::KeyGenerate);
+    }
+    steps
+}
+
+/// What is left once a worktree's app runs: migrations only when its database is new and its
+/// own (`migrate`), never on one it shares; the storage link; the front end.
+fn worktree_rest(found: &Found, migrate: bool) -> (Vec<Step>, Vec<String>) {
+    let (mut steps, mut notes) = (Vec::new(), Vec::new());
+    if found.artisan {
+        if migrate {
+            steps.push(Step::Migrate { seed: false });
+        }
+        if found.storage_link_missing {
+            steps.push(Step::StorageLink);
+        }
+    }
+    plan_front_end(found, &mut steps, &mut notes);
+    (steps, notes)
+}
+
+/// Installs a worktree's packages ([`worktree_packages`]).
+pub(crate) fn install_packages(dir: &Path) -> Result<(), String> {
+    let steps = worktree_packages(&find(dir, true)?);
+    if steps.contains(&Step::ComposerInstall) {
+        crate::new::ensure_composer()?;
+    }
+    run(dir, &steps).map(|_| ())
+}
+
+/// The rest of a worktree's setup ([`worktree_rest`]); what is left to the user.
+pub(crate) fn finish_worktree(dir: &Path, migrate: bool) -> Result<Vec<String>, String> {
+    let (steps, mut notes) = worktree_rest(&find(dir, true)?, migrate);
+    notes.extend(run(dir, &steps)?);
+    Ok(notes)
 }
 
 /// The value of `key` in a dotenv text: the last line setting it, unquoted.
@@ -186,7 +241,7 @@ fn env_value(text: &str, key: &str) -> Option<String> {
 
 /// The SQLite file a dotenv text names, if it uses SQLite: `DB_DATABASE` when it's an
 /// absolute path, else Laravel's default, `database/database.sqlite`.
-fn sqlite_file(dir: &Path, env: &str) -> Option<PathBuf> {
+pub(crate) fn sqlite_file(dir: &Path, env: &str) -> Option<PathBuf> {
     if env_value(env, "DB_CONNECTION")? != "sqlite" {
         return None;
     }
@@ -264,7 +319,7 @@ fn served(dir: &Path) -> Result<bool, String> {
 }
 
 /// The PHP Kiln picks for `dir`, once it's served.
-fn php_for(dir: &Path) -> Result<PhpRecord, String> {
+pub(crate) fn php_for(dir: &Path) -> Result<PhpRecord, String> {
     let store = crate::web::open_store()?;
     kiln_runtime::php_for_dir(&store, dir)
         .map_err(|e| e.to_string())?
@@ -360,8 +415,10 @@ pub fn init(options: &Options) -> Result<(), String> {
         say!("Nothing was changed.");
         return Ok(());
     }
-    run(&dir, &steps)?;
-    for note in &notes {
+    let left = run(&dir, &steps).map_err(|e| {
+        format!("{e}; fix the cause and run `kiln init` again (what's done is kept)")
+    })?;
+    for note in notes.iter().chain(&left) {
         say!("{note}");
     }
     let store = crate::web::open_store()?;
@@ -379,8 +436,9 @@ pub fn init(options: &Options) -> Result<(), String> {
 }
 
 /// Runs `steps` in order. Linking, Composer, the key, the services and the migrations stop
-/// it; the storage link and the front end leave a note.
-fn run(dir: &Path, steps: &[Step]) -> Result<(), String> {
+/// it; the storage link and the front end only leave a note, returned.
+fn run(dir: &Path, steps: &[Step]) -> Result<Vec<String>, String> {
+    let mut left = Vec::new();
     let mut record: Option<PhpRecord> = None;
     let mut php = || -> Result<PhpRecord, String> {
         if let Some(record) = &record {
@@ -414,7 +472,7 @@ fn run(dir: &Path, steps: &[Step]) -> Result<(), String> {
                 let status = crate::new::composer(args, dir, &record)?;
                 if !status.success() {
                     return Err(format!(
-                        "composer install failed (exit code {}); fix the cause and run `kiln init` again",
+                        "composer install failed (exit code {})",
                         status.code().unwrap_or(1)
                     ));
                 }
@@ -451,23 +509,21 @@ fn run(dir: &Path, steps: &[Step]) -> Result<(), String> {
                 } else {
                     &["migrate", "--force"]
                 };
-                artisan(&php()?, dir, args).map_err(|e| {
-                    format!("{e}; fix the cause and run `kiln init` again (what's done is kept)")
-                })?;
+                artisan(&php()?, dir, args)?;
             }
             Step::StorageLink => {
                 if let Err(e) = artisan(&php()?, dir, &["storage:link"]) {
-                    say!("{e}: run `php artisan storage:link` later.");
+                    left.push(format!("{e}: run `php artisan storage:link` later."));
                 }
             }
-            Step::Npm { ci, build } => front_end(dir, *ci, *build),
+            Step::Npm { ci, build } => left.extend(front_end(dir, *ci, *build)),
         }
     }
-    Ok(())
+    Ok(left)
 }
 
 /// An empty SQLite database file, as Laravel's installer makes.
-fn make_sqlite(path: &Path) -> Result<(), String> {
+pub(crate) fn make_sqlite(path: &Path) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("cannot create {}: {e}", parent.display()))?;
@@ -482,20 +538,20 @@ fn make_sqlite(path: &Path) -> Result<(), String> {
 }
 
 /// npm's install (`ci` with a lock file) and build with Kiln's Node; a note if it can't.
-fn front_end(dir: &Path, ci: bool, build: bool) {
+fn front_end(dir: &Path, ci: bool, build: bool) -> Option<String> {
     let install: &[&str] = if ci { &["ci"] } else { &["install"] };
     let mut steps = vec![install];
     if build {
         steps.push(&["run", "build"]);
     }
-    if !crate::new::npm(dir, &steps) {
-        say!(
+    (!crate::new::npm(dir, &steps)).then(|| {
+        format!(
             "Its front end isn't set up: run `npm {}`{} in {}.",
             install[0],
             if build { " and `npm run build`" } else { "" },
             dir.display()
-        );
-    }
+        )
+    })
 }
 
 #[cfg(test)]
@@ -606,6 +662,38 @@ mod tests {
                 .iter()
                 .any(|s| matches!(s, Step::Migrate { .. }))
         );
+    }
+
+    #[test]
+    fn a_worktree_gets_its_packages_and_migrations_only_on_a_database_of_its_own() {
+        let found = Found {
+            env: true,
+            app_key: true,
+            // kiln.toml's services would point .env elsewhere: the copied one is right already.
+            services: true,
+            services_database: true,
+            ..laravel()
+        };
+        assert_eq!(worktree_packages(&found), [Step::ComposerInstall]);
+        let npm = Step::Npm {
+            ci: true,
+            build: true,
+        };
+        assert_eq!(
+            worktree_rest(&found, false).0,
+            [Step::StorageLink, npm.clone()]
+        );
+        assert_eq!(
+            worktree_rest(&found, true).0,
+            [Step::Migrate { seed: false }, Step::StorageLink, npm]
+        );
+        let plain = Found {
+            composer: true,
+            vendor: true,
+            ..Found::default()
+        };
+        assert_eq!(worktree_packages(&plain), Vec::new());
+        assert_eq!(worktree_rest(&plain, true), (Vec::new(), Vec::new()));
     }
 
     #[test]

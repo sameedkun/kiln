@@ -28,11 +28,12 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 ## 3. Parallel work
 
 - [x] A worktree leaves its project's other names alone ([I-122](../issues.md#i-122))
-- [ ] A worktree that works when it is made: `.env`, `APP_URL`, packages, HTTPS, PHP version
-- [ ] A database for each worktree: shared, empty or copied; on removal Kiln asks, and keeps it by default
+- [x] A worktree that works when it is made: `.env`, `APP_URL`, packages, HTTPS, PHP version ([ADR 0098](../adr/0098-worktrees-ready-to-use.md))
+- [x] A database for each worktree: shared, empty or copied; on removal Kiln asks, and keeps it by default
 - [ ] MCP: worktrees, databases, snapshots, sites, tests
 - [ ] MCP: what an assistant may do, by kind of change, and a record of what it did
-- [ ] Long installs outside the change lock, so one agent doesn't hold up another
+- [x] A worktree's checkout, copy and installs outside the change lock, so one agent doesn't hold up another
+- [ ] The same for `kiln new` and `kiln init`
 
 Worktrees come before Herd's sites only if agents turn out to matter more to the first users.
 

@@ -1706,3 +1706,23 @@ commits and PRs.
 - **Effect:** `shop` restored as `shop2` changed the collation new tables get in `shop`, if the
   server had one, and failed if it hadn't. No rows were changed.
 - **Fix:** the name is left out, which means the database being loaded into.
+
+### I-124: a removed worktree's folder stayed behind (fixed)
+
+- **Found:** building worktrees that are ready to use, 2026-12-25.
+- **Cause:** `git worktree remove` on Windows leaves a junction and the folders above it, and reports
+  success. `php artisan storage:link` makes `public/storage` a junction.
+- **Effect:** the folder of a Laravel worktree stayed, all but empty, and adding the branch again was
+  refused because of it. What the junction led to was never touched.
+- **Fix:** after Git is done, Kiln takes away the links themselves and the folders that are then empty.
+  A file that is still there stays. `clear_links` in `worktree.rs`, with a test that puts a file behind
+  a junction.
+
+### I-125: a worktree in a parked folder was served twice (fixed)
+
+- **Found:** the same work.
+- **Cause:** the worktree is made beside its project, so in a parked folder it was a site by its
+  folder's name as well as by its link.
+- **Effect:** `shop-x.test` beside `x.shop.test`, without the link's HTTPS and PHP version. Which of
+  the two decided the `php` used in that folder depended on their names.
+- **Fix:** a parked folder that is a linked worktree is served by its link only.
