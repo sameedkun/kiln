@@ -171,9 +171,17 @@ fn why_not(site: &kiln_sites::Site) -> Option<&'static str> {
     }
     // Loaded before, `require_once` gives true instead of Composer's loader.
     let index: String = read("index.php").split_whitespace().collect();
-    index.contains("=require_once").then_some(
-        "its index.php uses what `require_once` gives back, which recording would change",
-    )
+    // Laravel's own `$app = require_once …/bootstrap/app.php` is another file.
+    index
+        .split("=require_once")
+        .skip(1)
+        .any(|after| {
+            let file = after.split(';').next().unwrap_or_default();
+            file.contains("autoload.php")
+        })
+        .then_some(
+            "its index.php uses what `require_once` gives back, which recording would change",
+        )
 }
 
 /// `kiln record on|off <site>`.
@@ -578,7 +586,10 @@ mod tests {
         std::fs::write(dir.path().join("shop").join("artisan"), "").unwrap();
         std::fs::write(dir.path().join("shop").join("composer.json"), "{}").unwrap();
         let index = |text: &str| std::fs::write(public.join("index.php"), text).unwrap();
-        index("<?php require __DIR__.'/../vendor/autoload.php'; (require_once 'app.php')->run();");
+        // As Laravel ships it.
+        index(
+            "<?php\nrequire __DIR__.'/../vendor/autoload.php';\n$app = require_once __DIR__.'/../bootstrap/app.php';\n",
+        );
         let link = kiln_sites::Link {
             host: "shop.test".into(),
             project: dir.path().join("shop"),

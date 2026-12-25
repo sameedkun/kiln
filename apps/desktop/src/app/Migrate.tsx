@@ -203,7 +203,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
     ...(scan.data?.stopped ?? []).map((s) => ({ key: `service-${s.name}`, name: s.name, what: `${s.kind}, a Windows service`, start: "Start it in Windows' Services" })),
     ...(scan.data?.containers ?? [])
       .filter((c) => !c.running || c.port === null)
-      .map((c) => ({ key: `container-${c.in}-${c.name}`, name: c.name, what: `${kindName(c.kind)}, a ${c.in} container`, start: c.running ? "Publish its port on this PC" : `Start it in ${c.in}` })),
+      .map((c) => ({ key: `container-${c.in}-${c.name}`, name: c.name, what: `${kindName(c.kind)}, a ${c.in} container`, start: c.running ? "Publish its port on this PC" : c.paused ? `Unpause it in ${c.in}` : `Start it in ${c.in}` })),
     ...away.map((i) => ({ key: `away-${i.name}`, name: i.name, what: `${kindName(i.kind)}, port ${mainPort(i)}`, start: "Start it in its own app" })),
   ];
   const actions = (

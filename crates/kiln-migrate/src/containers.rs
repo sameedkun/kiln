@@ -13,6 +13,8 @@ pub struct Container {
     pub image: String,
     pub engine: Engine,
     pub running: bool,
+    /// Held still: it is there, and answers nobody.
+    pub paused: bool,
     /// The port on this PC that leads to the server; `None` when none is published here.
     pub port: Option<u16>,
 }
@@ -72,6 +74,7 @@ pub fn read(text: &str) -> Vec<Container> {
                 image: image.to_owned(),
                 engine,
                 running: state.eq_ignore_ascii_case("running"),
+                paused: state.eq_ignore_ascii_case("paused"),
                 port: published(fields.next().unwrap_or_default(), inside),
             })
         })
@@ -136,10 +139,12 @@ mod tests {
     fn a_list_is_read_line_by_line() {
         let text = "shop-db-1\tmysql:8.4\trunning\t0.0.0.0:3307->3306/tcp\r\n\
                     old\tpostgres:15\texited\t\n\
+                    still\tmariadb:11\tpaused\t0.0.0.0:3308->3306/tcp\n\
                     cache\tredis:8\trunning\t0.0.0.0:6379->6379/tcp\n\
                     WARNING: something else\n";
         let all = read(text);
-        assert_eq!(all.len(), 2);
+        assert_eq!(all.len(), 3);
+        assert_eq!((all[2].running, all[2].paused), (false, true));
         assert_eq!(
             (all[0].name.as_str(), all[0].running, all[0].port),
             ("shop-db-1", true, Some(3307))

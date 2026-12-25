@@ -149,7 +149,7 @@ export interface MigrateScan {
   dbngin: { name: string; engine: string; kind: string | null; version: string; port: number; running: boolean }[];
   dbngin_error: string | null;
   /** Those of Docker and Podman (ADR 0108); one that runs with a port is among the servers too. */
-  containers?: { name: string; in: string; kind: string; image: string; running: boolean; port: number | null }[];
+  containers?: { name: string; in: string; kind: string; image: string; running: boolean; paused?: boolean; port: number | null }[];
   stopped: { name: string; kind: string }[];
   tools: { name: string; folder: string }[];
 }
@@ -360,6 +360,8 @@ export interface SiteQueue {
   /** The newest 50. */
   failed: FailedJob[];
   failed_error: string | null;
+  /** The one queue Kiln's worker takes. */
+  worker_queue?: string;
   /** Kiln's queue worker for it: whether it should run, or null for none. */
   worker: boolean | null;
 }

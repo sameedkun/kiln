@@ -415,6 +415,7 @@ pub fn init(options: &Options) -> Result<(), String> {
         say!("Nothing was changed.");
         return Ok(());
     }
+    let _mine = crate::lock::set_up_of(&dir)?;
     let left = run(&dir, &steps).map_err(|e| {
         format!("{e}; fix the cause and run `kiln init` again (what's done is kept)")
     })?;

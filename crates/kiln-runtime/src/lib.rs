@@ -159,9 +159,13 @@ fn asked_in_files(
     installed: &[PhpRecord],
 ) -> Option<(String, Asked)> {
     if let Ok(text) = std::fs::read_to_string(project.join(".php-version")) {
-        let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
-        let version = line.strip_prefix("php-").unwrap_or(line);
-        return is_version_spec(version).then(|| (version.to_owned(), Asked::PhpVersion));
+        // Windows' editors put a byte order mark in front.
+        let text = text.trim_start_matches('\u{feff}');
+        let line = text.lines().map(str::trim).find(|l| !l.is_empty());
+        let version = line.map(|l| l.strip_prefix("php-").unwrap_or(l));
+        if let Some(version) = version.filter(|v| is_version_spec(v)) {
+            return Some((version.to_owned(), Asked::PhpVersion));
+        }
     }
     let composer = std::fs::read_to_string(project.join("composer.json")).ok()?;
     let composer: serde_json::Value = serde_json::from_str(&composer).ok()?;
@@ -175,7 +179,11 @@ fn asked_in_files(
         .max_by_key(|r| numbers(&r.version))
         .map(|r| {
             let minor: Vec<&str> = r.version.split('.').take(2).collect();
-            (minor.join("."), Asked::ComposerJson)
+            let minor = minor.join(".");
+            // The minor version, unless that means a patch the range leaves out.
+            let is_it = pick(installed, &minor).is_some_and(|p| p.version == r.version);
+            let version = if is_it { minor } else { r.version.clone() };
+            (version, Asked::ComposerJson)
         })
 }
 
@@ -396,10 +404,22 @@ mod tests {
             std::fs::write(project.join(".php-version"), text).unwrap();
             assert_eq!(asked(), Some((version.to_owned(), Asked::PhpVersion)));
         }
+        std::fs::write(project.join(".php-version"), "\u{feff}8.1\r\n").unwrap();
+        assert_eq!(asked(), Some(("8.1".to_owned(), Asked::PhpVersion)));
+        // Words that name no version are passed over: composer.json still counts.
+        composer(">=8.1 <8.4");
         for text in ["", "system", "8"] {
             std::fs::write(project.join(".php-version"), text).unwrap();
-            assert_eq!(asked(), None, "{text:?}");
+            let by_composer = Some(("8.2".to_owned(), Asked::ComposerJson));
+            assert_eq!(asked(), by_composer, "{text:?}");
         }
+        // A range that leaves the newest patch out gets the one it names.
+        let patches = [record("8.4.26"), record("8.4.27"), record("8.5.1")];
+        composer(">=8.4 <8.4.27");
+        assert_eq!(
+            asked_in_files(project, patches.last(), &patches),
+            Some(("8.4.26".to_owned(), Asked::ComposerJson))
+        );
         assert_eq!(asked_in_files(project, None, &[]), None);
     }
 

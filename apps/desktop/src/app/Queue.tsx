@@ -20,7 +20,11 @@ export function standing(q: Queue): string {
   if (q.queues.length === 0) return `Its queue connection, ${q.connection || "none"}, keeps no jobs to count.`;
   const waiting = q.queues.filter((x) => x.jobs > 0);
   const jobs = waiting.length === 0 ? "No jobs are waiting." : `${waiting.map((x) => `${many(x.jobs, "job")} in ${x.queue}`).join(", ")}.`;
-  if (q.worker) return `${jobs} Kiln runs a queue worker for it.`;
+  if (q.worker) {
+    const own = q.worker_queue ?? "default";
+    const left = waiting.map((x) => x.queue).filter((x) => x !== own);
+    return left.length ? `${jobs} Kiln's queue worker takes only ${own}: for ${left.join(" and ")}, run php artisan queue:work --queue=${left.join(",")} in a terminal.` : `${jobs} Kiln runs a queue worker for it.`;
+  }
   return `${jobs} ${q.worker === false ? "Its queue worker is stopped" : "Kiln runs no queue worker for it"}, so jobs wait until one runs.`;
 }
 
@@ -32,6 +36,9 @@ export function SiteQueue({ site, onWorker }: { site: Site; onWorker: () => void
   const q = read.data;
   if (!q) return <ReadState read={read} what="its queue" />;
 
+  // A job goes back to the connection it was made on, which the app may not use any more.
+  const elsewhere = [...new Set(q.failed.map((f) => f.connection).filter((c) => c && c !== q.connection))];
+  const back = (to: string[]) => (to.length ? ` The app's queue is ${q.connection} now, and this went back to ${to.join(" and ")}: run php artisan queue:work ${to[0]} for it.` : "");
   const again = async (id: string, done: string) => {
     setWorking(id);
     await run(["queue", "retry", site.host, id], done);
@@ -66,7 +73,7 @@ export function SiteQueue({ site, onWorker }: { site: Site; onWorker: () => void
         action={
           q.failed_total > 1 && (
             <span className="flex gap-1">
-              <Button variant="quiet" size="sm" disabled={working !== null} onClick={() => void again("all", `Back on the queue: ${many(q.failed_total, "job")}.`)}>
+              <Button variant="quiet" size="sm" disabled={working !== null} onClick={() => void again("all", `Back on the queue: ${many(q.failed_total, "job")}.${back(elsewhere)}`)}>
                 {working === "all" ? "Working…" : "Run all again"}
               </Button>
               <Button variant="quiet" size="sm" disabled={working !== null} onClick={() => void forget("all", "Delete every failed job?", "The failed jobs are deleted.")}>
@@ -98,7 +105,7 @@ export function SiteQueue({ site, onWorker }: { site: Site; onWorker: () => void
                 </span>
                 <span className="figures text-xs text-text-3">{when(f.at)}</span>
               </button>
-              <Button size="sm" aria-label={`Run ${f.job.split("\\").pop()} again`} disabled={working !== null} onClick={() => void again(f.id, "The job is back on its queue.")}>
+              <Button size="sm" aria-label={`Run ${f.job.split("\\").pop()} again`} disabled={working !== null} onClick={() => void again(f.id, `The job is back on its queue.${back(elsewhere.filter((c) => c === f.connection))}`)}>
                 {working === f.id ? "Working…" : "Run again"}
               </Button>
               <Button variant="quiet" size="sm" aria-label={`Delete ${f.job.split("\\").pop()}`} disabled={working !== null} onClick={() => void forget(f.id, "Delete this failed job?", "The failed job is deleted.")}>

@@ -59,6 +59,7 @@ describe("a site's queue (ADR 0107)", () => {
     expect(standing(queue())).toBe("2 jobs in default. Kiln runs no queue worker for it, so jobs wait until one runs.");
     expect(standing(queue({ worker: false }))).toMatch(/worker is stopped/);
     expect(standing(queue({ worker: true, queues: [{ queue: "default", jobs: 0 }] }))).toBe("No jobs are waiting. Kiln runs a queue worker for it.");
+    expect(standing(queue({ worker: true, worker_queue: "default", queues: [{ queue: "mail", jobs: 3 }] }))).toMatch(/^3 jobs in mail\. Kiln's queue worker takes only default: for mail/);
     expect(standing(queue({ driver: "sync", queues: [] }))).toMatch(/run at once/);
     expect(standing(queue({ queue_error: "no such table: jobs" }))).toMatch(/can't be read: no such table/);
   });

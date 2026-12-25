@@ -62,9 +62,55 @@ pub(crate) fn without_lock<T>(long: impl FnOnce() -> T) -> Result<T, String> {
     Ok(result)
 }
 
+/// Held while `project` is set up: the change lock is let go meanwhile, and two Composers in one
+/// folder would break each other's work.
+///
+/// # Errors
+/// Another `kiln` is setting it up.
+pub(crate) fn set_up_of(project: &std::path::Path) -> Result<Option<File>, String> {
+    match kiln_state::default_state_dir() {
+        Some(dir) => set_up_in(&dir.join("locks"), project).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn set_up_in(dir: &std::path::Path, project: &std::path::Path) -> Result<File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+    // Windows tells no case apart, and a path isn't a file's name.
+    let name = project.to_string_lossy().to_lowercase();
+    let name = kiln_pki::sha256_fingerprint(name.as_bytes()).replace(':', "");
+    let path = dir.join(format!("{name}.lock"));
+    let file = File::options()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(TryLockError::WouldBlock) => Err(format!(
+            "another kiln command is setting up {}: wait for it",
+            project.display()
+        )),
+        Err(TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", path.display())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_set_up_by_one_at_a_time() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = std::path::Path::new;
+        let first = set_up_in(dir.path(), path("D:/Code/shop")).unwrap();
+        let again = set_up_in(dir.path(), path("D:/code/Shop")).unwrap_err();
+        assert!(again.contains("another kiln command"), "{again}");
+        assert!(set_up_in(dir.path(), path("D:/Code/blog")).is_ok());
+        drop(first);
+        assert!(set_up_in(dir.path(), path("D:/Code/shop")).is_ok());
+    }
 
     #[test]
     fn only_a_command_that_has_the_lock_lets_it_go_and_takes_it_again() {

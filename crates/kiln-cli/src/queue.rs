@@ -22,7 +22,7 @@ $kernel->bootstrap();
 $ask = json_decode(getenv('KILN_QUEUE'), true);
 $config = $app->make('config');
 $failer = $app->make('queue.failer');
-$answer = ['done' => 0, 'missing' => false, 'error' => null];
+$answer = ['done' => 0, 'missing' => false, 'error' => null, 'elsewhere' => []];
 $first = function ($text) {
     $line = trim((string) strtok((string) $text, chr(10)));
     return mb_substr($line, 0, 400);
@@ -59,6 +59,14 @@ try {
         if ($ask['id'] !== 'all' && ! $failer->find($ask['id'])) {
             $answer['missing'] = true;
         } elseif ($ask['do'] === 'retry') {
+            // Each goes back to the connection it was made on, which the app may not use any more.
+            foreach ($ask['id'] === 'all' ? $failer->all() : [$failer->find($ask['id'])] as $f) {
+                $f = (object) $f;
+                if (($f->connection ?? '') !== $config->get('queue.default')) {
+                    $answer['elsewhere'][] = (string) ($f->connection ?? '');
+                }
+            }
+            $answer['elsewhere'] = array_values(array_unique($answer['elsewhere']));
             $kernel->call('queue:retry', ['id' => [$ask['id']]]);
         } elseif ($ask['id'] === 'all') {
             $failer->flush();
@@ -74,6 +82,8 @@ $name = (string) $config->get('queue.default');
 $own = (array) $config->get('queue.connections.'.$name, []);
 $answer['connection'] = $name;
 $answer['driver'] = (string) ($own['driver'] ?? '');
+// The one queue a worker takes that is started without naming any.
+$answer['worker_queue'] = (string) ($own['queue'] ?? 'default');
 $answer['failed_total'] = 0;
 $answer['failed'] = [];
 $answer['failed_error'] = null;
@@ -202,7 +212,26 @@ fn about_worker(answer: &Value) -> Option<String> {
         return None;
     }
     Some(match answer["worker"].as_bool() {
-        Some(true) => "Kiln runs a queue worker for it.".to_owned(),
+        Some(true) => {
+            let own = answer["worker_queue"].as_str().unwrap_or("default");
+            let left: Vec<&str> = answer["queues"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|q| q["jobs"].as_u64().unwrap_or_default() > 0)
+                .filter_map(|q| q["queue"].as_str())
+                .filter(|q| *q != own)
+                .collect();
+            if left.is_empty() {
+                "Kiln runs a queue worker for it.".to_owned()
+            } else {
+                format!(
+                    "Kiln's queue worker takes only {own}: for {}, run `php artisan queue:work --queue={}`.",
+                    left.join(" and "),
+                    left.join(",")
+                )
+            }
+        }
         Some(false) => "Its queue worker is stopped: jobs wait until one runs.".to_owned(),
         None => format!(
             "Kiln runs no queue worker for it: jobs wait until one runs (`kiln service add queue --project \"{}\"`).",
@@ -291,7 +320,20 @@ pub fn retry(site: &str, id: &str) -> Result<(), String> {
         say!("{} has no failed jobs.", app.host);
     } else {
         say!("Back on the queue: {}.", many(done.max(1), "job"));
-        if let Some(worker) = about_worker(&answer) {
+        let elsewhere: Vec<&str> = answer["elsewhere"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+            .collect();
+        if !elsewhere.is_empty() {
+            say!(
+                "The app's queue is {} now, and they went back to {}, where they were: `php artisan queue:work {}` runs them.",
+                answer["connection"].as_str().unwrap_or_default(),
+                elsewhere.join(" and "),
+                elsewhere[0]
+            );
+        } else if let Some(worker) = about_worker(&answer) {
             say!("{worker}");
         }
     }
@@ -373,6 +415,17 @@ mod tests {
         ] {
             assert!(words.contains(part), "{part} in {words}");
         }
+        // A worker that is started plainly takes one queue only.
+        answer["worker"] = true.into();
+        answer["worker_queue"] = "default".into();
+        let words = text(&answer).join("\n");
+        assert!(words.contains("takes only default: for mail"), "{words}");
+        answer["queues"][1]["jobs"] = 0.into();
+        assert!(
+            text(&answer)
+                .join("\n")
+                .contains("runs a queue worker for it")
+        );
         answer["worker"] = false.into();
         assert!(text(&answer).join("\n").contains("worker is stopped"));
         answer["failed_error"] = "no such table: failed_jobs".into();

@@ -308,6 +308,7 @@ pub fn new(
         .map_err(|e| format!("cannot use {}: {e}", parent.display()))?;
     let parent = crate::web::strip_verbatim(parent);
     let project = parent.join(&name);
+    let _mine = crate::lock::set_up_of(&project)?;
     if project.exists() {
         return Err(format!(
             "{} already exists; pick another name or folder",

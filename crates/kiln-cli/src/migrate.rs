@@ -496,9 +496,10 @@ fn copy_through(
     item.begins("reading", &format!("Reading {name}"));
     dump_to(&from.dump(name)?, file, name, item.database.bytes)?;
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
-    let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, f));
-    let loaded = contents::read(engine, open().map_err(unreadable)?).map_err(unreadable)?;
+    let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, Heeding(f)));
+    let loaded = contents::read(engine, open().map_err(unreadable)?);
     crate::stop::check()?;
+    let loaded = loaded.map_err(unreadable)?;
     if !loaded.complete {
         return Err(format!("the dump of {name} ended early"));
     }
@@ -807,6 +808,16 @@ fn read_dump(
     }
 }
 
+/// A file whose reading ends once a stop is asked for: a big dump takes minutes to go through.
+struct Heeding<R>(R);
+
+impl<R: Read> Read for Heeding<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        crate::stop::check().map_err(std::io::Error::other)?;
+        self.0.read(buf)
+    }
+}
+
 /// A file being read, with its progress shown.
 struct Counted<'a, R> {
     from: R,
@@ -948,6 +959,27 @@ fn list_containers(exe: &Path) -> Option<String> {
     text.join().ok()
 }
 
+/// The ports something on this PC listens on, for programs on it.
+fn listening() -> BTreeSet<u16> {
+    crate::coexist::Listeners::now()
+        .all()
+        .iter()
+        .filter(|(addr, _)| addr.ip().is_loopback() || addr.ip().is_unspecified())
+        .map(|(addr, _)| addr.port())
+        .collect()
+}
+
+/// `docker` may talk to an engine on another PC, whose ports aren't this one's: a login sent there
+/// would go to whatever has that port here. Only one that something here listens on counts.
+fn only_here(
+    containers: &mut [(&'static str, kiln_migrate::containers::Container)],
+    listening: &BTreeSet<u16>,
+) {
+    for (_, c) in containers {
+        c.port = c.port.filter(|port| listening.contains(port));
+    }
+}
+
 /// Names the servers that run in containers, and adds those that nothing but their list tells:
 /// Docker answers on any port, and only the usual ones say what is behind.
 fn name_containers(
@@ -1074,6 +1106,7 @@ fn containers_json(
                 "kind": kind_of(c.engine),
                 "image": c.image,
                 "running": c.running,
+                "paused": c.paused,
                 "port": c.port,
             })
         })
@@ -1085,20 +1118,26 @@ fn say_unreachable(containers: &[(&'static str, kiln_migrate::containers::Contai
     for (whose, c) in containers {
         let what = format!("{} (the container {:?}, {whose})", c.engine.name(), c.name);
         let program = whose.to_lowercase();
-        if !c.running {
+        if c.paused {
+            say!(
+                "  {what} is paused: `{program} unpause {}` to copy from it",
+                c.name
+            );
+        } else if !c.running {
             say!(
                 "  {what} is stopped: `{program} start {}` to copy from it",
                 c.name
             );
         } else if c.port.is_none() {
-            say!("  {what} has no port on this PC: publish its port to copy from it");
+            say!("  {what} can't be reached from this PC: publish its port here to copy from it");
         }
     }
 }
 
 /// `kiln migrate scan`: what other tools run here, read-only.
 pub fn scan() -> Result<(), String> {
-    let containers = containers();
+    let mut containers = containers();
+    only_here(&mut containers, &listening());
     let servers = servers(&containers)?;
     let stopped: Vec<_> = crate::coexist::system_services()
         .into_iter()
@@ -1220,6 +1259,7 @@ mod tests {
                 image: "x".into(),
                 engine,
                 running,
+                paused: false,
                 port,
             };
             ("Docker", c)
@@ -1237,6 +1277,11 @@ mod tests {
             container("old", Engine::Mysql, false, Some(4)),
         ];
         name_containers(&mut found, &all, |port| (port == 3).then(|| "mine".into()));
+        // An engine on another PC: its ports are nobody's here.
+        let mut far = all.clone();
+        only_here(&mut far, &BTreeSet::from([2]));
+        let ports: Vec<_> = far.iter().map(|(_, c)| c.port).collect();
+        assert_eq!(ports, [None, Some(2), None, None, None]);
         let seen: Vec<_> = found
             .iter()
             .map(|f| (f.port, f.kind, f.program.as_str(), f.attached.as_deref()))

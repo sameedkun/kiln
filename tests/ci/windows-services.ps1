@@ -2001,6 +2001,8 @@ class KilnFails implements \Illuminate\Contracts\Queue\ShouldQueue
     }
 }
 '@
+    # What earlier checks left there.
+    Kiln queue forget shop all --yes | Out-Null
     foreach ($n in 1, 2) { Kiln tinker shop "App\Jobs\KilnFails::dispatch('kiln-secret-$n')->onConnection('database');" | Out-Null }
     Kiln run shop artisan queue:work database --stop-when-empty | Out-Null
     $data = (& $Kiln --json queue show shop | Select-Object -Last 1 | ConvertFrom-Json).data
