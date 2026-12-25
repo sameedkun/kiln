@@ -106,6 +106,12 @@ impl PhpCgiLauncher {
         }
         #[cfg(target_os = "linux")]
         kiln_sys::linux::terminate_with_parent(&mut command);
+        // What `go run` or npm starts goes with it: on Windows by the job below.
+        #[cfg(unix)]
+        if spec.app {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
         let mut child = command.spawn()?;
         let pumps = pump_output(&mut child, &log);
         #[cfg(windows)]
@@ -236,6 +242,17 @@ fn ask_to_terminate(child: &Child) -> bool {
         .is_ok_and(|s| s.success())
 }
 
+/// Sends `signal` to the process group `leader` leads (see [`ask_to_terminate`]).
+#[cfg(unix)]
+fn signal_group(signal: &str, leader: u32) -> bool {
+    Command::new("kill")
+        .args([signal, "--", &format!("-{leader}")])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success())
+}
+
 /// Whether `child` exits within `timeout`.
 fn exits_within(child: &mut Child, timeout: std::time::Duration) -> bool {
     let deadline = std::time::Instant::now() + timeout;
@@ -273,6 +290,9 @@ const OUTPUT_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
 
 /// How long a program gets to exit after each way of asking it to.
 const PROGRAM_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// The same for a project's own app (ADR 0102).
+const APP_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// The same once the Windows session is ending, for a stop command, which Windows most likely
 /// won't start.
@@ -315,11 +335,17 @@ fn send(signal: &StopSignal, pid: u32) -> io::Result<()> {
 
 impl Worker for ProgramWorker {
     fn exit_status(&mut self) -> Option<bool> {
-        match self.child.try_wait() {
-            Ok(None) => None,
-            Ok(Some(status)) => Some(status.success()),
-            Err(_) => Some(false),
-        }
+        let ended = match self.child.try_wait() {
+            Ok(None) => return None,
+            Ok(Some(status)) => status.success(),
+            Err(_) => false,
+        };
+        self.end_what_it_started();
+        Some(ended)
+    }
+
+    fn pid(&self) -> Option<u32> {
+        Some(self.child.id())
     }
 
     fn ask_to_stop(&mut self) -> bool {
@@ -333,16 +359,25 @@ impl Worker for ProgramWorker {
 
     fn stop(&mut self) {
         self.stop_program();
-        #[cfg(windows)]
-        {
-            self.tree = None;
-        }
+        self.end_what_it_started();
         // Its last lines (a database's shutdown) are still in the pipes.
         logfile::drain(&mut self.pumps, OUTPUT_DRAIN);
     }
 }
 
 impl ProgramWorker {
+    /// Once it has ended: what it started and left running, which could still hold its port.
+    fn end_what_it_started(&mut self) {
+        #[cfg(windows)]
+        {
+            self.tree = None;
+        }
+        #[cfg(unix)]
+        if self.spec.app {
+            signal_group("-KILL", self.child.id());
+        }
+    }
+
     /// Asks the program to stop (its stop command, then SIGTERM where there is one), and
     /// kills it if it doesn't.
     fn stop_program(&mut self) {
@@ -389,7 +424,22 @@ impl ProgramWorker {
                 }
             }
         }
-        if ask_to_terminate(&self.child) && exits_within(&mut self.child, PROGRAM_STOP_TIMEOUT) {
+        // A project's app with all it started: `go run` wouldn't pass it on.
+        #[cfg(unix)]
+        let asked = if self.spec.app {
+            signal_group("-TERM", self.child.id())
+        } else {
+            ask_to_terminate(&self.child)
+        };
+        #[cfg(not(unix))]
+        let asked = ask_to_terminate(&self.child);
+        // An app has nothing to flush, and the others wait for whoever is being stopped.
+        let patience = if self.spec.app {
+            APP_STOP_TIMEOUT
+        } else {
+            PROGRAM_STOP_TIMEOUT
+        };
+        if asked && exits_within(&mut self.child, patience) {
             return;
         }
         let _ = self.child.kill();
@@ -470,6 +520,65 @@ mod tests {
         let text = wait_for(&log, "failed");
         assert!(text.contains("processed"), "{text}");
         worker.stop();
+    }
+
+    /// What `go run` and npm do: the program Kiln starts is only the parent of the one that
+    /// serves. Ended by a stop, or left behind when its parent ends, it never stays.
+    #[test]
+    fn an_apps_children_end_with_it() {
+        for parent_ends in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let log = dir.path().join("app-shop.log");
+            let mut launcher = PhpCgiLauncher::new(&dir.path().join("php-errors.log")).unwrap();
+            // The child writes for as long as it lives.
+            let (program, args) = if cfg!(windows) {
+                let rest = if parent_ends {
+                    "ping -n 2 127.0.0.1 >nul"
+                } else {
+                    "ping -n 60 127.0.0.1 >nul"
+                };
+                shell(&format!("start /b ping -n 60 127.0.0.1 & {rest}"))
+            } else {
+                let rest = if parent_ends { "sleep 1" } else { "wait" };
+                shell(&format!(
+                    "(while true; do echo tick; sleep 0.2; done) & {rest}"
+                ))
+            };
+            let pool = PoolSpec::program(
+                "app-shop".into(),
+                program,
+                0,
+                ProgramSpec {
+                    args,
+                    cwd: Some(dir.path().to_path_buf()),
+                    log: log.clone(),
+                    app: true,
+                    ..ProgramSpec::default()
+                },
+            );
+            let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
+            let started = std::time::Instant::now();
+            let size = || std::fs::metadata(&log).map_or(0, |m| m.len());
+            while size() == 0 && started.elapsed().as_secs() < 10 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(size() > 0, "the child never wrote");
+            if parent_ends {
+                while worker.exit_status().is_none() && started.elapsed().as_secs() < 20 {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            } else {
+                worker.stop();
+            }
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            let after = size();
+            std::thread::sleep(std::time::Duration::from_millis(1500));
+            assert_eq!(
+                size(),
+                after,
+                "the child still writes (parent ended: {parent_ends})"
+            );
+        }
     }
 
     #[test]

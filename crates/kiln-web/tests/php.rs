@@ -156,6 +156,7 @@ fn serves_php_through_recycling_workers_and_switches_pools_live() {
                 secure: false,
                 php_pool: Some("pool".into()),
                 proxy: None,
+                app: false,
             },
             SiteSpec {
                 host: parked_app.host.clone(),
@@ -163,6 +164,7 @@ fn serves_php_through_recycling_workers_and_switches_pools_live() {
                 secure: false,
                 php_pool: parked_app.driver.uses_php().then(|| "pool".to_owned()),
                 proxy: None,
+                app: false,
             },
         ],
         ca: None,

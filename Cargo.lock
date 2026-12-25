@@ -734,6 +734,7 @@ dependencies = [
  "rusqlite",
  "rustls",
  "rustls-pki-types",
+ "serde",
  "serde_json",
  "sha2",
  "tempfile",
@@ -940,6 +941,7 @@ name = "kiln-sites"
 version = "0.1.5"
 dependencies = [
  "kiln-core",
+ "serde_json",
  "tempfile",
  "toml",
  "yaml-rust2",

@@ -52,9 +52,8 @@ pub(crate) fn supervisor() -> Result<SupervisorHandle, String> {
 
 pub(crate) fn provider_of(kind: &str) -> Result<&'static dyn ServiceProvider, String> {
     kiln_services::provider(kind).ok_or_else(|| {
-        let known: Vec<_> = kiln_services::providers()
-            .iter()
-            .map(|p| p.kind())
+        let known: Vec<_> = kiln_services::addable()
+            .map(ServiceProvider::kind)
             .collect();
         format!(
             "Kiln has no service called {kind}; it has: {}",
@@ -325,6 +324,8 @@ fn runtime_for(
                     .join(release.version),
             ))
         }
+        // Agreed to by the user, not picked here (ADR 0102).
+        kiln_services::Runtime::Project => provider.project_version(project).map(PathBuf::from),
     }
 }
 
@@ -395,14 +396,15 @@ fn share_args(
     Ok(args)
 }
 
-/// What the supervisor should run: every enabled instance.
+/// What the supervisor should run: every enabled instance but projects' own apps, which have a
+/// supervisor of their own ([`crate::site_app::apply`]).
 fn desired(store: &StateStore) -> Result<Pools, String> {
     let mut pools = Vec::new();
     // What runs now; unknown (a supervisor too old to say, a status that can't be read)
     // counts as all of it.
     let running = supervisor().ok().and_then(|s| s.workers().ok().flatten());
     let folders = services_dir().and_then(|s| Ok((s, processes_dir()?)));
-    for record in store.services().map_err(|e| e.to_string())? {
+    for record in services_of(store)? {
         if let (Some(running), Ok((services, processes))) = (&running, &folders)
             && record.project.is_some()
             && !running.iter().any(|w| w.pool == record.name)
@@ -478,10 +480,23 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
                 stop_command: launch.stop_command,
                 stop_signal: provider.stop_signal(&record.ports).map(stop_signal),
                 also_listens,
+                app: false,
             },
         ));
     }
     Ok(Pools { pools })
+}
+
+/// Every instance but projects' own apps.
+fn services_of(store: &StateStore) -> Result<Vec<ServiceRecord>, String> {
+    let mut all = store.services().map_err(|e| e.to_string())?;
+    all.retain(|r| !is_app(r));
+    Ok(all)
+}
+
+/// Whether an instance is a project's own app (ADR 0102): run by itself, never with the services.
+fn is_app(record: &ServiceRecord) -> bool {
+    record.kind == crate::site_app::KIND
 }
 
 /// A service's stop signal as the supervisor reads it.
@@ -695,7 +710,7 @@ fn is_ours(holder: &kiln_coexist::Holder) -> bool {
 fn check_ports(store: &StateStore) -> Result<(), String> {
     let listeners = crate::coexist::Listeners::now();
     let mut problems = Vec::new();
-    for record in store.services().map_err(|e| e.to_string())? {
+    for record in services_of(store)? {
         if !record.enabled {
             continue;
         }
@@ -798,7 +813,10 @@ fn choose_ports(
 }
 
 /// The ports of every instance but `except`, with the instance's name.
-fn ports_of_others(store: &StateStore, except: &str) -> Result<BTreeMap<u16, String>, String> {
+pub(crate) fn ports_of_others(
+    store: &StateStore,
+    except: &str,
+) -> Result<BTreeMap<u16, String>, String> {
     Ok(store
         .services()
         .map_err(|e| e.to_string())?
@@ -846,7 +864,9 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         }
         // Its own current port is fine; anything else must be free.
         let own = record.ports.get(role) == Some(&port);
-        if !own && !is_free(port) {
+        // One on every address leaves 127.0.0.1 to be bound on Windows, and would be shown as the app.
+        let held = is_app(&record) && listeners.holder(port).is_some();
+        if !own && (held || !is_free(port)) {
             return Err(format!(
                 "port {port} is {}",
                 crate::coexist::why_busy_service(
@@ -858,8 +878,14 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         }
     }
     record.ports.extend(asked);
+    if record.enabled && is_app(&record) {
+        // Moving it starts it again.
+        crate::site_app::check(&store, &record)?;
+    }
     store.put_service(&record).map_err(|e| e.to_string())?;
-    if record.enabled {
+    if is_app(&record) {
+        crate::site_app::apply(&store)?;
+    } else if record.enabled {
         apply(&store)?;
     }
     // A web UI site that followed the old port follows the new one.
@@ -1065,7 +1091,7 @@ fn say_added(
     let runtime = match provider.runtime() {
         kiln_services::Runtime::Php => "PHP",
         kiln_services::Runtime::Node => "Node",
-        kiln_services::Runtime::Own => "own program",
+        kiln_services::Runtime::Own | kiln_services::Runtime::Project => "own program",
     };
     match project {
         Some(dir) if ports.is_empty() => say!(
@@ -1098,6 +1124,7 @@ pub fn add(
 
 /// `kiln service add`, started or (`--stopped`) not: another queue worker for a site whose
 /// workers are stopped stays stopped with them (P4G-08).
+#[allow(clippy::too_many_lines)] // one step after another
 pub fn add_with(
     kind: &str,
     version: Option<&str>,
@@ -1108,6 +1135,12 @@ pub fn add_with(
     start: bool,
 ) -> Result<String, String> {
     let provider = provider_of(kind)?;
+    if provider.runtime() == kiln_services::Runtime::Project {
+        return Err(
+            "a project's own app is started with `kiln app start <site>`, which shows its command first"
+                .into(),
+        );
+    }
     if chosen_folder.is_some() && provider.runs_in_project() {
         return Err(format!(
             "{kind} runs in a project and keeps only its log, in Kiln's processes folder; --data-folder is for services"
@@ -1225,6 +1258,9 @@ fn answers(record: &ServiceRecord, listeners: &crate::coexist::Listeners) -> boo
     let Some(provider) = kiln_services::provider(&record.kind) else {
         return false;
     };
+    if is_app(record) {
+        return crate::site_app::Look::now().state(record) == crate::site_app::State::Running;
+    }
     // A process that listens on nothing (a queue worker, ADR 0060) runs when the supervisor
     // says its worker is up and not crash-looping (the third run's point 17: "1 of 3
     // running" while none was). A supervisor too old to say keeps it up while it runs.
@@ -1337,8 +1373,7 @@ pub fn catalog() {
     let here = |r: &&kiln_services::Release| {
         r.os == std::env::consts::OS && r.arch == std::env::consts::ARCH
     };
-    let kinds: Vec<_> = kiln_services::providers()
-        .iter()
+    let kinds: Vec<_> = kiln_services::addable()
         .map(|p| {
             let versions: Vec<&str> = p
                 .releases()
@@ -1388,11 +1423,10 @@ pub fn catalog() {
 /// restarts them after a growing pause, so a list can say "keeps crashing", not only "not
 /// running". None when the supervisor's status can't be read.
 fn crashing() -> Vec<String> {
-    supervisor()
-        .ok()
-        .and_then(|s| s.workers().ok().flatten())
-        .unwrap_or_default()
+    [supervisor(), crate::site_app::supervisor()]
         .into_iter()
+        .filter_map(|s| s.ok()?.workers().ok().flatten())
+        .flatten()
         .filter(|w| w.failing)
         .map(|w| w.pool)
         .collect()
@@ -1435,8 +1469,8 @@ pub fn list() -> Result<(), String> {
                     .and_then(|p| p.ports().first())
                     .and_then(|role| r.ports.get(role.role).copied()),
                 "enabled": r.enabled,
-                "running": r.enabled && running && answers(r, &listeners),
-                "failing": r.enabled && running && failing(&r.name),
+                "running": r.enabled && (running || is_app(r)) && answers(r, &listeners),
+                "failing": r.enabled && (running || is_app(r)) && failing(&r.name),
                 "project": r.project,
             })).chain(external.iter().map(|(name, e)| {
                 let r = crate::external::record(name, e);
@@ -1469,9 +1503,8 @@ pub fn list() -> Result<(), String> {
         );
     }
     if records.is_empty() {
-        let kinds: Vec<_> = kiln_services::providers()
-            .iter()
-            .map(|p| p.kind())
+        let kinds: Vec<_> = kiln_services::addable()
+            .map(ServiceProvider::kind)
             .collect();
         say!(
             "No services yet. Add one with `kiln service add <kind>` ({}).",
@@ -1485,8 +1518,9 @@ pub fn list() -> Result<(), String> {
         ProcStatus::Running { .. }
     );
     for record in &records {
-        let up = running && answers(record, &listeners);
-        let state = state_text(record, up, running && failing(&record.name));
+        let runs = running || is_app(record);
+        let up = runs && answers(record, &listeners);
+        let state = state_text(record, up, runs && failing(&record.name));
         let ports = kiln_services::provider(&record.kind).map_or_else(
             || format!("{:?}", record.ports),
             |p| describe_ports(p, &record.ports),
@@ -1519,7 +1553,7 @@ fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
         crate::external::refuse(name, if enabled { "start" } else { "stop" })?;
     }
     let mut store = crate::web::open_store()?;
-    let targets: Vec<String> = if names.is_empty() {
+    let mut targets: Vec<String> = if names.is_empty() {
         store
             .services()
             .map_err(|e| e.to_string())?
@@ -1536,12 +1570,55 @@ fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
         say!("No services yet. Add one with `kiln service add <kind>`.");
         return Ok(());
     }
+    let mut apps = Vec::new();
+    for name in &targets {
+        let record = record_of(&store, name)?;
+        if is_app(&record) {
+            apps.push(record);
+        }
+    }
+    if enabled {
+        // One whose command the user hasn't seen as it is now (ADR 0102).
+        let mut left = Vec::new();
+        for app in &apps {
+            if let Err(why) = crate::site_app::check(&store, app) {
+                if !names.is_empty() {
+                    return Err(format!("{} isn't started: {why}", app.name));
+                }
+                say!("Note: {} isn't started: {why}.", app.name);
+                left.push(app.name.clone());
+            }
+        }
+        targets.retain(|t| !left.contains(t));
+        apps.retain(|a| !left.contains(&a.name));
+    }
     for name in &targets {
         store
             .set_service_enabled(name, enabled)
             .map_err(|e| e.to_string())?;
     }
-    apply(&store)?;
+    // The services and the apps, each whatever became of the other.
+    let served = if targets.len() > apps.len() || apps.is_empty() {
+        apply(&store)
+    } else {
+        Ok(())
+    };
+    let ran = if apps.is_empty() {
+        Ok(())
+    } else {
+        crate::site_app::apply(&store).and_then(|()| {
+            if enabled {
+                crate::site_app::were_given(&store, &apps)
+            } else {
+                Ok(())
+            }
+        })
+    };
+    served?;
+    ran?;
+    if targets.is_empty() {
+        return Ok(());
+    }
     let verb = if enabled { "Running" } else { "Stopped" };
     say!("{verb}: {}.", targets.join(", "));
     if enabled {
@@ -1574,7 +1651,10 @@ pub fn resume() -> Result<(), String> {
         .filter(|s| s.enabled)
         .map(|s| s.name)
         .collect();
-    apply(&store)?;
+    // The apps too, whatever becomes of the services.
+    let served = apply(&store);
+    crate::site_app::resume()?;
+    served?;
     if running.is_empty() {
         say!("No services should be running.");
     } else {
@@ -1597,7 +1677,10 @@ pub fn stop(names: &[String]) -> Result<(), String> {
 pub fn restart(name: &str) -> Result<(), String> {
     crate::external::refuse(name, "restart")?;
     let mut store = crate::web::open_store()?;
-    record_of(&store, name)?;
+    let record = record_of(&store, name)?;
+    if is_app(&record) {
+        return crate::site_app::restart(&mut store, &record);
+    }
     store
         .set_service_enabled(name, false)
         .map_err(|e| e.to_string())?;
@@ -1690,6 +1773,12 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
     crate::external::refuse(name, "remove (`kiln service detach` forgets)")?;
     let mut store = crate::web::open_store()?;
     let record = record_of(&store, name)?;
+    if is_app(&record) {
+        crate::site_app::remove(&mut store, &record)?;
+        crate::web::apply_site_change(&store)?;
+        say!("Removed {name}.");
+        return Ok(());
+    }
     let dirs = dirs_of(&record)?;
     store
         .set_service_enabled(name, false)
@@ -1772,7 +1861,12 @@ pub(crate) fn doctor_facts(
                     .ports
                     .iter()
                     .filter(|&(_, &port)| {
-                        !is_free(port) && !listeners.holder(port).is_some_and(|h| is_ours(&h))
+                        let own = if is_app(record) {
+                            crate::site_app::Look::now().holds(record)
+                        } else {
+                            listeners.holder(port).is_some_and(|h| is_ours(&h))
+                        };
+                        !own && !is_free(port)
                     })
                     .map(|(role, &port)| {
                         (

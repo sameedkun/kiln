@@ -62,6 +62,7 @@ you just cloned, `kiln init --db mysql` does the installs, `.env`, database and 
 | [Sites and domains](docs/guides/sites.md) | Park, link, start or clone a project; more names; dev servers |
 | [HTTPS and names](docs/guides/https-and-names.md) | How `https://shop.test` opens without a warning |
 | [PHP](docs/guides/php.md) and [Node](docs/guides/node.md) | Versions, extensions, the terminal |
+| [Go, Rust, Python and Node apps](docs/guides/other-languages.md) | Projects that serve themselves, run and kept up by Kiln |
 | [Workers, Vite and Stripe](docs/guides/dev-processes.md) | What runs beside a project |
 | [Databases and services](docs/guides/services.md) | MySQL, PostgreSQL, Redis, mail, search, storage |
 | [Snapshots and dumps](docs/guides/snapshots.md) | Copies of a database, to go back to |

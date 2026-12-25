@@ -48,6 +48,17 @@ export function framework(site: Site): string {
     "wordpress-bedrock": "Bedrock",
     wordpress: "WordPress",
     static: "Static HTML",
+    // Projects that serve themselves (ADR 0102).
+    go: "Go",
+    rust: "Rust",
+    django: "Django",
+    fastapi: "FastAPI",
+    flask: "Flask",
+    next: "Next.js",
+    nuxt: "Nuxt",
+    nest: "NestJS",
+    express: "Express",
+    app: "Own app",
   };
   const name = names[frameworkId(site)] ?? "PHP";
   return site.framework_version ? `${name} ${site.framework_version.split(".").slice(0, 2).join(".")}` : name;

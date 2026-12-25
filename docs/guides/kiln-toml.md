@@ -21,6 +21,8 @@ redis = "*"
 mailpit = { version = "1", port = 2525 }
 ```
 
+A project that serves itself, such as a Go app, can also name [its command](#app).
+
 ## [site]
 
 | Key | What it does |
@@ -66,6 +68,24 @@ If the file names two databases, only the first goes in `.env`. `kiln init` does
 
 If Kiln doesn't have the version asked for, it uses the nearest it has, and says so.
 
+## [app]
+
+For a project that serves itself: see [Go, Rust, Python and Node apps](other-languages.md).
+
+```toml
+[app]
+command = "uvicorn web.main:api --port {port}"
+env = { LOG_LEVEL = "debug" }
+```
+
+| Key | What it does |
+|---|---|
+| `command` | One program and its arguments. `{port}` stands for the port Kiln gives it, which is in `PORT` too |
+| `port` | The port the app always listens on, from 1024 to 65535. Without it, Kiln picks one |
+| `env` | More environment variables for it, as text in quotes |
+
+Nothing runs because it is written here. `kiln app start` shows it first, and asks again when it changes.
+
 ## Good to know
 
 - **Quote the versions.** Without quotes, `8.10` would be read as the number 8.1, so Kiln refuses it.
@@ -73,6 +93,6 @@ If Kiln doesn't have the version asked for, it uses the nearest it has, and says
 - **A mistake in the file** doesn't stop the site. It is served as if the file weren't there, and `kiln sites` and
   `kiln doctor` say what is wrong.
 - **Something Kiln doesn't know** is skipped, with a warning.
-- **What it can't say yet:** the folder to serve, commands to run, or how many workers.
+- **What it can't say yet:** the folder to serve, or how many workers.
 - **Kiln doesn't change this file,** except to make it: `kiln import herd`, and `--php` with `kiln new`
   or `kiln init`.

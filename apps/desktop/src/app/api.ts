@@ -9,6 +9,22 @@ export const inApp = typeof window !== "undefined" && "__TAURI_INTERNALS__" in w
 
 export type DaemonState = "starting" | "running" | "too-old" | "unreachable";
 
+/** The app of a project that serves itself (ADR 0102): what runs it, and how it is doing. */
+export interface SiteApp {
+  /** Its command as it would run; null when Kiln can't tell it (`problem` says why). */
+  command: string | null;
+  /** The command is its kiln.toml's. */
+  from_file: boolean;
+  scripts: { name: string; text: string }[];
+  env: string[];
+  problem: string | null;
+  /** The process that runs it, once it was started. */
+  instance: string | null;
+  port: number | null;
+  state: "stopped" | "starting" | "running" | "crashing" | "down";
+  /** The user has agreed to this command: it starts without asking. */
+  agreed: boolean;
+}
 export interface Site {
   host: string;
   url: string;
@@ -23,6 +39,8 @@ export interface Site {
   project: string;
   /** What it's built on (P4C-04): `laravel`, `statamic`, `symfony`, … `php`, `static`. */
   framework?: string;
+  /** Its own app, when the project serves itself (ADR 0102); absent from an older kiln. */
+  app?: SiteApp | null;
   /** The Git branch checked out in its folder, or the commit when detached (P4C-05). */
   git_branch?: string | null;
   /** Its address on the LAN while shared there (ADR 0076 §4). */
@@ -57,7 +75,7 @@ export interface SitesList {
  * A site's own processes (ADR 0060, 0076): shown on its page, not with the services (ADR 0092
  * §4). Reverb runs in a project too, but sites connect to it like a server, so it is a service.
  */
-export const devProcessKinds = ["queue", "scheduler", "vite", "dumps", "stripe", "tunnel"];
+export const devProcessKinds = ["queue", "scheduler", "vite", "dumps", "stripe", "tunnel", "app"];
 export const isDevProcess = (i: { kind: string }) => devProcessKinds.includes(i.kind);
 
 export interface Instance {
@@ -474,6 +492,8 @@ export interface JobEvent {
   summary?: string;
   changes?: { target: string; before: string | null; after: string | null }[];
   question?: string;
+  /** Words that tie the yes to what was shown: they go with the command when it is run (ADR 0102 §3). */
+  with?: string[];
   /** One of the things a long change works through, and where it is (ADR 0099 §2). */
   item?: CopyItem | HerdItem;
 }

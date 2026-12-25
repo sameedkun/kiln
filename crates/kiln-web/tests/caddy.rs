@@ -43,6 +43,7 @@ fn site(dir: &Path, name: &str, secure: bool) -> SiteSpec {
         secure,
         php_pool: None,
         proxy: None,
+        app: false,
     }
 }
 

@@ -95,6 +95,10 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
             Ok(None) => continue,
             Err(e) => {
                 warnings.push(format!("{}: {e} (the file is ignored)", site.host));
+                // Its files may be served only because of what can't be read (ADR 0102).
+                if site.driver == Driver::Static && may_say_app(&site.project) {
+                    site.driver = Driver::App;
+                }
                 continue;
             }
         };
@@ -107,6 +111,11 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
         }
         if manifest.secure == Some(true) {
             site.secure = true;
+        }
+        let driver = crate::app::driver_with(site.driver, Some(&manifest));
+        if driver != site.driver {
+            site.driver = driver;
+            site.document_root = driver.document_root(&site.project);
         }
         for alias in &manifest.aliases {
             let name = alias.to_ascii_lowercase();
@@ -141,6 +150,12 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
         alias.alias_of = Some(main);
         by_host.insert(host.to_string(), alias);
     }
+}
+
+/// Whether a `kiln.toml` that can't be used speaks of `[app]`, or can't be read at all.
+fn may_say_app(project: &Path) -> bool {
+    std::fs::read_to_string(project.join(crate::manifest::FILE))
+        .map_or(true, |text| text.contains("[app"))
 }
 
 /// Whether a folder is a Git worktree beside its project: its `.git` is a file, not a folder.
@@ -565,6 +580,21 @@ mod tests {
         // Not linked, it is a parked folder like any other.
         let resolved = resolve(&[], &[parked], &Tld::default());
         assert_eq!(hosts(&resolved), ["shop-x.test", "shop.test"]);
+    }
+
+    #[test]
+    fn an_app_whose_kiln_toml_broke_isnt_served_as_files() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, text) in [
+            ("shop", "<<<<<<< HEAD\n[app]\ncommand = \"x\"\n"),
+            ("docs", "[php\n"),
+        ] {
+            fs::create_dir(dir.path().join(name)).unwrap();
+            fs::write(dir.path().join(name).join("kiln.toml"), text).unwrap();
+        }
+        let resolved = resolve(&[], &[dir.path().to_path_buf()], &Tld::default());
+        let drivers: Vec<Driver> = resolved.sites.iter().map(|s| s.driver).collect();
+        assert_eq!(drivers, [Driver::Static, Driver::App]);
     }
 
     #[test]

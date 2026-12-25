@@ -138,6 +138,10 @@ fn build_plan() -> Result<Plan, String> {
         plan.stop
             .push(format!("Kiln's services (supervisor PID {pid})"));
     }
+    if let Ok(ProcStatus::Running { pid }) = crate::site_app::supervisor()?.status() {
+        plan.stop
+            .push(format!("Projects' own apps (supervisor PID {pid})"));
+    }
     plan.service_data = crate::service::data_folders();
     plan.elsewhere = crate::service::instance_folders_elsewhere();
 
@@ -415,6 +419,13 @@ fn stop_everything() -> Result<(), String> {
         .map_err(|e| e.to_string())?
     {
         say!("Stopped the services (supervisor PID {pid}).");
+    }
+    if let Some(pid) = crate::site_app::supervisor()?
+        .of_any_copy()
+        .stop()
+        .map_err(|e| e.to_string())?
+    {
+        say!("Stopped projects' own apps (supervisor PID {pid}).");
     }
     Ok(())
 }

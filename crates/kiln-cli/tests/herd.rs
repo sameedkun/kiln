@@ -237,3 +237,37 @@ fn the_app_gets_the_plan_a_preview_and_how_each_ended() {
     assert_eq!(none.last().unwrap()["data"]["herd"], Value::Null);
     assert!(!desk.kiln(&["migrate", "sites"]).0);
 }
+
+/// An app started since in a project that was brought over goes when that is taken back (ADR 0102).
+#[test]
+fn an_app_goes_with_the_site_it_was_brought_over_with() {
+    let beside = Path::new(env!("CARGO_BIN_EXE_kiln")).with_file_name("kiln-supervisor.exe");
+    let node = Command::new("node").arg("--version").output();
+    if !beside.is_file() || node.is_err() {
+        eprintln!("SKIPPED, nothing was checked: no Node, or no kiln-supervisor beside kiln");
+        return;
+    }
+    let desk = Desk::new();
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let far = desk.path("elsewhere/far");
+    std::fs::write(
+        far.join("server.js"),
+        "require('http').createServer((q, a) => a.end('hi')).listen(process.env.PORT, '127.0.0.1');",
+    )
+    .unwrap();
+    std::fs::write(
+        far.join("kiln.toml"),
+        format!("[app]\ncommand = \"node server.js\"\nport = {port}\n"),
+    )
+    .unwrap();
+    desk.ok(&["migrate", "sites", "--yes"]);
+    desk.ok(&["app", "start", "far", "--yes"]);
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
+    let out = desk.ok(&["migrate", "sites", "--undo", "--yes"]);
+    assert!(out.contains("Stopped its app"), "{out}");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
+}

@@ -29,8 +29,9 @@ Not as an app. On Linux the command line builds and is tested, without a package
 
 ## Does it run Node, Go, Python or other apps?
 
-Kiln installs [Node versions](node.md) and can keep a project's Vite running. For other servers, you start
-them yourself and give them a name with [a proxy](sites.md#give-a-dev-server-a-name).
+Yes. It runs [a project's own app](other-languages.md) and keeps it running, once you have seen its command
+and agreed. It installs [Node versions](node.md), not Go, Rust or Python. A server you start yourself gets a
+name with [a proxy](sites.md#give-a-dev-server-a-name).
 
 ## Can I put a real website on it?
 

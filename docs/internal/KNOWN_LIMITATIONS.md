@@ -61,7 +61,20 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - A WordPress worktree isn't ready when it is made: `wp-config.php` isn't copied, and Bedrock's `WP_HOME`
   still names the project's site.
 - One site per folder. A repository with several apps is linked folder by folder.
-- Rust, Go and Python apps are reached through `kiln proxy`, started by hand.
+
+## Sites that serve themselves
+
+- Kiln installs no Go, Rust or Python, and doesn't install a project's packages.
+- One app for each folder: a front end beside an API is a second linked folder, or a `kiln proxy`.
+- Go and Rust apps don't pick up changed code by themselves; `kiln app restart` or a watcher does.
+- An app that listens on every network address goes on doing so. Kiln says it, and can't change it.
+- Kiln doesn't read a project's `.env` for its app.
+- An app that couldn't start at sign-in, as its drive wasn't there yet, waits for Start on its page.
+- `kiln footprint` doesn't count the programs an app runs, such as `go`: they aren't Kiln's.
+- A project with an `index.html` at its root is served as files until `[app]` names a command.
+- The app runs with the `PATH` Kiln had when it was started from `kiln app start` last.
+- Tried with Go, Node and a Python program in place of Django. Real Django, FastAPI, Flask, Next, Nuxt, Nest
+  and Rust projects are recognised by tests on their files, and weren't run.
 
 ## AI assistants
 

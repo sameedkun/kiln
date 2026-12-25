@@ -1342,7 +1342,46 @@ kiln updates check-kiln [OPTIONS] <STATE>
 
 ### `kiln app`
 
-Kiln's desktop app (Windows): start it in the tray when you sign in.
+A site that serves itself (Go, Rust, Python, Node): start, stop and read its app. And `enable`/`disable`: Kiln's own desktop app when you sign in.
+
+#### `kiln app start`
+
+Run a site's own app and keep it running: its command is shown first, and asked about again when it changes. `[app]` in the project's `kiln.toml` sets it.
+
+```text
+kiln app start [OPTIONS] <SITE>
+```
+
+- `<SITE>`: The site, e.g. `shop` or `shop.test`
+- `--no-wait`: Come back once it is started, not once it answers
+
+#### `kiln app stop`
+
+Stop a site's own app; its page says so until it is started again.
+
+```text
+kiln app stop [OPTIONS] <SITE>
+```
+
+#### `kiln app restart`
+
+Stop a site's own app and start it again, for code it doesn't pick up by itself.
+
+```text
+kiln app restart [OPTIONS] <SITE>
+```
+
+- `--no-wait`: Come back once it is started, not once it answers
+
+#### `kiln app logs`
+
+The last lines a site's own app printed.
+
+```text
+kiln app logs [OPTIONS] <SITE>
+```
+
+- `--lines <LINES>`: \[default: 50\]
 
 #### `kiln app enable`
 

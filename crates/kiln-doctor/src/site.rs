@@ -20,6 +20,49 @@ pub enum Kind {
     Static,
     /// A name Kiln forwards to an address: only its answer is checked.
     Proxy,
+    /// It serves itself ([`AppFacts`]): no PHP checks.
+    App,
+}
+
+/// How the app of a project that serves itself is doing (ADR 0102).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum AppState {
+    #[default]
+    Stopped,
+    Starting,
+    Running,
+    /// It ends soon after each start.
+    Crashing,
+    /// It should run and doesn't, and why, if Kiln won't start it.
+    Down(Option<String>),
+}
+
+/// A project that serves itself: its command, its toolchain and its port.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AppFacts {
+    /// The site, as `kiln app start` takes it.
+    pub host: String,
+    pub command: Option<String>,
+    /// Why Kiln can't tell the command, or which program is missing.
+    pub problem: Option<String>,
+    /// The command's program, and what it says its version is.
+    pub program: Option<(PathBuf, Option<String>)>,
+    /// The version the project asks for, and where: "go.mod asks for 1.24".
+    pub wanted: Option<String>,
+    /// The program is another version, and nothing fetches the right one.
+    pub mismatch: Option<String>,
+    /// What installs its packages, when they aren't.
+    pub install: Option<String>,
+    pub state: AppState,
+    pub port: Option<u16>,
+    /// Another port it listens on instead.
+    pub elsewhere: Option<u16>,
+    /// Another program that has its port.
+    pub taken_by: Option<String>,
+    /// It listens for the whole network.
+    pub wide: bool,
+    /// The end of its log, when it keeps ending.
+    pub last_lines: String,
 }
 
 /// One of Kiln's service instances.
@@ -96,6 +139,7 @@ pub struct SiteFacts {
     pub listening: Vec<u16>,
     pub answer: Answer,
     pub dead_hot: Option<HotFacts>,
+    pub app: Option<AppFacts>,
     /// The last error line of `storage/logs/laravel.log`.
     pub log_line: Option<String>,
 }
@@ -302,6 +346,7 @@ fn project(f: &SiteFacts, out: &mut Vec<Finding>) {
         Kind::Other => "a PHP project",
         Kind::Static => "a static site",
         Kind::Proxy => "a proxy",
+        Kind::App => "a project that serves itself",
     };
     out.push(finding(
         Area::Project,
@@ -312,8 +357,8 @@ fn project(f: &SiteFacts, out: &mut Vec<Finding>) {
             format!("{} is {what} in {}", f.name, f.folder.display())
         },
     ));
-    if f.kind == Kind::Static {
-        return; // served as files: no PHP
+    if matches!(f.kind, Kind::Static | Kind::App) {
+        return; // served as files, or by itself: no PHP
     }
     let Some(php) = &f.php else {
         out.push(runs(
@@ -883,10 +928,123 @@ fn front_end(f: &SiteFacts, out: &mut Vec<Finding>) {
     });
 }
 
+/// A project that serves itself: what runs it, whether that is here, and where it listens.
+fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
+    let found = |area, status, text: String| finding(area, status, text);
+    match (&app.problem, &app.command) {
+        (Some(why), _) => out.push(found(Area::Project, Status::Fail, why.clone())),
+        (None, Some(command)) => out.push(found(
+            Area::Project,
+            Status::Ok,
+            format!("it is run with `{command}`"),
+        )),
+        (None, None) => {}
+    }
+    if let Some((program, version)) = &app.program {
+        let version = version.as_deref().unwrap_or("it doesn't say its version");
+        let wanted = app
+            .wanted
+            .as_ref()
+            .map(|w| format!("; {w}"))
+            .unwrap_or_default();
+        out.push(found(
+            Area::Project,
+            Status::Info,
+            format!("{}: {version}{wanted}", program.display()),
+        ));
+    }
+    if let Some(why) = &app.mismatch {
+        out.push(found(Area::Project, Status::Warn, why.clone()));
+    }
+    if let Some(install) = &app.install {
+        out.push(with_fix(
+            found(
+                Area::Packages,
+                Status::Fail,
+                "its packages aren't installed".into(),
+            ),
+            format!("`{install}` in {}", folder.display()),
+        ));
+    }
+    let port = app
+        .port
+        .map_or_else(|| "its port".to_owned(), |p| format!("port {p}"));
+    let start = format!("`kiln app start {}`", app.host);
+    if let Some(who) = &app.taken_by {
+        out.push(with_fix(
+            found(Area::Answer, Status::Fail, format!("{port} is {who}")),
+            format!("{start} gives it another"),
+        ));
+    } else if let (Some(other), false) = (app.elsewhere, app.state == AppState::Running) {
+        out.push(with_fix(
+            found(
+                Area::Answer,
+                Status::Fail,
+                format!("it listens on port {other}, not on {port}, which Kiln gives it in PORT"),
+            ),
+            format!("have it read PORT, or write `port = {other}` under [app] in kiln.toml"),
+        ));
+    }
+    out.push(match &app.state {
+        AppState::Running => found(
+            Area::Answer,
+            Status::Ok,
+            format!("its app runs and answers on {port}"),
+        ),
+        AppState::Starting => found(
+            Area::Answer,
+            Status::Warn,
+            format!(
+                "its app is up and doesn't answer on {port} yet: `kiln app logs {}`",
+                app.host
+            ),
+        ),
+        AppState::Crashing => found(
+            Area::Answer,
+            Status::Fail,
+            format!(
+                "its app ends soon after each start. Its last lines:{}",
+                app.last_lines
+            ),
+        ),
+        AppState::Down(why) => with_fix(
+            found(
+                Area::Answer,
+                Status::Fail,
+                why.as_ref().map_or_else(
+                    || "its app should run, and doesn't".to_owned(),
+                    |why| format!("its app isn't started: {why}"),
+                ),
+            ),
+            start,
+        ),
+        AppState::Stopped => with_fix(
+            found(Area::Answer, Status::Info, "its app is stopped".into()),
+            start,
+        ),
+    });
+    if app.wide {
+        out.push(found(
+            Area::Answer,
+            Status::Warn,
+            format!("its app listens for your whole network on {port}, not only for this PC: its own code decides that, and 127.0.0.1 keeps it here"),
+        ));
+    }
+}
+
 /// The findings for one site.
 #[must_use]
 pub fn diagnose(f: &SiteFacts) -> Report {
     let mut out = Vec::new();
+    if let Some(facts) = &f.app {
+        project(f, &mut out);
+        app(facts, &f.folder, &mut out);
+        // While it isn't there, the answer is Kiln's own page.
+        if facts.state == AppState::Running {
+            answer(f, &mut out);
+        }
+        return Report { findings: out };
+    }
     if f.kind != Kind::Proxy {
         project(f, &mut out);
         if f.kind == Kind::Laravel {
@@ -1192,6 +1350,125 @@ mod tests {
             "1 key in .env that .env.example doesn't list: MY_TOKEN"
         );
         assert!(!report.render().contains("abc"));
+    }
+
+    /// A Go app as `kiln app start` left it.
+    fn go_app(app: AppFacts) -> SiteFacts {
+        SiteFacts {
+            name: "shop.test".into(),
+            folder: PathBuf::from("/code/shop"),
+            kind: Kind::App,
+            url: Some("https://shop.test/".into()),
+            answer: Answer::Got {
+                code: 503,
+                location: None,
+            },
+            app: Some(AppFacts {
+                host: "shop.test".into(),
+                command: Some("go run .".into()),
+                program: Some((
+                    PathBuf::from("/go/bin/go"),
+                    Some("go version go1.26".into()),
+                )),
+                wanted: Some("go.mod asks for 1.24".into()),
+                port: Some(7300),
+                ..app
+            }),
+            ..SiteFacts::default()
+        }
+    }
+
+    #[test]
+    fn an_app_that_serves_itself_is_checked_by_its_command_and_port_not_for_php() {
+        let mut fine = go_app(AppFacts {
+            state: AppState::Running,
+            ..AppFacts::default()
+        });
+        fine.answer = Answer::Got {
+            code: 200,
+            location: None,
+        };
+        let report = diagnose(&fine);
+        assert!(problems(&report).is_empty(), "{}", report.render());
+        let text = report.render();
+        assert!(
+            text.contains("`go run .`") && text.contains("go.mod asks for 1.24"),
+            "{text}"
+        );
+        assert!(!text.contains("PHP"), "{text}");
+
+        // Stopped is no fault, and Kiln's own page isn't the app's failure.
+        let stopped = diagnose(&go_app(AppFacts::default()));
+        assert!(problems(&stopped).is_empty(), "{}", stopped.render());
+        assert!(stopped.render().contains("kiln app start shop.test"));
+    }
+
+    #[test]
+    fn what_is_wrong_with_an_app_is_named_with_what_to_do() {
+        let cases = [
+            (
+                AppFacts {
+                    problem: Some("Go isn't on this PC".into()),
+                    ..AppFacts::default()
+                },
+                "Go isn't on this PC",
+            ),
+            (
+                AppFacts {
+                    install: Some("pnpm install".into()),
+                    ..AppFacts::default()
+                },
+                "pnpm install",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Crashing,
+                    last_lines: "\n  undefined: x".into(),
+                    ..AppFacts::default()
+                },
+                "undefined: x",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Starting,
+                    elsewhere: Some(8080),
+                    ..AppFacts::default()
+                },
+                "port = 8080",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Crashing,
+                    taken_by: Some("used by nginx.exe".into()),
+                    ..AppFacts::default()
+                },
+                "port 7300 is used by nginx.exe",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Down(Some("its command is another one".into())),
+                    ..AppFacts::default()
+                },
+                "its command is another one",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Running,
+                    wide: true,
+                    ..AppFacts::default()
+                },
+                "whole network",
+            ),
+        ];
+        for (facts, says) in cases {
+            let report = diagnose(&go_app(facts));
+            assert!(!problems(&report).is_empty(), "{says}");
+            assert!(
+                report.render().contains(says),
+                "{says}: {}",
+                report.render()
+            );
+        }
     }
 
     #[test]

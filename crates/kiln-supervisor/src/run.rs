@@ -29,7 +29,7 @@ pub fn run<L: Launcher>(
         .append(true)
         .open(log_file)?;
     let status_file = pools_file.with_file_name(crate::handle::STATUS_FILE);
-    let mut written: Option<Vec<(String, u16, bool, bool)>> = None;
+    let mut written: Option<Vec<Shape>> = None;
     let mut supervisor = Supervisor::new(launcher);
     let mut desired = Pools::default();
     let mut seen: Option<SystemTime> = None;
@@ -119,17 +119,20 @@ pub fn run<L: Launcher>(
     Ok(())
 }
 
+/// What a worker's state is but for its time up.
+type Shape = (String, u16, bool, bool, Option<u32>);
+
 /// Writes `status.json` when a worker's state changed (not merely its time up): written
 /// aside and renamed, so a reader never sees half a file.
 fn write_status(
     path: &Path,
     states: &[WorkerState],
-    written: &mut Option<Vec<(String, u16, bool, bool)>>,
+    written: &mut Option<Vec<Shape>>,
     log: &mut impl Write,
 ) {
     let shape: Vec<_> = states
         .iter()
-        .map(|s| (s.pool.clone(), s.port, s.up, s.failing))
+        .map(|s| (s.pool.clone(), s.port, s.up, s.failing, s.pid))
         .collect();
     if written.as_ref() == Some(&shape) {
         return;

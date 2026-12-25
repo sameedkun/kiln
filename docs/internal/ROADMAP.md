@@ -11,7 +11,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 3 | **Parallel work**: worktrees and agents | done 2026-12-25 | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | done 2026-12-26 ([ADR 0103](../adr/0103-the-app-finished.md)) | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
-| 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
+| 6 | **Other languages** | done 2026-12-26, for one app in a folder | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
 | 8 | **Documentation site, logo, 1.0** | the site is made, not online yet | |
 
@@ -45,6 +45,16 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
 - [x] Home in one sentence; Services, PHP, History, Doctor and the tray say things once, and truly
 - [x] The keyboard: Ctrl+1 to Ctrl+9, Enter in dialogs, arrows in groups, focus on a new page
+
+## 6. Other languages
+
+- [x] A project that serves itself is a site: run by Kiln, kept up, with a log and a page for when it
+      isn't there ([ADR 0102](../adr/0102-sites-that-serve-themselves.md))
+- [x] Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest and Express recognised; `[app]` in `kiln.toml` for
+      the rest
+- [x] Its command shown and agreed to before it first runs, and when it changes
+- [ ] Several apps in one repository
+- [ ] Installing toolchains, if users ask for it: today the PC's own are used
 
 ## 8. Documentation site, logo, 1.0
 

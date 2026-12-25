@@ -1,0 +1,1067 @@
+//! Projects that serve themselves ([ADR 0102]): a Go, Rust, Python or Node app, and the command
+//! that runs it. `[app]` in `kiln.toml` says it first; otherwise only what the project plainly
+//! is. Everything here reads files; nothing is run, and what can't be told is an error with the
+//! line to write.
+//!
+//! [ADR 0102]: ../../../docs/adr/0102-sites-that-serve-themselves.md
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use crate::driver::Driver;
+use crate::manifest::{self, Manifest};
+
+/// Stands in a command for the port Kiln gives the app.
+pub const PORT: &str = "{port}";
+
+/// What runs a project's app.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    /// The program and its arguments; [`PORT`] where its port goes.
+    pub command: Vec<String>,
+    /// Extra environment, from `kiln.toml`.
+    pub env: BTreeMap<String, String>,
+    /// The port the app insists on, from `kiln.toml`; else Kiln picks one.
+    pub port: Option<u16>,
+    /// The `package.json` scripts the command runs, by name, with their text: what is really
+    /// run when the command is `npm run dev`.
+    pub scripts: Vec<(String, String)>,
+    /// The command is `kiln.toml`'s own.
+    pub from_file: bool,
+}
+
+/// The kind of app `project` plainly is, by its files alone (no `kiln.toml`); `None` for
+/// anything else.
+#[must_use]
+pub fn recognise(project: &Path) -> Option<Driver> {
+    // A folder with a page at its root has been served as files until now, and still is:
+    // `[app]` says otherwise.
+    if ["index.html", "index.htm"]
+        .iter()
+        .any(|f| project.join(f).is_file())
+    {
+        return None;
+    }
+    kinds(project).first().copied()
+}
+
+/// Every kind of app the project's files speak of, most telling first.
+fn kinds(project: &Path) -> Vec<Driver> {
+    [node(project), python(project), go(project), rust(project)]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// The command that runs `project`'s app: `kiln.toml`'s, else what its kind usually runs.
+///
+/// # Errors
+/// What can't be told, for people, with what to write in `kiln.toml`.
+pub fn plan(project: &Path) -> Result<Plan, String> {
+    // One that can't be read may well say another command: never guessed around.
+    let want = manifest::read(project)?
+        .and_then(|m| m.app)
+        .unwrap_or_default();
+    if !want.command.is_empty() {
+        // What `npm run dev` runs is the project's to change, whoever wrote that line.
+        let scripts = match script_named(&want.command)? {
+            // Without a package.json there is no script, whatever the word is: `bun server.ts`.
+            Some(name) if project.join("package.json").is_file() => {
+                let package = package_json(project).ok_or_else(|| {
+                    format!("its package.json, which has the script `{name}`, can't be read")
+                })?;
+                scripts_behind(&package, name)
+            }
+            _ => Vec::new(),
+        };
+        return Ok(Plan {
+            command: want.command,
+            env: want.env,
+            port: want.port,
+            scripts,
+            from_file: true,
+        });
+    }
+    let (command, scripts) = guess(project)?;
+    Ok(Plan {
+        command,
+        env: want.env,
+        port: want.port,
+        scripts,
+        from_file: false,
+    })
+}
+
+/// The driver of a project with this `kiln.toml`, given what its files make it.
+#[must_use]
+pub fn driver_with(files: Driver, manifest: Option<&Manifest>) -> Driver {
+    let own_command = manifest
+        .and_then(|m| m.app.as_ref())
+        .is_some_and(|a| !a.command.is_empty());
+    if own_command && !files.is_app() {
+        Driver::App
+    } else {
+        files
+    }
+}
+
+fn cannot_tell(why: &str, example: &str) -> String {
+    format!(
+        "Kiln can't tell how to run it: {why}. Write it in {}:\n\n[app]\ncommand = \"{example}\"",
+        manifest::FILE
+    )
+}
+
+type Guess = (Vec<String>, Vec<(String, String)>);
+
+fn guess(project: &Path) -> Result<Guess, String> {
+    let kinds = kinds(project);
+    let Some(&kind) = kinds.first() else {
+        return Err(cannot_tell(
+            "it isn't a Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest or Express app Kiln recognises",
+            "the program and its arguments",
+        ));
+    };
+    if kinds.len() > 1 {
+        let names: Vec<_> = kinds.iter().map(|k| k.name()).collect();
+        return Err(cannot_tell(
+            &format!("it looks like {} at once", names.join(" and ")),
+            "the program and its arguments",
+        ));
+    }
+    match kind {
+        Driver::Go => go_command(project).map(|c| (c, Vec::new())),
+        Driver::Rust => rust_command(project).map(|c| (c, Vec::new())),
+        Driver::Django | Driver::FastApi | Driver::Flask => {
+            python_command(project, kind).map(|c| (c, Vec::new()))
+        }
+        _ => node_command(project, kind),
+    }
+}
+
+fn read(path: &Path) -> Option<String> {
+    std::fs::read_to_string(path).ok()
+}
+
+fn words(line: &[&str]) -> Vec<String> {
+    line.iter().map(|w| (*w).to_owned()).collect()
+}
+
+/// The names of the entries of `dir` that `keep` accepts, sorted.
+fn entries(dir: &Path, keep: impl Fn(&Path) -> bool) -> Vec<String> {
+    let mut found: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| keep(&e.path()))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .collect();
+    found.sort();
+    found
+}
+
+// ---------------------------------------------------------------------------------------------
+// Go
+// ---------------------------------------------------------------------------------------------
+
+/// Whether a folder holds a Go program: a file of `package main` that isn't a test.
+fn go_program(dir: &Path) -> bool {
+    !entries(dir, |p| {
+        p.extension().is_some_and(|x| x == "go")
+            && !p
+                .file_stem()
+                .is_some_and(|s| s.to_string_lossy().ends_with("_test"))
+            && read(p).is_some_and(|text| {
+                text.lines()
+                    .map(str::trim)
+                    .any(|l| l.split_whitespace().take(2).eq(["package", "main"]))
+            })
+    })
+    .is_empty()
+}
+
+fn go_programs_in_cmd(project: &Path) -> Vec<String> {
+    entries(&project.join("cmd"), |p| p.is_dir() && go_program(p))
+}
+
+/// A module with a program in it: a library serves nothing.
+fn go(project: &Path) -> Option<Driver> {
+    (project.join("go.mod").is_file()
+        && (go_program(project) || !go_programs_in_cmd(project).is_empty()))
+    .then_some(Driver::Go)
+}
+
+fn go_command(project: &Path) -> Result<Vec<String>, String> {
+    if go_program(project) {
+        return Ok(words(&["go", "run", "."]));
+    }
+    match go_programs_in_cmd(project).as_slice() {
+        [one] => Ok(words(&["go", "run", &format!("./cmd/{one}")])),
+        many => Err(cannot_tell(
+            &format!("its cmd folder has several programs ({})", many.join(", ")),
+            &format!("go run ./cmd/{}", many.first().map_or("web", |m| m)),
+        )),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Rust
+// ---------------------------------------------------------------------------------------------
+
+/// The programs a `Cargo.toml` builds, as Cargo finds them, and its `default-run`.
+fn rust_programs(project: &Path) -> Option<(Vec<String>, Option<String>)> {
+    let cargo: toml::Table = read(&project.join("Cargo.toml"))?.parse().ok()?;
+    let package = cargo.get("package")?.as_table()?;
+    let name = package.get("name")?.as_str()?.to_owned();
+    let mut programs: Vec<String> = cargo
+        .get("bin")
+        .and_then(toml::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| b.get("name")?.as_str().map(str::to_owned))
+        .collect();
+    if package.get("autobins").and_then(toml::Value::as_bool) != Some(false) {
+        if project.join("src").join("main.rs").is_file() {
+            // A `[[bin]]` may give src/main.rs another name.
+            let named = cargo
+                .get("bin")
+                .and_then(toml::Value::as_array)
+                .into_iter()
+                .flatten()
+                .any(|b| b.get("path").and_then(toml::Value::as_str) == Some("src/main.rs"));
+            if !named {
+                programs.push(name);
+            }
+        }
+        for entry in entries(&project.join("src").join("bin"), |p| {
+            p.extension().is_some_and(|x| x == "rs") || p.join("main.rs").is_file()
+        }) {
+            programs.push(entry.trim_end_matches(".rs").to_owned());
+        }
+    }
+    programs.sort();
+    programs.dedup();
+    let default = package
+        .get("default-run")
+        .and_then(toml::Value::as_str)
+        .map(str::to_owned);
+    Some((programs, default))
+}
+
+fn rust(project: &Path) -> Option<Driver> {
+    rust_programs(project)
+        .is_some_and(|(programs, _)| !programs.is_empty())
+        .then_some(Driver::Rust)
+}
+
+fn rust_command(project: &Path) -> Result<Vec<String>, String> {
+    match rust_programs(project) {
+        Some((programs, default)) if programs.len() == 1 || default.is_some() => {
+            Ok(words(&["cargo", "run"]))
+        }
+        Some((programs, _)) => Err(cannot_tell(
+            &format!("it has several programs ({})", programs.join(", ")),
+            &format!("cargo run --bin {}", programs.first().map_or("web", |p| p)),
+        )),
+        None => Err(cannot_tell("its Cargo.toml has no program", "cargo run")),
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Python
+// ---------------------------------------------------------------------------------------------
+
+/// Whether a dependency list names `package`: a word of its own, so `flask` isn't found in
+/// `flask-login`, and not in a comment.
+fn names_package(text: &str, package: &str) -> bool {
+    let part = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    text.lines()
+        .map(|l| l.split('#').next().unwrap_or_default().to_ascii_lowercase())
+        .any(|line| line.split(|c| !part(c)).any(|word| word == package))
+}
+
+fn python(project: &Path) -> Option<Driver> {
+    if read(&project.join("manage.py")).is_some_and(|t| t.contains("django")) {
+        return Some(Driver::Django);
+    }
+    let needs: String = ["requirements.txt", "pyproject.toml", "Pipfile"]
+        .iter()
+        .filter_map(|f| read(&project.join(f)))
+        .map(|t| t + "\n")
+        .collect();
+    if names_package(&needs, "fastapi") {
+        Some(Driver::FastApi)
+    } else if names_package(&needs, "flask") {
+        Some(Driver::Flask)
+    } else {
+        None
+    }
+}
+
+/// Where a Python app's object usually is.
+const PYTHON_FILES: &[&str] = &[
+    "main.py",
+    "app.py",
+    "wsgi.py",
+    "asgi.py",
+    "server.py",
+    "app/main.py",
+    "app/__init__.py",
+    "src/main.py",
+    "src/app.py",
+];
+
+/// `app/main.py` as Python imports it: `app.main`.
+fn module(file: &str) -> String {
+    file.trim_end_matches(".py")
+        .trim_end_matches("/__init__")
+        .replace('/', ".")
+}
+
+/// The variables assigned `<class>(…)` at the top level of the usual files, as `module:name`.
+fn python_objects(project: &Path, class: &str) -> Vec<String> {
+    PYTHON_FILES
+        .iter()
+        .filter_map(|file| Some((file, read(&project.join(file))?)))
+        .flat_map(|(file, text)| {
+            text.lines()
+                .filter_map(|line| {
+                    let (name, value) = line.split_once('=')?;
+                    // `app: FastAPI = FastAPI()` too.
+                    let name = name.split(':').next().unwrap_or_default().trim_end();
+                    let plain = !name.is_empty()
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    let value = value.trim_start();
+                    let called = value
+                        .split('(')
+                        .next()
+                        .and_then(|call| call.trim_end().rsplit('.').next())
+                        == Some(class)
+                        && value.contains('(');
+                    (plain && called).then(|| format!("{}:{name}", module(file)))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
+}
+
+/// The start of a Python command: the project's own environment, or `uv` for a project of
+/// uv's, or the `python` on the PC.
+fn python_program(project: &Path) -> Vec<String> {
+    for venv in [".venv", "venv"] {
+        // Shown and run as the project has it, relative to its folder.
+        let inside = if cfg!(windows) {
+            format!("{venv}/Scripts/python.exe")
+        } else {
+            format!("{venv}/bin/python")
+        };
+        if project.join(&inside).is_file() {
+            return vec![inside];
+        }
+    }
+    let uv = project.join("uv.lock").is_file()
+        || read(&project.join("pyproject.toml")).is_some_and(|t| t.contains("[tool.uv"));
+    words(if uv {
+        &["uv", "run", "python"]
+    } else {
+        &["python"]
+    })
+}
+
+fn python_command(project: &Path, kind: Driver) -> Result<Vec<String>, String> {
+    let mut command = python_program(project);
+    if kind == Driver::Django {
+        command.extend(words(&["manage.py", "runserver", "127.0.0.1:{port}"]));
+        return Ok(command);
+    }
+    let (class, example) = if kind == Driver::FastApi {
+        (
+            "FastAPI",
+            "python -m uvicorn package.module:app --host 127.0.0.1 --port {port} --reload",
+        )
+    } else {
+        (
+            "Flask",
+            "python -m flask --app package.module run --host 127.0.0.1 --port {port} --reload",
+        )
+    };
+    let found = python_objects(project, class);
+    let object = match found.as_slice() {
+        [one] => one,
+        [] => {
+            return Err(cannot_tell(
+                &format!(
+                    "no `app = {class}(…)` in the usual files (main.py, app.py, app/main.py…)"
+                ),
+                example,
+            ));
+        }
+        many => {
+            return Err(cannot_tell(
+                &format!("it has several apps ({})", many.join(", ")),
+                example,
+            ));
+        }
+    };
+    if kind == Driver::FastApi {
+        command.extend(words(&["-m", "uvicorn", object]));
+    } else {
+        command.extend(words(&["-m", "flask", "--app", object, "run"]));
+    }
+    // Reloading without Flask's debugger, which runs whatever a visitor types: behind Kiln every
+    // request comes from this PC, a shared site's too.
+    command.extend(words(&["--host", "127.0.0.1", "--port", PORT, "--reload"]));
+    Ok(command)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Node
+// ---------------------------------------------------------------------------------------------
+
+fn package_json(project: &Path) -> Option<serde_json::Value> {
+    // npm reads one with a byte order mark too.
+    let text = read(&project.join("package.json"))?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
+}
+
+/// The script a package manager's command runs: `dev` in `npm run dev`, `start` in `yarn start`.
+///
+/// # Errors
+/// It runs another folder's, which would change without Kiln seeing it.
+fn script_named(command: &[String]) -> Result<Option<&str>, String> {
+    let Some((program, rest)) = command.split_first() else {
+        return Ok(None);
+    };
+    let file = program.rsplit(['/', '\\']).next().unwrap_or_default();
+    let program = file
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if program == "node" {
+        let at = rest.iter().position(|w| w == "--run");
+        return Ok(at
+            .and_then(|at| rest.get(at + 1).map(String::as_str))
+            .or_else(|| rest.iter().find_map(|w| w.strip_prefix("--run="))));
+    }
+    if !matches!(program.as_str(), "npm" | "pnpm" | "yarn" | "bun") {
+        return Ok(None);
+    }
+    // What comes after `--` is the script's own.
+    let own = || rest.iter().map(String::as_str).take_while(|w| *w != "--");
+    let name = own().find(|w| !w.starts_with('-') && !matches!(*w, "run" | "run-script"));
+    // npm takes its options anywhere before `--`; the others give what follows the name to the script.
+    let until_name = own().take_while(|w| program == "npm" || Some(*w) != name);
+    // Only options that can't lead elsewhere: there are too many ways to name another folder
+    // (`-C`, `--prefix`, `-ws`, their abbreviations) to know them all.
+    let harmless = |w: &str| {
+        matches!(
+            w,
+            "-s" | "--silent" | "-q" | "--quiet" | "--if-present" | "--bun" | "--hot" | "--watch"
+        )
+    };
+    let unknown = until_name
+        .filter(|w| w.starts_with('-'))
+        .find(|w| !harmless(w))
+        .or(name.filter(|n| matches!(*n, "workspace" | "workspaces")));
+    if let Some(unknown) = unknown {
+        return Err(format!(
+            "Kiln can't see which script `{}` runs, for its `{unknown}`: that may be another folder's. Link that folder itself, put options for the script after `--`, or name the program in its {}",
+            manifest::join_command(command),
+            manifest::FILE
+        ));
+    }
+    Ok(name)
+}
+
+/// The script `name` with the ones run around it, and those they run themselves (`npm run build
+/// && …`, `run-p dev:*`): every text that decides what runs.
+fn scripts_behind(package: &serde_json::Value, name: &str) -> Vec<(String, String)> {
+    let Some(all) = package["scripts"].as_object() else {
+        return Vec::new();
+    };
+    let mut found: Vec<(String, String)> = Vec::new();
+    let mut wanted = vec![name.to_owned()];
+    while let Some(name) = wanted.pop() {
+        for name in [format!("pre{name}"), name.clone(), format!("post{name}")] {
+            let Some(text) = all.get(&name).and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if found.iter().any(|(n, _)| *n == name) {
+                continue;
+            }
+            found.push((name, text.to_owned()));
+            let runs_others = [
+                "npm",
+                "pnpm",
+                "yarn",
+                "bun",
+                "run-",
+                "--run",
+                "concurrently",
+                "turbo",
+            ]
+            .iter()
+            .any(|tool| text.contains(tool));
+            if !runs_others {
+                continue;
+            }
+            let ends = |c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '&' | '|' | ';' | '(' | ')')
+            };
+            for word in text.split(ends) {
+                let word = word.split_once("npm:").map_or(word, |(_, script)| script);
+                match word.split_once('*') {
+                    Some((start, _)) if !start.is_empty() => {
+                        wanted.extend(all.keys().filter(|k| k.starts_with(start)).cloned());
+                    }
+                    _ if all.contains_key(word) => wanted.push(word.to_owned()),
+                    _ => {}
+                }
+            }
+        }
+    }
+    found
+}
+
+fn node(project: &Path) -> Option<Driver> {
+    let Some(package) = package_json(project) else {
+        // One that can't be read, as with a merge half done, is still what it was: its folder
+        // isn't served as files meanwhile, and `plan` says what is wrong.
+        let text = read(&project.join("package.json"))?;
+        return [
+            ("\"next\"", Driver::Next),
+            ("\"nuxt\"", Driver::Nuxt),
+            ("\"@nestjs/core\"", Driver::Nest),
+            ("\"express\"", Driver::Express),
+        ]
+        .iter()
+        .find(|(name, _)| text.contains(name))
+        .map(|(_, driver)| *driver);
+    };
+    let needs = |name: &str| package["dependencies"][name].is_string();
+    let any = |name: &str| needs(name) || package["devDependencies"][name].is_string();
+    if any("next") {
+        Some(Driver::Next)
+    } else if any("nuxt") {
+        Some(Driver::Nuxt)
+    } else if needs("@nestjs/core") {
+        Some(Driver::Nest)
+    } else if needs("express") {
+        Some(Driver::Express)
+    } else {
+        None
+    }
+}
+
+/// The package manager of a project, by its lock file.
+fn package_manager(project: &Path) -> &'static str {
+    [
+        ("package-lock.json", "npm"),
+        ("pnpm-lock.yaml", "pnpm"),
+        ("yarn.lock", "yarn"),
+        ("bun.lock", "bun"),
+        ("bun.lockb", "bun"),
+    ]
+    .iter()
+    .find(|(lock, _)| project.join(lock).is_file())
+    .map_or("npm", |(_, manager)| manager)
+}
+
+/// Whether a script ends in the framework's own command (`next dev`), so that options added to
+/// the script reach it. `concurrently "next dev" …` doesn't.
+fn ends_in(script: &str, tool: &str) -> bool {
+    let last = script.rsplit(['&', '|', ';']).next().unwrap_or_default();
+    let mut words = last
+        .split_whitespace()
+        .skip_while(|w| matches!(*w, "npx" | "cross-env") || w.contains('='));
+    words.next() == Some(tool) && matches!(words.next(), Some("dev" | "start"))
+}
+
+fn node_command(project: &Path, kind: Driver) -> Result<Guess, String> {
+    let package = package_json(project).ok_or("its package.json can't be read")?;
+    let script = |name: &str| package["scripts"][name].as_str().map(str::to_owned);
+    let manager = package_manager(project);
+    // Nest's own template calls the one that watches `start:dev`.
+    let names: &[&str] = if kind == Driver::Nest {
+        &["start:dev", "dev", "start"]
+    } else {
+        &["dev", "start"]
+    };
+    let Some((name, text)) = names.iter().find_map(|n| Some((*n, script(n)?))) else {
+        return Err(cannot_tell(
+            "its package.json has no `dev` or `start` script",
+            "node server.js",
+        ));
+    };
+    let mut command = words(&[manager, "run", name]);
+    // These two listen on every network address, or on their own port, unless told.
+    let options = match kind {
+        Driver::Next if ends_in(&text, "next") => Some(["--hostname", "127.0.0.1", "--port", PORT]),
+        Driver::Nuxt if ends_in(&text, "nuxt") => Some(["--host", "127.0.0.1", "--port", PORT]),
+        _ => None,
+    };
+    if let Some(options) = options {
+        // Only npm needs telling that they are the script's.
+        if manager == "npm" {
+            command.push("--".to_owned());
+        }
+        command.extend(words(&options));
+    }
+    Ok((command, scripts_behind(&package, name)))
+}
+
+// ---------------------------------------------------------------------------------------------
+// The project's own words about its toolchain
+// ---------------------------------------------------------------------------------------------
+
+/// What the project's files ask of its toolchain: the file, and the version in it.
+#[must_use]
+pub fn wanted_version(project: &Path, driver: Driver) -> Option<(&'static str, String)> {
+    match driver {
+        Driver::Go => {
+            let text = read(&project.join("go.mod"))?;
+            let line = |key: &str| {
+                text.lines().find_map(|l| {
+                    let mut words = l.split_whitespace();
+                    (words.next() == Some(key)).then(|| words.next().map(str::to_owned))?
+                })
+            };
+            let version = line("toolchain").or_else(|| line("go"))?;
+            Some(("go.mod", version.trim_start_matches("go").to_owned()))
+        }
+        Driver::Rust => {
+            if let Some(text) = read(&project.join("rust-toolchain.toml")) {
+                let table: toml::Table = text.parse().ok()?;
+                let channel = table.get("toolchain")?.get("channel")?.as_str()?;
+                return Some(("rust-toolchain.toml", channel.to_owned()));
+            }
+            let text = read(&project.join("rust-toolchain"))?;
+            Some(("rust-toolchain", text.lines().next()?.trim().to_owned()))
+        }
+        Driver::Django | Driver::FastApi | Driver::Flask => {
+            let text = read(&project.join(".python-version"))?;
+            let version = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+            Some((".python-version", version.to_owned()))
+        }
+        _ => None,
+    }
+}
+
+/// The framework's version, where the project's files say it.
+#[must_use]
+pub fn version(project: &Path, driver: Driver) -> Option<String> {
+    let package = match driver {
+        Driver::Go => return wanted_version(project, driver).map(|(_, v)| v),
+        Driver::Next => "next",
+        Driver::Nuxt => "nuxt",
+        Driver::Nest => "@nestjs/core",
+        Driver::Express => "express",
+        _ => return None,
+    };
+    let manifest = project
+        .join("node_modules")
+        .join(package)
+        .join("package.json");
+    let manifest: serde_json::Value = serde_json::from_str(&read(&manifest)?).ok()?;
+    manifest["version"].as_str().map(str::to_owned)
+}
+
+/// What has to be installed in the project before it can run, as the command to run there.
+#[must_use]
+pub fn missing_packages(project: &Path, plan: &Plan) -> Option<String> {
+    let package = package_json(project)?;
+    let has = ["dependencies", "devDependencies"]
+        .iter()
+        .any(|k| package[*k].as_object().is_some_and(|d| !d.is_empty()));
+    let node = plan
+        .command
+        .first()
+        .is_some_and(|c| matches!(c.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "node" | "npx"));
+    (node && has && !project.join("node_modules").is_dir() && !project.join(".pnp.cjs").is_file())
+        .then(|| format!("{} install", package_manager(project)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn project(files: &[(&str, &str)]) -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        for (file, text) in files {
+            let path = dir.path().join(file);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        dir
+    }
+
+    /// The kind and the command of a project of `files`.
+    fn runs(files: &[(&str, &str)]) -> (Option<Driver>, Result<String, String>) {
+        let dir = project(files);
+        (
+            recognise(dir.path()),
+            plan(dir.path()).map(|p| p.command.join(" ")),
+        )
+    }
+
+    const VENV: &str = if cfg!(windows) {
+        ".venv/Scripts/python.exe"
+    } else {
+        ".venv/bin/python"
+    };
+
+    #[test]
+    fn go_runs_its_own_program_or_the_one_in_cmd() {
+        let module = ("go.mod", "module shop\n\ngo 1.24\n");
+        let main = "// Shop.\npackage main\n\nfunc main() {}\n";
+        assert_eq!(
+            runs(&[module, ("main.go", main)]),
+            (Some(Driver::Go), Ok("go run .".into()))
+        );
+        assert_eq!(
+            runs(&[
+                module,
+                ("shop.go", "package shop\n"),
+                ("cmd/web/main.go", main)
+            ]),
+            (Some(Driver::Go), Ok("go run ./cmd/web".into()))
+        );
+        let (kind, command) = runs(&[
+            module,
+            ("cmd/web/main.go", main),
+            ("cmd/worker/main.go", main),
+        ]);
+        assert_eq!(kind, Some(Driver::Go));
+        let why = command.unwrap_err();
+        assert!(
+            why.contains("web, worker") && why.contains("[app]"),
+            "{why}"
+        );
+        // A library, and a test of `package main` alone: nothing to serve.
+        assert_eq!(runs(&[module, ("shop.go", "package shop\n")]).0, None);
+        assert_eq!(runs(&[module, ("main_test.go", main)]).0, None);
+    }
+
+    #[test]
+    fn rust_runs_its_only_program_or_its_default_one() {
+        let package = "[package]\nname = \"shop\"\n";
+        let main = ("src/main.rs", "fn main() {}");
+        assert_eq!(
+            runs(&[("Cargo.toml", package), main]),
+            (Some(Driver::Rust), Ok("cargo run".into()))
+        );
+        let two = [("Cargo.toml", package), main, ("src/bin/seed.rs", "")];
+        assert!(runs(&two).1.unwrap_err().contains("seed, shop"));
+        let default = format!("{package}default-run = \"shop\"\n");
+        assert_eq!(
+            runs(&[("Cargo.toml", &default), main, ("src/bin/seed.rs", "")]).1,
+            Ok("cargo run".into())
+        );
+        // src/main.rs under another name is still one program.
+        let renamed = format!("{package}[[bin]]\nname = \"web\"\npath = \"src/main.rs\"\n");
+        assert_eq!(
+            runs(&[("Cargo.toml", &renamed), main]).1,
+            Ok("cargo run".into())
+        );
+        assert_eq!(runs(&[("Cargo.toml", package), ("src/lib.rs", "")]).0, None);
+    }
+
+    #[test]
+    fn python_runs_in_the_projects_own_environment_on_loopback() {
+        let manage = ("manage.py", "from django.core.management import execute\n");
+        assert_eq!(
+            runs(&[manage]),
+            (
+                Some(Driver::Django),
+                Ok("python manage.py runserver 127.0.0.1:{port}".into())
+            )
+        );
+        assert_eq!(
+            runs(&[manage, (VENV, ""), ("uv.lock", "")]).1,
+            Ok(format!("{VENV} manage.py runserver 127.0.0.1:{{port}}"))
+        );
+        assert_eq!(
+            runs(&[manage, ("uv.lock", "")]).1,
+            Ok("uv run python manage.py runserver 127.0.0.1:{port}".into())
+        );
+        assert_eq!(
+            runs(&[
+                ("requirements.txt", "fastapi[standard]>=0.115\n"),
+                (
+                    "app/main.py",
+                    "from fastapi import FastAPI\napp = FastAPI(title=\"x\")\n"
+                ),
+            ]),
+            (
+                Some(Driver::FastApi),
+                Ok("python -m uvicorn app.main:app --host 127.0.0.1 --port {port} --reload".into())
+            )
+        );
+        let (kind, flask) = runs(&[
+            (
+                "pyproject.toml",
+                "[project]\ndependencies = [\"Flask>=3\"]\n",
+            ),
+            ("app.py", "import flask\nweb = flask.Flask(__name__)\n"),
+        ]);
+        assert_eq!(kind, Some(Driver::Flask));
+        let flask = flask.unwrap();
+        assert_eq!(
+            flask,
+            "python -m flask --app app:web run --host 127.0.0.1 --port {port} --reload"
+        );
+        assert!(!flask.contains("--debug"));
+    }
+
+    #[test]
+    fn a_python_app_that_isnt_where_it_usually_is_is_asked_about() {
+        let needs = ("requirements.txt", "fastapi\n");
+        let (kind, command) = runs(&[needs, ("service/web.py", "app = FastAPI()")]);
+        assert_eq!(kind, Some(Driver::FastApi));
+        let why = command.unwrap_err();
+        assert!(why.contains("command = \"python -m uvicorn"), "{why}");
+        let two = [
+            needs,
+            ("main.py", "app = FastAPI()"),
+            ("app.py", "api = FastAPI()"),
+        ];
+        assert!(runs(&two).1.unwrap_err().contains("main:app, app:api"));
+        // Not the package itself, or only in a comment.
+        assert_eq!(
+            runs(&[("requirements.txt", "flask-login\n# flask\n")]).0,
+            None
+        );
+    }
+
+    fn package(needs: &str, scripts: &str) -> String {
+        format!(r#"{{"dependencies": {{{needs}}}, "scripts": {{{scripts}}}}}"#)
+    }
+
+    #[test]
+    fn node_runs_the_projects_script_told_where_to_listen_when_it_can_be() {
+        let next = package(r#""next": "16""#, r#""dev": "next dev --turbopack""#);
+        assert_eq!(
+            runs(&[("package.json", &next)]),
+            (
+                Some(Driver::Next),
+                Ok("npm run dev -- --hostname 127.0.0.1 --port {port}".into())
+            )
+        );
+        assert_eq!(
+            runs(&[("package.json", &next), ("pnpm-lock.yaml", "")]).1,
+            Ok("pnpm run dev --hostname 127.0.0.1 --port {port}".into())
+        );
+        // The options would reach something else.
+        let both = package(r#""next": "16""#, r#""dev": "next dev & node worker.js""#);
+        assert_eq!(runs(&[("package.json", &both)]).1, Ok("npm run dev".into()));
+        let vue = package(r#""nuxt": "4""#, r#""dev": "nuxt dev""#);
+        assert_eq!(
+            runs(&[("package.json", &vue)]),
+            (
+                Some(Driver::Nuxt),
+                Ok("npm run dev -- --host 127.0.0.1 --port {port}".into())
+            )
+        );
+        let api = package(
+            r#""@nestjs/core": "11""#,
+            r#""start": "nest start", "start:dev": "nest start --watch""#,
+        );
+        assert_eq!(
+            runs(&[("package.json", &api)]),
+            (Some(Driver::Nest), Ok("npm run start:dev".into()))
+        );
+        let express = package(r#""express": "5""#, r#""start": "node server.js""#);
+        assert_eq!(
+            runs(&[("package.json", &express)]),
+            (Some(Driver::Express), Ok("npm run start".into()))
+        );
+        let none = package(r#""express": "5""#, "");
+        assert!(
+            runs(&[("package.json", &none)])
+                .1
+                .unwrap_err()
+                .contains("no `dev` or `start` script")
+        );
+        // A tool among the development packages doesn't make it a server.
+        let tool = r#"{"devDependencies": {"express": "5"}, "scripts": {"dev": "vite"}}"#;
+        assert_eq!(runs(&[("package.json", tool)]).0, None);
+    }
+
+    #[test]
+    fn a_script_shows_what_it_runs_with_the_ones_npm_runs_around_it() {
+        let text = package(
+            r#""express": "5""#,
+            r#""predev": "node gen.js", "dev": "node --watch server.js""#,
+        );
+        let dir = project(&[("package.json", &text)]);
+        let plan = plan(dir.path()).unwrap();
+        assert_eq!(
+            plan.scripts,
+            [
+                ("predev".to_owned(), "node gen.js".to_owned()),
+                ("dev".to_owned(), "node --watch server.js".to_owned())
+            ]
+        );
+        assert_eq!(
+            missing_packages(dir.path(), &plan).as_deref(),
+            Some("npm install")
+        );
+        fs::create_dir(dir.path().join("node_modules")).unwrap();
+        assert_eq!(missing_packages(dir.path(), &plan), None);
+    }
+
+    #[test]
+    fn every_script_a_command_reaches_is_known_also_from_kiln_toml() {
+        let text = package(
+            "",
+            r#""dev": "run-p dev:*", "dev:web": "node web.js", "dev:css": "npm run css", "css": "sass a b", "lint": "eslint""#,
+        );
+        for command in [
+            "npm run dev",
+            "pnpm dev",
+            "yarn --silent dev",
+            "node --run dev",
+            "node --run=dev",
+        ] {
+            let toml = format!("[app]\ncommand = \"{command}\"\n");
+            let dir = project(&[("package.json", &text), ("kiln.toml", &toml)]);
+            let mut names: Vec<String> = plan(dir.path())
+                .unwrap()
+                .scripts
+                .into_iter()
+                .map(|(name, _)| name)
+                .collect();
+            names.sort();
+            assert_eq!(names, ["css", "dev", "dev:css", "dev:web"], "{command}");
+        }
+        // Joined without a space, and another folder's.
+        let joined = package(
+            "",
+            r#""dev": "(npm run build)&&npm run serve;true", "build": "b", "serve": "s""#,
+        );
+        let dir = project(&[
+            ("package.json", &joined),
+            (
+                "kiln.toml",
+                "[app]\ncommand = \"npm run dev -- --prefix x\"\n",
+            ),
+        ]);
+        assert_eq!(plan(dir.path()).unwrap().scripts.len(), 3);
+        for command in [
+            "npm --prefix web run dev",
+            "npm run --workspace=web dev",
+            "npm run dev --workspace web",
+            "npm run dev --prefix=web",
+            "npm run dev -ws",
+            "npm run dev --some-later-option",
+            "pnpm --filter web dev",
+            "pnpm -C web dev",
+            "yarn workspace web dev",
+        ] {
+            let toml = format!("[app]\ncommand = \"{command}\"\n");
+            let dir = project(&[("package.json", &text), ("kiln.toml", &toml)]);
+            let why = plan(dir.path()).unwrap_err();
+            assert!(why.contains("another folder's"), "{command}: {why}");
+        }
+        // No package.json, so no script; and one as Windows' editors may save it.
+        let dir = project(&[("kiln.toml", "[app]\ncommand = \"bun server.ts\"\n")]);
+        assert_eq!(plan(dir.path()).unwrap().scripts, []);
+        let marked = format!("\u{feff}{text}");
+        let dir = project(&[
+            ("package.json", &marked),
+            ("kiln.toml", "[app]\ncommand = \"npm run css\"\n"),
+        ]);
+        assert_eq!(plan(dir.path()).unwrap().scripts.len(), 1);
+        let toml = "[app]\ncommand = \"node server.js\"\n";
+        let dir = project(&[("package.json", &text), ("kiln.toml", toml)]);
+        assert_eq!(plan(dir.path()).unwrap().scripts, []);
+    }
+
+    #[test]
+    fn a_package_json_that_cant_be_read_is_no_reason_to_serve_the_files() {
+        let broken = "<<<<<<< HEAD\n{\"dependencies\": {\"express\": \"5\"}}";
+        let (kind, command) = runs(&[("package.json", broken)]);
+        assert_eq!(kind, Some(Driver::Express));
+        assert!(command.unwrap_err().contains("can't be read"));
+        let dir = project(&[
+            ("package.json", broken),
+            ("kiln.toml", "[app]\ncommand = \"npm start\"\n"),
+        ]);
+        assert!(plan(dir.path()).unwrap_err().contains("can't be read"));
+    }
+
+    #[test]
+    fn two_kinds_at_once_are_asked_about() {
+        let next = package(r#""next": "16""#, r#""dev": "next dev""#);
+        let files = [
+            ("package.json", next.as_str()),
+            ("go.mod", "module x\n"),
+            ("main.go", "package main\n"),
+        ];
+        let why = runs(&files).1.unwrap_err();
+        assert!(why.contains("next and go at once"), "{why}");
+        // A front end's packages beside a Go app are no second app.
+        let tools = r#"{"devDependencies": {"vite": "7"}}"#;
+        assert_eq!(
+            runs(&[("package.json", tools), files[1], files[2]]).1,
+            Ok("go run .".into())
+        );
+    }
+
+    #[test]
+    fn kiln_toml_comes_first_and_a_broken_one_is_never_guessed_around() {
+        let go = [("go.mod", "module x\n"), ("main.go", "package main\n")];
+        let toml =
+            "[app]\ncommand = \"air -c 'my air.toml'\"\nport = 8080\nenv = { LOG = \"debug\" }\n";
+        let dir = project(&[go[0], go[1], ("kiln.toml", toml)]);
+        let found = plan(dir.path()).unwrap();
+        assert_eq!(found.command, ["air", "-c", "my air.toml"]);
+        assert_eq!(found.port, Some(8080));
+        assert_eq!(found.env["LOG"], "debug");
+        assert!(found.from_file);
+        // Its port and environment alone go with the usual command.
+        let dir = project(&[go[0], go[1], ("kiln.toml", "[app]\nport = 8080\n")]);
+        let found = plan(dir.path()).unwrap();
+        assert_eq!(found.command, ["go", "run", "."]);
+        assert_eq!((found.port, found.from_file), (Some(8080), false));
+        let dir = project(&[go[0], go[1], ("kiln.toml", "[app\n")]);
+        assert!(plan(dir.path()).unwrap_err().contains("kiln.toml"));
+    }
+
+    #[test]
+    fn a_page_at_the_root_is_still_served_as_files() {
+        assert_eq!(
+            recognise(
+                project(&[
+                    ("index.html", ""),
+                    ("go.mod", "module x\n"),
+                    ("main.go", "package main\n")
+                ])
+                .path()
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn toolchains_are_read_from_the_projects_own_files() {
+        let dir = project(&[
+            ("go.mod", "module x\n\ngo 1.23\n\ntoolchain go1.24.1\n"),
+            ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.90\"\n"),
+            (".python-version", "3.13\n"),
+        ]);
+        let wanted = |d| wanted_version(dir.path(), d);
+        assert_eq!(wanted(Driver::Go), Some(("go.mod", "1.24.1".into())));
+        assert_eq!(
+            wanted(Driver::Rust),
+            Some(("rust-toolchain.toml", "1.90".into()))
+        );
+        assert_eq!(
+            wanted(Driver::Django),
+            Some((".python-version", "3.13".into()))
+        );
+        assert_eq!(wanted(Driver::Next), None);
+    }
+}

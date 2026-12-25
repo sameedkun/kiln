@@ -15,9 +15,9 @@ Windows itself.
 | **Other languages** | | | | |
 | Node versions | yes | `kiln-node` | yes | yes |
 | Bun, pnpm, Yarn | part: found, not installed | `init.rs` | yes | ? |
-| Rust, Go, Python | no: `kiln proxy` to a server started by hand | `proxy.rs` | dev servers kept up | Rust and Go installed |
+| Rust, Go, Python, Node apps kept up at a name | yes, with the PC's own toolchains | `site_app.rs`, `kiln-sites/src/app.rs` | dev servers kept up | Rust and Go installed |
 | **Projects** | | | | |
-| A project file | part: no commands, workers or document root | `kiln-sites/src/manifest.rs` | yes | yes |
+| A project file | part: no workers or document root | `kiln-sites/src/manifest.rs` | yes | yes |
 | A cloned project set up | yes | `init.rs` | yes | yes |
 | Brought over from Herd | yes, in the app and the terminal, and taken back | `kiln-coexist/src/herd.rs`, `herd_plan.rs`, `migrate_sites.rs`, `MigrateSites.tsx` | ? | |
 | Several apps in a repository | no | | ? | ? |

@@ -320,6 +320,7 @@ mod tests {
             port: 3306,
             up,
             up_for_ms: up.then_some(10),
+            pid: None,
             failing: false,
         };
         let mut w = Watch::default();

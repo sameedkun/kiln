@@ -645,6 +645,14 @@ fn undo(yes: bool) -> Result<(), String> {
         }
     }
     crate::out::data(json!({"items": [], "can_undo": !failed.is_empty()}));
+    // An app that was started in one of them since goes with its site (ADR 0102).
+    let left = crate::site_app::leave(&mut store, |project| {
+        back.iter().any(|one| match one {
+            Made::Parked(folder) => project.parent() == Some(folder),
+            Made::Linked(_, folder, ..) => project == folder,
+            _ => false,
+        })
+    });
     crate::queries::forget_gone(&mut store)?;
     // Whatever failed: the server goes on with what there is.
     crate::web::apply_site_change(&store)?;
@@ -652,6 +660,7 @@ fn undo(yes: bool) -> Result<(), String> {
     if !failed.is_empty() {
         return Err(format!("{} of them are still in Kiln", failed.len()));
     }
+    left?;
     say!(
         "Done. `kiln hosts sync` takes the names out of the hosts file. PHP versions stay installed, and the default one stays."
     );

@@ -222,10 +222,12 @@ pub fn status() -> Result<(), String> {
     }
     // Services (ADR 0048): their supervisor, and how many instances answer.
     if let Ok(services) = call(&mut client, "services.status") {
-        let instances = services["instances"]
+        // Projects' own apps have a supervisor of their own (ADR 0102): `kiln sites` lists them.
+        let mut instances = services["instances"]
             .as_array()
             .cloned()
             .unwrap_or_default();
+        instances.retain(|i| i["kind"] != crate::site_app::KIND);
         let wanted = instances.iter().filter(|i| i["enabled"] == true).count();
         let answering = instances.iter().filter(|i| i["answers"] == true).count();
         match services["supervisor"]["state"].as_str() {

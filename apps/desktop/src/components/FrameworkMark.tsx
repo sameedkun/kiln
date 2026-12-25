@@ -1,10 +1,33 @@
-import { siCraftcms, siDrupal, siHtml5, siLaravel, siPhp, siRoots, siStatamic, siSymfony, siWordpress, type SimpleIcon } from "simple-icons";
+import {
+  siCraftcms,
+  siDjango,
+  siDrupal,
+  siExpress,
+  siFastapi,
+  siFlask,
+  siGo,
+  siHtml5,
+  siLaravel,
+  siNestjs,
+  siNextdotjs,
+  siNuxt,
+  siPhp,
+  siRoots,
+  siRust,
+  siStatamic,
+  siSymfony,
+  siWordpress,
+  type SimpleIcon,
+} from "simple-icons";
 
 // A site's framework at a glance (P4D-04): the framework's own icon, from Simple Icons
 // (CC0), in its brand colour on a quiet tile. A brand colour too dark or too light to see on
 // both backgrounds (Symfony's black) is drawn in the text colour instead.
 
-const icons: Record<string, SimpleIcon> = {
+// A program a project's kiln.toml names (ADR 0102): no framework's mark, a terminal's prompt.
+const terminal = { hex: "000000", path: "M2 4h20v16H2zm2 2v12h16V6zm2.7 2.3 3.7 3.7-3.7 3.7-1.4-1.4L7.6 12 5.3 9.7zM12 14h6v2h-6z" };
+
+const icons: Record<string, Pick<SimpleIcon, "hex" | "path">> = {
   laravel: siLaravel,
   statamic: siStatamic,
   symfony: siSymfony,
@@ -14,10 +37,20 @@ const icons: Record<string, SimpleIcon> = {
   wordpress: siWordpress,
   php: siPhp,
   static: siHtml5,
+  go: siGo,
+  rust: siRust,
+  django: siDjango,
+  fastapi: siFastapi,
+  flask: siFlask,
+  next: siNextdotjs,
+  nuxt: siNuxt,
+  nest: siNestjs,
+  express: siExpress,
+  app: terminal,
 };
 
 /** The icon for a framework id (the CLI's `framework`, or a driver name). */
-export function iconOf(framework: string): SimpleIcon {
+export function iconOf(framework: string): Pick<SimpleIcon, "hex" | "path"> {
   return icons[framework] ?? siPhp;
 }
 

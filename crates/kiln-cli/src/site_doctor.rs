@@ -44,6 +44,7 @@ fn kind_of(driver: kiln_sites::Driver) -> Kind {
         kiln_sites::Driver::Laravel => Kind::Laravel,
         kiln_sites::Driver::WordPress | kiln_sites::Driver::WordPressBedrock => Kind::WordPress,
         kiln_sites::Driver::Static => Kind::Static,
+        app if app.is_app() => Kind::App,
         _ => Kind::Other,
     }
 }
@@ -71,7 +72,7 @@ fn find(
                 urls.get(s.host.as_str()).cloned(),
             )
         } else {
-            let driver = kiln_sites::detect(&folder);
+            let driver = kiln_sites::detect_with_file(&folder);
             (folder.display().to_string(), folder, kind_of(driver), None)
         });
     }
@@ -257,6 +258,26 @@ fn gather(target: &str) -> Result<SiteFacts, String> {
             ..SiteFacts::default()
         });
     }
+    if kind == Kind::App {
+        // By its main name, which the commands it suggests take.
+        let host = crate::web::resolved(&store)?
+            .sites
+            .iter()
+            .find(|s| s.alias_of.is_none() && s.project == folder)
+            .map_or_else(|| "<site>".to_owned(), |s| s.host.to_string());
+        let driver = kiln_sites::detect_with_file(&folder);
+        return Ok(SiteFacts {
+            app: Some(crate::site_app::doctor_facts(
+                &store, &host, &folder, driver,
+            )),
+            name,
+            folder,
+            kind,
+            url,
+            answer,
+            ..SiteFacts::default()
+        });
+    }
     let env = read(&folder.join(".env"));
     let probe = env.as_deref().map(site::ports_to_probe).unwrap_or_default();
     let up: Vec<u16> = probe.iter().copied().filter(|&p| listening(p)).collect();
@@ -293,6 +314,7 @@ fn gather(target: &str) -> Result<SiteFacts, String> {
                 (p, exists)
             }),
         dead_hot: dead_hot(&store, &folder),
+        app: None,
         instances: instances(&store, db_port, &up),
         main_url: main_url(&store, &name),
         listening: up,

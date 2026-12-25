@@ -47,10 +47,16 @@ never changes anything.
 | `%LOCALAPPDATA%\Kiln` | Programs, `services\<name>\{data,snapshots}`, `processes`, `migrations`, `backups`, logs |
 | A project | `kiln.toml`, if its team wants one |
 
+## A site that serves itself
+
+`kiln-sites/src/app.rs` reads the command from the project's files. `kiln-cli/src/site_app.rs` shows it,
+keeps what was agreed to, and is the only way from there to the apps' supervisor, which runs nothing else.
+`toolchain.rs` finds the program. `kiln-web` forwards to it, or answers with Kiln's page.
+
 ## Locks
 
 - `kiln.lock`: one change at a time, for every command that changes Kiln's state or a database.
-- Not held by reads, dumps, an open client or a site's own command.
+- Not held by reads, dumps, an open client, a site's own command, or while an app is waited for.
 - `kiln migrate databases` has its own: one per database it makes.
 
 ## Known weak spots
@@ -59,6 +65,6 @@ never changes anything.
   servers (`service.rs`, `dump.rs`, `snapshot.rs`, `external.rs`, `service_update.rs`) mixes rules with
   printing and asking. It would make one crate, taken out when something other than the command line
   needs it, not before.
-- **PHP and Node are written into** the shims, the site drivers, `kiln.toml` and the app. See
-  [Languages](ENGINEERING_DECISIONS.md#open).
+- **PHP and Node are written into** the shims, `kiln.toml` and the app. Other languages run with the PC's
+  own tools. See [Toolchains](ENGINEERING_DECISIONS.md#open).
 - **Services are compiled in.** A provider's pinned releases are constants.

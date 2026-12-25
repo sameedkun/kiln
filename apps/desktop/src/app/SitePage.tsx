@@ -27,6 +27,7 @@ import { SiteQueue } from "./Queue";
 import { ReadState } from "./ReadState";
 import { framework, frameworkId, unlinkText } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
+import { SiteAppRow } from "./SiteApp";
 import { SiteCheck } from "./SiteCheck";
 import { ConfigEditor } from "./ConfigEditor";
 import { SiteCommands } from "./SiteCommands";
@@ -94,7 +95,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
   const facts: [string, string][] = [
     ["Address", site.url],
     ["Folder", site.project],
-    ["Served from", site.document_root],
+    ...(site.app ? [] : [["Served from", site.document_root] as [string, string]]),
     ["Found", site.source === "parked" ? `in the parked folder ${site.parked_in}` : site.source === "link" ? "linked on its own" : "an alias in its kiln.toml"],
   ];
 
@@ -142,7 +143,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
           { id: "requests", label: "Requests" },
           ...(site.driver === "laravel" ? [{ id: "queries", label: "Queries" }] : []),
           { id: "logs", label: "Logs" },
-          { id: "dumps", label: "Dumps" },
+          ...(site.app ? [] : [{ id: "dumps", label: "Dumps" }]),
           ...(site.driver === "laravel" ? [{ id: "queue", label: "Queue" }] : []),
           { id: "env", label: ".env" },
           ...(site.php ? [{ id: "commands", label: "Commands" }] : []),
@@ -182,6 +183,18 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       ) : (
       <>
       <Section title="How it runs">
+        {site.app && (
+          <SiteAppRow
+            site={site}
+            app={site.app}
+            reload={sites.reload}
+            onLog={(source) => {
+              setLogSource(source);
+              setTab("logs");
+            }}
+          />
+        )}
+        {(!site.app || site.php) && (
         <SettingRow
           title={site.php ? (site.php.version ? `PHP ${site.php.version}` : "PHP") : "Static files"}
           control={
@@ -207,6 +220,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
             {switching ? "Switching: starting that version's workers…" : `${phpWhy(site)}${site.source === "alias" ? " An alias follows its main site." : ""}`}
           </span>
         </SettingRow>
+        )}
         <SettingRow title={site.node.version ? `Node ${site.node.version}` : "Node"}>{nodeWhy(site)}</SettingRow>
         <SettingRow
           title="HTTPS"
@@ -349,7 +363,7 @@ const MOST_WORKERS = 8;
  * "Queue worker", "Queue worker 2", … (ADR 0069 §1).
  */
 export function siteInstances(instances: Instance[], project: string): { instance: Instance; label: string }[] {
-  return processes.flatMap((p) =>
+  return [{ kind: "app", label: "Its own app" }, ...processes].flatMap((p) =>
     instances
       .filter((i) => i.kind === p.kind && i.project === project)
       .sort((a, b) => a.name.length - b.name.length || a.name.localeCompare(b.name, undefined, { numeric: true }))

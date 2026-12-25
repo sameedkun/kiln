@@ -63,6 +63,13 @@ fn serve(mut stream: TcpStream) {
             })
             .unwrap_or_default()
     };
+    if headers.first().is_some_and(|h| h.starts_with("GET /fail ")) {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Length: 7\r\nConnection: close\r\n\r\nits own"
+        );
+        return;
+    }
     if header("Upgrade").eq_ignore_ascii_case("websocket") {
         let _ = write!(
             stream,
@@ -142,7 +149,7 @@ fn a_proxy_site_reaches_its_dev_server_with_live_reload() {
 
     let server = WebServer::new(exe, dir.path().join("run"));
     let http_port = free_port();
-    let config = |target: &str| WebConfig {
+    let config_of = |target: Option<&str>, app: bool| WebConfig {
         http_port,
         https_port: free_port(),
         ipv6: false,
@@ -151,7 +158,8 @@ fn a_proxy_site_reaches_its_dev_server_with_live_reload() {
             root: PathBuf::new(),
             secure: false,
             php_pool: None,
-            proxy: Some(ProxyTarget::parse(target).unwrap()),
+            proxy: target.map(|t| ProxyTarget::parse(t).unwrap()),
+            app,
         }],
         ca: None,
         storage_dir: dir.path().join("run").join("storage"),
@@ -160,6 +168,8 @@ fn a_proxy_site_reaches_its_dev_server_with_live_reload() {
         lan: Vec::new(),
         php_pools: std::collections::BTreeMap::new(),
     };
+
+    let config = |target: &str| config_of(Some(target), false);
 
     // The port alone means localhost: Caddy finds the server on 127.0.0.1 even if it tries
     // ::1 first.
@@ -191,6 +201,35 @@ fn a_proxy_site_reaches_its_dev_server_with_live_reload() {
         server.reload(&config(&free_port().to_string())).unwrap();
         let page = get(http_port);
         assert!(page.starts_with("HTTP/1.1 502"), "{page}");
+
+        // A site that serves itself (ADR 0102): its app's answers pass, its failures too.
+        server
+            .reload(&config_of(Some(&dev_port.to_string()), true))
+            .unwrap();
+        let page = get(http_port);
+        assert!(page.starts_with("HTTP/1.1 200"), "{page}");
+        let page = exchange(
+            http_port,
+            "GET /fail HTTP/1.1\r\nHost: app.test\r\nConnection: close\r\n\r\n",
+            None,
+        );
+        assert!(
+            page.starts_with("HTTP/1.1 500") && page.ends_with("its own"),
+            "{page}"
+        );
+        // Not there, or not meant to be: Kiln's page says which, whole.
+        server
+            .reload(&config_of(Some(&free_port().to_string()), true))
+            .unwrap();
+        let page = get(http_port);
+        assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+        assert!(page.contains("app.test isn't answering yet"), "{page}");
+        assert!(page.contains("kiln app logs app.test"), "{page}");
+        server.reload(&config_of(None, true)).unwrap();
+        let page = get(http_port);
+        assert!(page.starts_with("HTTP/1.1 503"), "{page}");
+        assert!(page.contains("app.test isn't running"), "{page}");
+        assert!(page.trim_end().ends_with("</html>"), "{page}");
     });
     server.stop().unwrap();
     if let Err(panic) = result {

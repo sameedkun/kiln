@@ -45,6 +45,9 @@ pub struct SiteSpec {
     pub php_pool: Option<String>,
     /// Forward to this local dev server instead of serving `root` (ADR 0032).
     pub proxy: Option<crate::ProxyTarget>,
+    /// The project serves itself (ADR 0102): `proxy` is its running app, and while it doesn't
+    /// answer, or without one, visitors get a page that says so. Its files are never served.
+    pub app: bool,
 }
 
 /// The CA files Caddy gets: the root certificate (no key) and the intermediate pair, from
@@ -198,6 +201,9 @@ impl WebConfig {
         if let Some(target) = &site.proxy {
             return Ok(Handler::proxy(target));
         }
+        if site.app {
+            return Ok(Handler::app_page(site, false));
+        }
         let upstreams = site
             .php_pool
             .as_ref()
@@ -245,14 +251,13 @@ impl WebConfig {
             let Some(site) = self.sites.iter().find(|s| s.host == share.host) else {
                 continue;
             };
-            servers.insert(
-                format!("{LAN_SERVER}{n}"),
-                Server::new(
-                    vec![share.address.to_string()],
-                    vec![Route::any(self.site_handler(site)?)],
-                    false,
-                ),
+            let mut server = Server::new(
+                vec![share.address.to_string()],
+                vec![Route::any(self.site_handler(site)?)],
+                false,
             );
+            server.answer_for_apps(std::iter::once(site), |_, page| Route::any(page));
+            servers.insert(format!("{LAN_SERVER}{n}"), server);
         }
         Ok(())
     }
@@ -275,10 +280,9 @@ impl WebConfig {
         plain_routes.push(Route::not_linked());
 
         let mut servers = BTreeMap::new();
-        servers.insert(
-            HTTP_SERVER.to_owned(),
-            Server::new(self.listen(self.http_port), plain_routes, false),
-        );
+        let mut plain = Server::new(self.listen(self.http_port), plain_routes, false);
+        plain.answer_for_apps(self.sites.iter().filter(|s| !s.secure), Route::for_host);
+        servers.insert(HTTP_SERVER.to_owned(), plain);
         self.lan_servers(&mut servers)?;
 
         let secure_hosts: Vec<String> = self
@@ -290,10 +294,9 @@ impl WebConfig {
         let (tls, pki) = match (&self.ca, secure_hosts.is_empty()) {
             (Some(ca), false) => {
                 tls_routes.push(Route::not_linked());
-                servers.insert(
-                    HTTPS_SERVER.to_owned(),
-                    Server::new(self.listen(self.https_port), tls_routes, true),
-                );
+                let mut secure = Server::new(self.listen(self.https_port), tls_routes, true);
+                secure.answer_for_apps(self.sites.iter().filter(|s| s.secure), Route::for_host);
+                servers.insert(HTTPS_SERVER.to_owned(), secure);
                 (
                     Some(TlsApp::internal(secure_hosts)),
                     Some(PkiApp::kiln(ca)?),
@@ -472,10 +475,32 @@ struct Server {
     /// HTTP/1.1 and HTTP/2 only: no UDP listener for HTTP/3 until it is tested (ADR 0005).
     protocols: Vec<&'static str>,
     routes: Vec<Route>,
+    /// What is answered when a route's handler fails, as when nothing listens where a request
+    /// is forwarded. An app's own error pages are answers, and pass.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    errors: Option<ErrorRoutes>,
     logs: ServerLogs,
 }
 
+#[derive(Debug, Serialize)]
+struct ErrorRoutes {
+    routes: Vec<Route>,
+}
+
 impl Server {
+    /// Kiln's page for each of `sites` that is a running app, for when it doesn't answer.
+    fn answer_for_apps<'a>(
+        &mut self,
+        sites: impl Iterator<Item = &'a SiteSpec>,
+        route: impl Fn(&str, Handler) -> Route,
+    ) {
+        let routes: Vec<Route> = sites
+            .filter(|s| s.app && s.proxy.is_some())
+            .map(|s| route(s.host.as_str(), Handler::app_page(s, true)))
+            .collect();
+        self.errors = (!routes.is_empty()).then_some(ErrorRoutes { routes });
+    }
+
     fn new(listen: Vec<String>, routes: Vec<Route>, tls: bool) -> Self {
         Self {
             listen,
@@ -483,6 +508,7 @@ impl Server {
             tls_connection_policies: tls.then(|| vec![TlsConnectionPolicy {}]),
             protocols: vec!["h1", "h2"],
             routes,
+            errors: None,
             logs: ServerLogs {
                 default_logger_name: ACCESS_LOGGER,
             },
@@ -782,6 +808,49 @@ impl Handler {
         }
     }
 
+    /// The page of an app that isn't there (ADR 0102): `starting` when Kiln keeps it running and
+    /// it doesn't answer yet, or any more; else it is stopped. It looks again by itself, so the
+    /// app's own page follows as soon as there is one.
+    fn app_page(site: &SiteSpec, starting: bool) -> Self {
+        let host = site.host.as_str();
+        let (title, text, command, again) = if starting {
+            (
+                format!("{host} isn't answering yet"),
+                "It is still starting, or it stopped with an error. Its log says which:",
+                format!("kiln app logs {host}"),
+                2,
+            )
+        } else {
+            (
+                format!("{host} isn't running"),
+                "Start it on its page in Kiln, or in a terminal:",
+                format!("kiln app start {host}"),
+                5,
+            )
+        };
+        // No braces: Caddy reads those as its own placeholders.
+        let body = format!(
+            "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>{title}</title>\
+             <meta name=\"color-scheme\" content=\"light dark\">\
+             <meta name=\"viewport\" content=\"width=device-width\">\
+             <meta http-equiv=\"refresh\" content=\"{again}\"></head>\
+             <body style=\"font: 15px/1.6 system-ui, sans-serif; max-width: 34em; margin: 18vh auto 0; padding: 0 24px\">\
+             <h1 style=\"font-size: 21px; font-weight: 600; margin: 0 0 8px\">{title}</h1>\
+             <p style=\"margin: 0 0 12px\">{text}</p>\
+             <pre style=\"margin: 0; font: 13px/1.6 ui-monospace, Consolas, monospace\">{command}</pre>\
+             </body></html>\n"
+        );
+        Self::StaticResponse {
+            status_code: 503,
+            headers: BTreeMap::from([
+                ("Content-Type", vec!["text/html; charset=utf-8".to_owned()]),
+                ("Cache-Control", vec!["no-store".to_owned()]),
+                ("Retry-After", vec![again.to_string()]),
+            ]),
+            body: Some(body),
+        }
+    }
+
     fn files(root: &Path) -> Result<Self, ConfigError> {
         Ok(Self::FileServer {
             root: Some(utf8(root)?),
@@ -1044,6 +1113,7 @@ mod tests {
             secure,
             php_pool: Some("8.4.27".into()),
             proxy: None,
+            app: false,
         }
     }
 
@@ -1091,6 +1161,55 @@ mod tests {
         assert_eq!(routes[0]["handle"][0]["root"], "/srv/blog");
         assert_eq!(routes[1]["match"][0]["host"][0], "shop.test");
         assert_eq!(config(vec![]).listeners().len(), 2, "HTTP on v4 + v6 only");
+    }
+
+    #[test]
+    fn an_app_is_forwarded_to_with_a_page_for_when_it_isnt_there_and_never_its_files() {
+        let app = |name: &str, secure: bool, port: Option<u16>| SiteSpec {
+            app: true,
+            proxy: port.map(|p| crate::ProxyTarget::parse(&p.to_string()).unwrap()),
+            ..site(name, secure)
+        };
+        let mut cfg = config(vec![
+            app("go", false, Some(7300)),
+            app("next", true, Some(7301)),
+            app("off", false, None),
+            site("blog", false),
+        ]);
+        cfg.lan.push(LanShare {
+            host: HostName::new("go.test", &Tld::default()).unwrap(),
+            address: "192.168.1.5:8101".parse().unwrap(),
+        });
+        let value = json(&cfg);
+        let servers = servers(&value);
+        let plain = &servers[HTTP_SERVER];
+        assert_eq!(plain["routes"][0]["handle"][0]["handler"], "reverse_proxy");
+        // Only the app Kiln runs over HTTP: the other is on the HTTPS server.
+        let errors = plain["errors"]["routes"].as_array().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0]["match"][0]["host"][0], "go.test");
+        assert_eq!(errors[0]["handle"][0]["status_code"], 503);
+        assert_eq!(
+            servers[HTTPS_SERVER]["errors"]["routes"][0]["match"][0]["host"][0],
+            "next.test"
+        );
+        let shared = &servers[&format!("{LAN_SERVER}0")]["errors"]["routes"][0];
+        assert!(shared.get("match").is_none(), "to any name: {shared}");
+        // Stopped: Kiln's page, nothing forwarded to whoever has its port now.
+        let off = &plain["routes"][2]["handle"][0];
+        assert_eq!(off["handler"], "static_response");
+        let body = off["body"].as_str().unwrap();
+        assert!(body.contains("kiln app start off.test"), "{body}");
+        assert!(!body.contains(['{', '}']), "Caddy would read it: {body}");
+        let text = value.to_string();
+        for root in ["/srv/go", "/srv/next", "/srv/off"] {
+            assert!(!text.contains(root), "{root} is served");
+        }
+        assert!(
+            json(&config(vec![site("blog", false)]))["apps"]["http"]["servers"][HTTP_SERVER]
+                .get("errors")
+                .is_none()
+        );
     }
 
     #[test]

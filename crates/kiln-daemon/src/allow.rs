@@ -145,6 +145,11 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["dns", "on"], true),
     (&["dns", "off"], true),
     (&["shims", "install"], true),
+    // A site's own app (ADR 0102): its command is shown before it first runs, and when it is
+    // another one. Without a yes from the user, these only ever show it.
+    (&["app", "start"], true),
+    (&["app", "restart"], true),
+    (&["app", "stop"], false),
     (&["app", "enable"], true),
     (&["app", "disable"], true),
     (&["daemon", "enable"], true),
@@ -425,6 +430,8 @@ mod tests {
             "ca trust",
             "undo 12",
             "env use redis-8",
+            "app start shop",
+            "app restart shop",
             "daemon enable",
             "shims install",
             "migrate databases old mysql-9.7 --as shop=shop2 -- shop blog",

@@ -319,6 +319,7 @@ pub(crate) fn proxy_specs(store: &StateStore) -> Result<Vec<SiteSpec>, String> {
                 root: PathBuf::new(),
                 secure: p.secure,
                 php_pool: None,
+                app: false,
                 proxy: Some({
                     let mut target = kiln_web::ProxyTarget::parse(&p.target)
                         .map_err(|e| format!("{}: {e}", p.host))?;
@@ -357,12 +358,26 @@ fn all_specs(
     site_pools: &BTreeMap<String, String>,
 ) -> Result<Vec<SiteSpec>, String> {
     let mut sites = proxy_specs(store)?;
+    let apps = crate::site_app::fronts(store)?;
     let folders: Vec<SiteSpec> = resolved(store)?
         .sites
         .iter()
         .filter(|site| !sites.iter().any(|p| p.host == site.host))
-        .map(|site| spec(site, site_pools))
-        .collect();
+        .map(|site| {
+            let mut spec = spec(site, site_pools);
+            // One that isn't meant to run gets Kiln's page instead: whoever has its port now
+            // isn't it (ADR 0102). A project whose app was agreed to stays one when its files
+            // don't say so for the moment: they aren't served meanwhile.
+            if let Some(port) = apps.get(&site.project).filter(|_| !site.driver.uses_php()) {
+                spec.app = true;
+                spec.proxy = port
+                    .map(|p| kiln_web::ProxyTarget::parse(&p.to_string()))
+                    .transpose()
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(spec)
+        })
+        .collect::<Result<_, String>>()?;
     sites.extend(folders);
     Ok(sites)
 }
@@ -375,11 +390,15 @@ fn spec(site: &kiln_sites::Site, site_pools: &BTreeMap<String, String>) -> SiteS
         secure: site.secure,
         php_pool: site_pools.get(site.host.as_str()).cloned(),
         proxy: None,
+        app: site.driver.is_app(),
     }
 }
 
 /// "Detected laravel: serving …\public" when the driver picked a subfolder.
 fn describe(site: &kiln_sites::Site) -> String {
+    if site.driver.is_app() {
+        return crate::site_app::words(&site.project, site.driver);
+    }
     if site.document_root == site.project {
         format!("{} site", site.driver.name())
     } else {
@@ -544,6 +563,13 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     };
     let host = host_name(&name)?;
     let mut store = open_store()?;
+    // What the name led to until now, a parked folder too: its app goes with it.
+    let led_to = resolved(&store)?
+        .sites
+        .into_iter()
+        .find(|s| s.host == host && s.alias_of.is_none())
+        .map(|s| s.project)
+        .filter(|project| *project != root);
     let previous = put_link(&mut store, &host, &root, secure)?;
     match previous {
         Some(old) if old.root != root => say!(
@@ -558,13 +584,20 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     if let Some(site) = resolved(&store)?.sites.iter().find(|s| s.host == host) {
         say!("Detected: {}.", describe(site));
         say!("URL: {}", config.site_url(&spec(site, &BTreeMap::new())));
+        if site.driver.is_app() {
+            say!(
+                "Nothing of it runs yet: `kiln app start {name}` shows its command and starts it."
+            );
+        }
     }
     if secure {
         trust_hint()?;
     }
     hosts_hint(host.as_str());
     crate::coexist::note_shared_names(&store, &[host.to_string()]);
-    apply_site_change(&store)
+    let left = crate::site_app::leave(&mut store, |project| led_to.as_deref() == Some(project));
+    apply_site_change(&store)?;
+    left
 }
 
 /// Links `host` to the folder `root`, and nothing else; the link it had before.
@@ -665,8 +698,10 @@ pub fn unpark(path: Option<PathBuf>) -> Result<(), String> {
         "Unparked {}. Its folders are untouched; `kiln hosts sync` removes their names.",
         folder.display()
     );
+    let left = crate::site_app::leave(&mut store, |project| project.parent() == Some(&folder));
     crate::queries::forget_gone(&mut store)?;
-    apply_site_change(&store)
+    apply_site_change(&store)?;
+    left
 }
 
 /// `canonicalize` on Windows returns `\\?\C:\...`; Caddy and humans want `C:\...`.
@@ -681,6 +716,7 @@ pub(crate) fn strip_verbatim(path: PathBuf) -> PathBuf {
 pub fn unlink(name: &str) -> Result<(), String> {
     let host = host_name(name)?;
     let mut store = open_store()?;
+    let was = store.site(host.as_str()).map_err(|e| e.to_string())?;
     if !store
         .remove_site(host.as_str())
         .map_err(|e| e.to_string())?
@@ -696,6 +732,9 @@ pub fn unlink(name: &str) -> Result<(), String> {
         return Err(format!("{host} isn't linked"));
     }
     say!("Unlinked {host}. Its files are untouched.");
+    let left = crate::site_app::leave(&mut store, |project| {
+        was.as_ref().is_some_and(|was| project == was.root)
+    });
     if !resolved(&store)?.sites.iter().any(|s| s.host == host) {
         let names = crate::domain::forget(&mut store, host.as_str())?;
         if !names.is_empty() {
@@ -712,7 +751,8 @@ pub fn unlink(name: &str) -> Result<(), String> {
     } else if hosts_names().iter().any(|n| n == host.as_str()) {
         say!("It's still in the hosts file; `kiln hosts sync` removes it.");
     }
-    apply_site_change(&store)
+    apply_site_change(&store)?;
+    left
 }
 
 pub fn set_secure(name: &str, secure: bool) -> Result<(), String> {
@@ -965,6 +1005,7 @@ pub fn sites() -> Result<(), String> {
     let installed = kiln_runtime::installed(&store).map_err(|e| e.to_string())?;
     let versions =
         kiln_runtime::site_versions(&store, &all.sites, &installed).map_err(|e| e.to_string())?;
+    let apps = crate::site_app::data(&store, &all.sites)?;
     for site in all
         .sites
         .iter()
@@ -996,7 +1037,14 @@ pub fn sites() -> Result<(), String> {
         say!(
             "{url:<34} {:<17} {php:<17} {source:<6} {}{dns}",
             site.driver.name(),
-            site.document_root.display()
+            match apps.get(&site.project) {
+                Some(app) => format!(
+                    "{}  {}",
+                    app["state"].as_str().unwrap_or_default(),
+                    site.project.display()
+                ),
+                None => site.document_root.display().to_string(),
+            }
         );
     }
     for skipped in &all.skipped {
@@ -1093,6 +1141,7 @@ fn framework_of(driver: kiln_sites::Driver, project: &Path) -> (&'static str, Op
         Driver::WordPress => ("wordpress", wordpress_version(project)),
         Driver::PhpPublic | Driver::PhpWeb | Driver::Php => ("php", None),
         Driver::Static => ("static", None),
+        app => (app.name(), kiln_sites::app::version(project, app)),
     }
 }
 
@@ -1166,6 +1215,7 @@ fn sites_data(
     let tools = crate::tool::tools_dir()
         .ok()
         .map(|dir| crate::uninstall::canonical(&dir));
+    let apps = crate::site_app::data(store, &all.sites)?;
     let lan = lan_shares(store);
     let lan_ip = if lan.is_empty() { None } else { lan_ip() };
     // Each main site's other names, and where each is kept (ADR 0083 §3).
@@ -1215,6 +1265,8 @@ fn sites_data(
                 "project": site.project,
                 "framework": framework_of(site.driver, &site.project).0,
                 "git_branch": git_branch(&site.project),
+                // Its command, and how it is doing, when it serves itself (ADR 0102).
+                "app": apps.get(&site.project),
                 "group": groups.get(host),
                 // phpMyAdmin or Adminer (ADR 0043): served like a site, but not a project.
                 "tool": tools
