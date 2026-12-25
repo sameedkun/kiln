@@ -616,6 +616,9 @@ describe("a site's Git (ADR 0075)", () => {
     const tree = { path: "D:/Code/shop-feature-x", branch: "feature/x", host: "feature-x.shop.test" };
     page({ worktrees: [{ ...tree, database: { on: "mysql-9.7", name: "shop_feature_x" } }] });
     await userEvent.click(await screen.findByRole("button", { name: "Remove the worktree of feature/x" }));
+    // A column for everything in the row: without one, Remove… dropped to a line of its own.
+    const row = screen.getByText("feature-x.shop.test").closest("li")!;
+    expect(row.style.gridTemplateColumns.replace(/\([^)]*\)/g, "").split(" ")).toHaveLength(row.children.length);
     const drop = await screen.findByRole("switch", { name: "Delete its database too (shop_feature_x on mysql-9.7)" });
     expect(drop.getAttribute("aria-checked")).toBe("false");
     await userEvent.click(drop);
