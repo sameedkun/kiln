@@ -1079,6 +1079,20 @@ kiln migrate databases [OPTIONS] <FROM> <TO> [NAMES]...
 - `--keep-dumps`: Keep the .sql files the copies were made from
 - `-y, --yes`: Do not ask for confirmation
 
+#### `kiln migrate sites`
+
+Bring Laravel Herd's sites into Kiln, after showing what will happen: parked folders, links, HTTPS, PHP versions and proxies. Herd and your projects stay as they are.
+
+```text
+kiln migrate sites [OPTIONS] [WHAT]...
+```
+
+- `[WHAT]...`: Only these: a parked folder's path, or a site or proxy by name (default: everything)
+- `--plan`: Only show what would happen
+- `--install-php`: Install the PHP versions these sites use and Kiln doesn't have
+- `--undo`: Take what was brought over out of Kiln again
+- `-y, --yes`: Do not ask for confirmation
+
 ## Git and AI assistants
 
 ### `kiln git`

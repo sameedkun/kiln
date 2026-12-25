@@ -144,7 +144,8 @@ fn apply_manifests(by_host: &mut BTreeMap<String, Site>, tld: &Tld, warnings: &m
 }
 
 /// Whether a folder is a Git worktree beside its project: its `.git` is a file, not a folder.
-fn is_worktree(project: &Path) -> bool {
+#[must_use]
+pub fn is_worktree(project: &Path) -> bool {
     project.join(".git").is_file()
 }
 

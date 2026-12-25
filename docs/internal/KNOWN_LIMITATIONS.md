@@ -1,6 +1,6 @@
 # Known limitations
 
-What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issues.md](../issues.md).
+What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issues.md](../issues.md).
 
 ## Platforms
 
@@ -31,6 +31,18 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
   copied to MySQL. It goes to a MariaDB service.
 - Accounts, rights and server settings aren't copied. The text of views and routines isn't compared.
 - Between MySQL and MariaDB a difference may be reported where a number is only written otherwise.
+
+## Bringing Herd's sites over
+
+- Tried with one real Herd (2.4), where no site had a PHP version of its own. How Herd for Windows writes
+  such a version is known from one public report; what Kiln can't read is said to be unknown.
+- Herd opens `anything.shop.test` from `shop.test`. Kiln answers only the names it has.
+- A proxy gets the target's address as `Host` in Kiln, and its own name in Herd. An app that reads
+  `Host` has to read `X-Forwarded-Host`.
+- Extra names share their project's HTTPS, so one on plain HTTP in Herd may get HTTPS.
+- Changes made to a site's nginx file, Node versions and Herd's services aren't brought over.
+- `.env` files aren't changed: while both run, an app's own links lead to Herd's address.
+- `--undo` isn't in History; it is on the same page and in the terminal.
 
 ## Projects
 

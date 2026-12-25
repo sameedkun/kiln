@@ -544,23 +544,7 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     };
     let host = host_name(&name)?;
     let mut store = open_store()?;
-    if let Some(proxy) = store.proxy(host.as_str()).map_err(|e| e.to_string())? {
-        return Err(format!(
-            "{host} is a proxy to {}; `kiln unproxy {name}` first",
-            proxy.target
-        ));
-    }
-    if secure {
-        ca_files()?;
-    }
-    let previous = store.site(host.as_str()).map_err(|e| e.to_string())?;
-    store
-        .put_site(&SiteRecord {
-            host: host.to_string(),
-            root: root.clone(),
-            secure,
-        })
-        .map_err(|e| e.to_string())?;
+    let previous = put_link(&mut store, &host, &root, secure)?;
     match previous {
         Some(old) if old.root != root => say!(
             "Re-linked {host}: {} (was {}).",
@@ -581,6 +565,33 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     hosts_hint(host.as_str());
     crate::coexist::note_shared_names(&store, &[host.to_string()]);
     apply_site_change(&store)
+}
+
+/// Links `host` to the folder `root`, and nothing else; the link it had before.
+pub(crate) fn put_link(
+    store: &mut StateStore,
+    host: &HostName,
+    root: &Path,
+    secure: bool,
+) -> Result<Option<SiteRecord>, String> {
+    if let Some(proxy) = store.proxy(host.as_str()).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "{host} is a proxy to {}; `kiln unproxy {host}` first",
+            proxy.target
+        ));
+    }
+    if secure {
+        ca_files()?;
+    }
+    let previous = store.site(host.as_str()).map_err(|e| e.to_string())?;
+    store
+        .put_site(&SiteRecord {
+            host: host.to_string(),
+            root: root.to_owned(),
+            secure,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(previous)
 }
 
 /// The folder to park or unpark: `path`, or the current folder.

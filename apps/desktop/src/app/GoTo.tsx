@@ -52,6 +52,7 @@ export function useEntries(sites: SitesList | undefined, services: ServicesList 
     ...own.map((i) => ({ id: `service:${i.name}`, label: i.name, kind: "Service", words: i.kind, run: () => go(`service:${i.name}`) })),
     ...pages.map((p) => ({ id: `page:${p.id}`, label: p.label, kind: "Page", keys: p.keys, run: () => go(p.id) })),
     { id: "page:migrate", label: "Move databases in", kind: "Page", words: "migrate import herd dbngin xampp copy", run: () => go("migrate") },
+    { id: "page:migrate:sites", label: "Move sites in from Herd", kind: "Page", words: "migrate import laravel herd parked links", run: () => go("migrate:sites") },
     ...hosts.map((s) => ({ id: `open:${s.host}`, label: `Open ${s.host}`, kind: "In the browser", command: true, run: () => void open(s.host) })),
     ...(sites?.proxies ?? []).map((p) => ({ id: `open:${p.host}`, label: `Open ${p.host}`, kind: "In the browser", words: "proxy", command: true, run: () => void open(p.host) })),
     ...own

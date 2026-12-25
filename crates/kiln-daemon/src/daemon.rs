@@ -345,6 +345,7 @@ impl Daemon {
         "config.stage",
         "services.updates",
         "migrate.scan",
+        "migrate.sites",
     ];
 
     /// Days the web server's intermediate certificate has left, or `None` without one.
@@ -1333,6 +1334,8 @@ fn plain_read(method: &str) -> Option<&'static [&'static str]> {
         "services.updates" => &["service", "updates"],
         // Other tools' database servers on this PC (ADR 0097): looks, changes nothing.
         "migrate.scan" => &["migrate", "scan"],
+        // Herd's sites and what Kiln would do with them (ADR 0101): changes nothing.
+        "migrate.sites" => &["migrate", "sites", "--plan"],
         _ => return None,
     })
 }

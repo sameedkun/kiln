@@ -134,7 +134,7 @@ function ChangeView({ c }: { c: Preview }) {
         ))}
       </ul>
       {list.moved && list.added.length === 0 && list.removed.length === 0 && <p className="m-0">The same entries, in a new order.</p>}
-      <details className="mt-1.5">
+      {list.after.length > 0 && <details className="mt-1.5">
         <summary className="cursor-default text-text-3 hover:text-text-2">
           All {list.after.length} {list.after.length === 1 ? "entry" : "entries"} after the change
         </summary>
@@ -145,7 +145,7 @@ function ChangeView({ c }: { c: Preview }) {
             </li>
           ))}
         </ol>
-      </details>
+      </details>}
     </div>
   );
 }

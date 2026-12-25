@@ -5,7 +5,7 @@
 | Layer | What it covers | Where |
 |---|---|---|
 | Unit and contract tests | Rules, parsers, every service provider, the operation journal | `cargo test`, Windows and Linux on every pull request |
-| The real binary in a sandbox | Uninstall, shims, the API, worktrees with real Git and SQLite, an assistant's MCP session | `crates/*/tests`, same |
+| The real binary in a sandbox | Uninstall, shims, the API, worktrees with real Git and SQLite, an assistant's MCP session, a made-up Herd brought over and taken back | `crates/*/tests`, same |
 | The real binary on real MySQL | Restoring, copying, refusing, a copy cut off, worktrees with their own databases | `crates/kiln-cli/tests/databases.rs`: in the Scenario, and by hand with `KILN_TEST_MYSQL` |
 | Scenario | Real services end to end, crash and reboot, both ways to uninstall, the PC the same after | `tests/ci/windows-services.ps1`, on pull requests that touch what it tests |
 | Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused | `tests/ci/windows-installer.ps1`, same |
@@ -38,3 +38,4 @@ of the file says how to run them.
 4. Copying from Herd's, XAMPP's or a container's server. (DBngin's MySQL 8.4.2 was, by hand, with
    `KILN_TEST_MYSQL_SOURCE`.)
 5. A database of several gigabytes.
+6. A Herd whose sites have PHP versions of their own.

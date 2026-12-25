@@ -26,6 +26,7 @@ import { KilnUpdateProvider, useKilnUpdate } from "./KilnUpdate";
 import { DoctorPage, HistoryPage } from "./HistoryDoctor";
 import { LogsPage } from "./LogsPage";
 import { MigratePage } from "./Migrate";
+import { MigrateSitesPage } from "./MigrateSites";
 import { Settings, settingsTabs } from "./Pages";
 import { NodePage, PhpPage } from "./RuntimePages";
 import { ServicePage } from "./ServicePage";
@@ -50,6 +51,8 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
       return <ServicesPage go={go} />;
     case "migrate":
       return <MigratePage go={go} />;
+    case "migrate:sites":
+      return <MigrateSitesPage go={go} />;
     case "php":
       return <PhpPage />;
     case "node":
@@ -194,7 +197,7 @@ function Main() {
         <Sidebar
           items={pages}
           footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined, keys: "Ctrl+," }]}
-          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
+          current={page.startsWith("site:") || page === "migrate:sites" ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
           // Its "Update" leads to where the update is.
           onSelect={(id) => setPage(id === "settings" && update?.update ? "settings:about" : id)}
           status={
@@ -221,9 +224,9 @@ function Main() {
       {onboarding && (
         <Onboarding
           onClose={() => setOnboarding(false)}
-          onMigrate={() => {
+          onMigrate={(what) => {
             setOnboarding(false);
-            setPage("migrate");
+            setPage(what === "sites" ? "migrate:sites" : "migrate");
           }}
         />
       )}

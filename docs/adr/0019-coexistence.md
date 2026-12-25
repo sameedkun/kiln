@@ -1,6 +1,6 @@
 # 0019. Coexisting with other local PHP tools
 
-- **Status:** accepted
+- **Status:** accepted; [ADR 0101](0101-moving-sites-from-herd.md) reads Herd's configuration after all, to bring its sites over when asked
 - **Date:** 2026-10-22
 - **Task:** P1-14 · Builds on [ADR 0011](0011-caddy-integration.md), [0015](0015-parked-folders-and-drivers.md), [0017](0017-kiln-doctor.md); [I-11](../issues.md#i-11)
 
