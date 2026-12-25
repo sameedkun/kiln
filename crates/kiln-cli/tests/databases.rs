@@ -8,6 +8,9 @@
 //! cargo test -p kiln-cli --test databases -- --ignored
 //! ```
 //!
+//! `KILN_TEST_MYSQL_SOURCE` names another tool's programs to run the source with, on a data
+//! folder of the test's own: `%LOCALAPPDATA%\com.tinyapp.DBngin\Binaries\mysql\8.4.2`.
+//!
 //! Every other case, and `MariaDB` and `PostgreSQL`, are in `tests/ci/windows-services.ps1`.
 
 #![cfg(windows)]

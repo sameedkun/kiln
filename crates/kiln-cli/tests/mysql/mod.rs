@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 pub struct Server {
     dir: tempfile::TempDir,
     bin: PathBuf,
+    kilns_programs: PathBuf,
     port: u16,
     child: Child,
     /// Kiln's own server in the sandbox, if there is one.
@@ -19,12 +20,18 @@ impl Server {
     pub fn start(name: &str) -> Self {
         let bin = std::env::var_os("KILN_TEST_MYSQL").expect("KILN_TEST_MYSQL isn't set");
         // Components joined again: `mklink` takes a forward slash for an option.
-        let bin: PathBuf = Path::new(&bin).components().collect();
+        let kilns: PathBuf = Path::new(&bin).components().collect();
+        // Another tool's programs for the source, an older version for one: DBngin's, Herd's.
+        let bin = std::env::var_os("KILN_TEST_MYSQL_SOURCE").map_or_else(
+            || kilns.clone(),
+            |bin| Path::new(&bin).components().collect(),
+        );
         let dir = tempfile::tempdir().unwrap();
         let (port, child) = serve(&bin, &dir.path().join(name));
         let server = Self {
             dir,
             bin,
+            kilns_programs: kilns,
             port,
             child,
             kilns: None,
@@ -37,8 +44,6 @@ impl Server {
             &port.to_string(),
             "--name",
             name,
-            "--bin",
-            server.bin.to_str().unwrap(),
         ]);
         server
     }
@@ -52,11 +57,14 @@ impl Server {
         let made = Command::new("cmd")
             .args(["/C", "mklink", "/J"])
             .arg(&bin)
-            .arg(&self.bin)
+            .arg(&self.kilns_programs)
             .output()
             .unwrap();
         assert!(made.status.success());
-        let (port, child) = serve(&self.bin, &local.join("services").join(name).join("data"));
+        let (port, child) = serve(
+            &self.kilns_programs,
+            &local.join("services").join(name).join("data"),
+        );
         let (mut store, _) =
             kiln_state::StateStore::open_dir(&self.root().join("Roaming").join("Kiln")).unwrap();
         store
@@ -80,7 +88,7 @@ impl Server {
 
     /// [`Self::sql`], on Kiln's own server.
     pub fn kilns_sql(&self, sql: &str) -> String {
-        query(&self.bin, self.kilns.as_ref().unwrap().0, sql)
+        query(&self.kilns_programs, self.kilns.as_ref().unwrap().0, sql)
     }
 
     pub fn root(&self) -> &Path {

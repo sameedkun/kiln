@@ -34,5 +34,6 @@ of the file says how to run them.
 1. A real service update and the way back: needs two pinned patches of one series.
 2. Two changes to one database at once, or a shutdown during a rollback.
 3. An older state database, with data in it, opened by a newer Kiln.
-4. Copying from a running DBngin, Herd or container server.
+4. Copying from Herd's, XAMPP's or a container's server. (DBngin's MySQL 8.4.2 was, by hand, with
+   `KILN_TEST_MYSQL_SOURCE`.)
 5. A database of several gigabytes.

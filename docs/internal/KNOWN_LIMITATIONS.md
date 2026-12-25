@@ -20,8 +20,8 @@ What Kiln doesn't do, or does only in part, as of 2026-12-24. Bugs are in [issue
 ## Copying databases
 
 - In the terminal only; the app has no pages for it.
-- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying from a running
-  DBngin server uses the same way as any other server, and hasn't been tried with DBngin itself.
+- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying was tried with
+  DBngin's MySQL 8.4.2 programs on a test's own data, not with its MariaDB or PostgreSQL.
 - Herd's stopped servers can't be seen. Containers are found by their published port only.
 - A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
   copied to MySQL. It goes to a MariaDB service.
