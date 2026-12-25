@@ -17,6 +17,7 @@ vi.mock("@tauri-apps/api/core", () => ({
 }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) }));
 
+const { Chips } = await import("../components/Chips");
 const { ToastProvider } = await import("../components/Toast");
 const { ChangeProvider } = await import("./Change");
 const { DaemonContext, useRead } = await import("./hooks");
@@ -141,7 +142,9 @@ describe("getting around with the keyboard", () => {
     expect(jobs).toEqual([]);
     await userEvent.type(screen.getByRole("textbox", { name: "Port" }), "5173{Enter}");
     await waitFor(() => expect(closed).toHaveBeenCalled());
-    expect(jobs[0]).toEqual(["proxy", "vite", "5173"]);
+    // Pressed once; what follows is the offer to make the new name work.
+    expect(jobs.filter((j) => j[0] === "proxy")).toEqual([["proxy", "vite", "5173"]]);
+    expect(jobs.slice(1).every((j) => j[0] === "hosts" || j[0] === "dns")).toBe(true);
   });
 
   it("moves through a radio group with the arrows, past what can't be chosen", async () => {
@@ -167,6 +170,13 @@ describe("getting around with the keyboard", () => {
     expect(stops()).toEqual(["Redis8.2"]);
     await userEvent.keyboard("{ArrowRight}");
     expect(document.activeElement?.textContent).toContain("MySQL");
+  });
+});
+
+describe("chips", () => {
+  it("can be reached by Tab when what is chosen isn't among them", () => {
+    render(<Chips label="Which log" value={"gone" as string} onChange={() => {}} options={[{ id: "app", label: "App" }, { id: "queue", label: "Queue" }]} />);
+    expect(screen.getAllByRole("radio").map((r) => r.tabIndex)).toEqual([0, -1]);
   });
 });
 

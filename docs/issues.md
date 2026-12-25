@@ -1731,7 +1731,7 @@ commits and PRs.
 - **Found:** the design work of 2026-12-26.
 - **Cause:** "Unlink", "Unpark" and a proxy's "Remove" said "History can undo this". They change Kiln's own
   records, which aren't journalled; only changes to the PC and to projects' files are.
-- **Effect:** the site was gone with its PHP version, HTTPS and other names, and History had nothing to undo.
+- **Effect:** the site was gone with its HTTPS and other names, and History had nothing to undo.
 - **Fix:** the questions say what is forgotten and how to bring it back. The dev harness's sample History,
   which had such entries too, now has only kinds Kiln writes.
 

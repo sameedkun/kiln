@@ -62,10 +62,10 @@ describe("Home's sentence (ADR 0051 §4)", () => {
     expect(wellText(undefined, [])).toBeNull();
   });
 
-  it("names what the user stopped", () => {
+  it("names what is turned off", () => {
     expect(wellText(web, [instance("mysql-9.7"), instance("redis-8", { enabled: false, running: false })])).toEqual({
-      title: "Everything you left on is running",
-      rest: "The web server and 1 service. You stopped redis-8.",
+      title: "Everything that's turned on is running",
+      rest: "The web server and 1 service. redis-8 is stopped.",
     });
   });
 });
@@ -95,10 +95,13 @@ describe("Home", () => {
   });
 
   it("opens the set-up while there is no web server or PHP", async () => {
-    answers["setup.status"] = () => ({ ready: false, web: { installed: false, running: false }, php: { versions: [], default: null } });
+    answers["setup.status"] = () => ({ ready: false, web: { installed: true, running: true }, php: { versions: [], default: null } });
     const setUp = vi.fn();
     shell(<Home go={() => {}} setUp={setUp} />);
     await userEvent.click(await screen.findByRole("button", { name: "Set it up…" }));
+    await screen.findByRole("button", { name: /mysql-9\.7/ });
+    // One sentence, not two that disagree.
+    expect(screen.queryByText("Everything's running")).toBeNull();
     expect(setUp).toHaveBeenCalled();
   });
 });

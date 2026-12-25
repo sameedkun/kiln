@@ -61,7 +61,7 @@ const lockIcon = (secure: boolean) => (
 
 /** What unlinking does; it isn't in History, so it says the way back. */
 export const unlinkText = (project: string) =>
-  `Kiln stops serving it and forgets what was set for it here: its PHP version, HTTPS and other names. Its folder (${project}) stays as it is: link it again to bring it back.`;
+  `Kiln stops serving it, and forgets that it was on HTTPS and its other names. Its folder (${project}) stays as it is: link it again to bring it back.`;
 
 function folderName(path: string): string {
   return path.split(/[\\/]/).filter(Boolean).pop() ?? "";
