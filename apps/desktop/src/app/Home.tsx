@@ -58,8 +58,8 @@ function WebNotice({ web }: { web?: SetupStatus["web"] }) {
 const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 /**
- * Home's sentence when nothing needs the user (ADR 0051 §4): what runs, and what the user has
- * stopped. Null while something that should run doesn't, or before it is known.
+ * Home's sentence when nothing needs the user (ADR 0051 §4): what runs, and what is
+ * turned off. Null while something that should run doesn't, or before it is known.
  */
 export function wellText(web: SetupStatus["web"] | undefined, instances: Instance[] | undefined): { title: string; rest: string } | null {
   if (!web?.running || !instances || instances.some((i) => i.enabled && !i.running)) return null;
@@ -69,8 +69,8 @@ export function wellText(web: SetupStatus["web"] | undefined, instances: Instanc
   const stopped = instances.filter((i) => !i.running && !isDevProcess(i));
   const parts = ["The web server", ...(services ? [count(services, "service")] : []), ...(processes ? [count(processes, "dev process", "dev processes")] : [])];
   const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
-  const off = stopped.length === 0 ? "" : stopped.length === 1 ? ` You stopped ${stopped[0].name}.` : ` You stopped ${stopped.length} services.`;
-  return { title: stopped.length ? "Everything you left on is running" : "Everything's running", rest: `${list}.${off}` };
+  const off = stopped.length === 0 ? "" : stopped.length === 1 ? ` ${stopped[0].name} is stopped.` : ` ${stopped.length} services are stopped.`;
+  return { title: stopped.length ? "Everything that's turned on is running" : "Everything's running", rest: `${list}.${off}` };
 }
 
 // Home, from Kiln's own answers: one sentence about what matters with its action, then a way to
@@ -89,7 +89,8 @@ export function Home({ go, setUp }: { go: (page: string) => void; setUp: () => v
   const failing = down.find((d) => d.failing);
   const instances = all.filter((i) => !isDevProcess(i));
   const listed = projectSites(sites.data?.sites ?? []);
-  const well = wellText(setup?.web, services.data?.instances);
+  // Without PHP the notice says that Kiln isn't set up: not that all is well too.
+  const well = wellText(setup?.ready ? setup.web : undefined, services.data?.instances);
 
   return (
     <Page title="Home">

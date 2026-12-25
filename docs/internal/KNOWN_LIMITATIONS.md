@@ -69,5 +69,5 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 - No SQL queries, and no detail of a single request beyond its time and status.
 - Unlinking a site, unparking a folder and removing a proxy can't be undone from History: they are Kiln's own
-  records, not changes to the PC. Linking the folder again starts with the default PHP version and no other names.
+  records, not changes to the PC. Linking the folder again brings a site back without its HTTPS and other names.
 - The design gallery's screens are the drawings of November 2026, not the app. The dev harness shows the app.
