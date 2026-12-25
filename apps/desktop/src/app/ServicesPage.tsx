@@ -163,7 +163,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
             {copying ? "See the running copy" : "Move databases in…"}
           </Button>
           <Button variant="quiet" onClick={() => setOpen({ kind: "attach" })}>
-            Attach a server…
+            Connect to a server…
           </Button>
           <Button icon={<Add16Regular />} onClick={() => setOpen({ kind: "add" })}>
             Add a service
@@ -234,8 +234,8 @@ export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: s
   const ready = Number.isInteger(port) && port > 0 && port < 65536;
   return (
     <JobDialog
-      title="Attach a database server"
-      action="Attach"
+      title="Connect to a database server"
+      action="Connect"
       ready={ready}
       onClose={onClose}
       work={async () => {

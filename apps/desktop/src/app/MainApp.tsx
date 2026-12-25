@@ -18,6 +18,7 @@ import { Sidebar, type NavItem } from "../components/Sidebar";
 import { Dot } from "../components/Status";
 import { TitleBar } from "../components/TitleBar";
 import { closeNoticeRead, isDevProcess, setTray, windowAction, type DaemonState, type ServicesList, type SitesList, call, settingsGet, type SetupStatus } from "./api";
+import { GoTo, useEntries } from "./GoTo";
 import { Home } from "./Home";
 import { Onboarding } from "./Onboarding";
 import { useDaemon, useRead } from "./hooks";
@@ -97,6 +98,7 @@ function Main() {
   // `?page=` opens on a page: the dev harness uses it (dev.html); the app has no query.
   const [page, setPage] = useState(() => new URLSearchParams(location.search).get("page") ?? "home");
   const [firstClose, setFirstClose] = useState(false);
+  const [goingTo, setGoingTo] = useState(false);
   const [onboarding, setOnboarding] = useState(false);
   const [askedSetUp, setAskedSetUp] = useState(false);
   const daemon = useDaemon();
@@ -133,6 +135,17 @@ function Main() {
     return () => stop?.();
   }, []);
 
+  // Ctrl+K anywhere, but not over a dialog that is asking something.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "k") return;
+      e.preventDefault();
+      if (!document.querySelector('dialog[open], [aria-modal="true"]')) setGoingTo(true);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
   // The Services entry flags services; a site's processes show on its page (ADR 0092 §4).
   const down = services.data?.instances.some((i) => i.enabled && !i.running && !isDevProcess(i)) ?? false;
   const unreadCount = useUnread(page === "notifications");
@@ -148,9 +161,11 @@ function Main() {
     { id: "notifications", label: "Notifications", icon: <Alert20Regular />, detail: unreadCount ? String(unreadCount) : undefined },
   ];
 
+  const entries = useEntries(sites.data, services.data, [...pages, { id: "settings", label: "Settings" }], setPage);
+
   return (
     <div className="backdrop relative grid h-screen w-screen grid-rows-[44px_1fr] overflow-hidden">
-      <TitleBar onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
+      <TitleBar onGoTo={() => setGoingTo(true)} onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
       <div className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
         <Sidebar
           items={pages}
@@ -175,6 +190,8 @@ function Main() {
           <Screen key={page} page={page} go={setPage} setUp={() => setOnboarding(true)} />
         </div>
       </div>
+
+      <GoTo open={goingTo} onClose={() => setGoingTo(false)} entries={entries} />
 
       {onboarding && (
         <Onboarding

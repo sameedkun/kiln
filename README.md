@@ -164,7 +164,7 @@ Good to know:
 - **Mail:** with Mailpit in use, everything the site sends lands in Mailpit instead of a real
   inbox. Open it at `mailpit.test`.
 - **A database server you already have** (Herd's, XAMPP's, a Windows service) can be used too:
-  **Attach a server…**. Kiln never starts, stops or changes it.
+  **Connect to a server…**. Kiln never starts, stops or changes it.
 - **Snapshots:** a database service's **Snapshots** tab keeps copies to roll back to. In
   Settings, Kiln can also take one before risky steps, or every day. They're on this PC, so
   they don't replace a backup.

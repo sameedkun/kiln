@@ -38,7 +38,7 @@ Worktrees come before Herd's sites only if agents turn out to matter more to the
 
 ## 4. The app, finished
 
-- [ ] "Go to…" (Ctrl+K) works; today it is drawn and does nothing
+- [x] "Go to…" (Ctrl+K) finds pages, sites and services, and starts, stops and opens them
 - [x] A dialog whose command failed stays open, with what was typed
 - [ ] Loading, empty and error states the same on every page
 - [ ] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
