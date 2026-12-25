@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -326,7 +326,7 @@ describe("a site's dev processes (ADR 0060)", () => {
       ],
     });
     await userEvent.click(screen.getByRole("tab", { name: "Requests" }));
-    expect(await screen.findByText("12.5 ms")).toBeTruthy();
+    expect(await screen.findByText("21 requests: half answered within 12.5 ms, 95 in 100 within 240 ms.")).toBeTruthy();
     expect(screen.getByText("GET /reports?year=2026")).toBeTruthy();
     expect(asked.find((a) => a.key === "requests.get")?.args).toMatchObject({ host: "shop.test" });
   });
@@ -387,8 +387,8 @@ describe("a service's page (ADR 0068)", () => {
   });
 });
 
-describe("a site at a glance (P4C-05)", () => {
-  it("shows the day's requests by hour, the branch, and what it uses", async () => {
+describe("a site's page (ADR 0103)", () => {
+  it("starts with how it runs, says its requests in a line, and keeps the chart on Requests", async () => {
     const site = {
       host: "shop.test",
       url: "https://shop.test:8443",
@@ -421,29 +421,40 @@ describe("a site at a glance (P4C-05)", () => {
       sites: [
         {
           host,
-          count: 7,
-          failures: 1,
+          // More than the day's: its log goes back further.
+          count: 1900,
+          failures: 4,
           median_ms: 12.5,
           p95_ms: 240,
           since: 1794570330,
           slowest: [],
           hours,
           failing_hours: hours.map((_, i) => (i === 20 ? 1 : 0)),
-          statuses: { "2xx": 5, "3xx": 0, "4xx": 1, "5xx": 1 },
+          statuses: { "2xx": 1895, "3xx": 0, "4xx": 1, "5xx": 4 },
         },
       ],
     });
-    shell(<SitePage host="shop.test" go={() => {}} />);
-    const glance = await screen.findByRole("region", { name: "At a glance" });
-    // Three reads answer in any order: wait for each.
-    await vi.waitFor(() => {
-      expect(glance.textContent).toContain("feature/checkout");
-      expect(glance.textContent).toContain("Requests today7");
-      expect(glance.textContent).toContain("1 of 1 running");
-    });
-    expect(glance.textContent).toContain("5 × 2xx · 1 × 4xx · 1 × 5xx");
-    expect(glance.textContent).toContain("Uses mysql-8.4 (mysql).");
-    expect(screen.getByText("3 h ago: 2 requests, 1 failed")).toBeTruthy();
+    const went: string[] = [];
+    shell(<SitePage host="shop.test" go={(page) => went.push(page)} />);
+    const runs = await screen.findByRole("region", { name: "How it runs" });
+    // Before everything else on the page.
+    expect(screen.getAllByRole("region")[0]).toBe(runs);
+    // The day's failures, not all the log's; the median says since when.
+    await vi.waitFor(() => expect(runs.textContent).toMatch(/7 in the last 24 hours, 1 failed\. Median 12\.5 ms since /));
+    expect(runs.textContent).toContain("PHP 8.4.27");
+    expect(screen.queryByText("3 h ago: 2 requests, 1 failed")).toBeNull();
+
+    // Its services once, each leading to its own page.
+    await userEvent.click(await screen.findByRole("button", { name: "mysql-8.4" }));
+    expect(went).toEqual(["service:mysql-8.4"]);
+    expect(screen.getAllByText(/mysql-8\.4/)).toHaveLength(1);
+
+    await userEvent.click(within(runs).getByRole("button", { name: "Show them" }));
+    const bar = (await screen.findByText("3 h ago: 2 requests, 1 failed")).closest("li")!;
+    // One of its two requests failed: half of the bar is red, not all of it.
+    expect((bar.querySelector("[data-bad]") as HTMLElement).style.height).toBe("50%");
+    expect(document.querySelectorAll("[data-bad]")).toHaveLength(1);
+    expect(screen.getByText(`${(1895).toLocaleString()} fine (2xx), 1 refused or not found (4xx), 4 failed (5xx)`)).toBeTruthy();
   });
 });
 
