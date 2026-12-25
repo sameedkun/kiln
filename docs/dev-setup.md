@@ -95,7 +95,8 @@ out as kilnd's jobs do (lines, a download's progress, a preview and its question
 real app is built. `http://localhost:1420/dev.html` is the user's third run (shopchan with an
 alias, MySQL 9.7, two queue workers and a scheduler); `?scenario=fresh` starts with nothing
 set up (onboarding opens), `&dns=on` with names without the hosts file, `&page=site:shopchan.test`
-on a page. In the console, `kilnDev.world` is the fake state. The fake models what the pages
+on a page; `&delay=2000` makes every read slow, `&fail=sites.list` makes one fail, `&update` has newer
+versions out. In the console, `kilnDev.world` is the fake state. The fake models what the pages
 need, not Kiln: behaviour is still checked by unit tests and the Scenario.
 
 **The README's pictures** (`docs/images/`) are taken from that harness with `?scenario=demo`

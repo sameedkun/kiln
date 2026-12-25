@@ -43,7 +43,7 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
   if (page.startsWith("settings:")) return <Settings tab={page.slice(9)} setUp={setUp} go={go} />;
   switch (page) {
     case "home":
-      return <Home go={go} />;
+      return <Home go={go} setUp={setUp} />;
     case "sites":
       return <SitesPage go={go} />;
     case "services":

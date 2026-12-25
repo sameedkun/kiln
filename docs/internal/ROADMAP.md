@@ -9,7 +9,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
 | 2 | **Moving in** | databases done, in the terminal and the app; sites next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
 | 3 | **Parallel work**: worktrees and agents | done 2026-12-25, but for `kiln new` and `kiln init` holding the lock | two agents work on two branches with their own site and database, and neither can touch the main one |
-| 4 | **The app, finished** | after 3 | every finding of the design review is fixed or refused with a reason |
+| 4 | **The app, finished** | done 2026-12-26 ([ADR 0103](../adr/0103-the-app-finished.md)) | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
@@ -41,8 +41,10 @@ Worktrees come before Herd's sites only if agents turn out to matter more to the
 
 - [x] "Go to…" (Ctrl+K) finds pages, sites and services, and starts, stops and opens them
 - [x] A dialog whose command failed stays open, with what was typed
-- [ ] Loading, empty and error states the same on every page
-- [ ] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
+- [x] Loading, empty and error states the same on every page
+- [x] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
+- [x] Home in one sentence; Services, PHP, History, Doctor and the tray say things once, and truly
+- [x] The keyboard: Ctrl+1 to Ctrl+9, Enter in dialogs, arrows in groups, focus on a new page
 
 ## Needs the owner's decision
 

@@ -185,9 +185,9 @@ function world(scenario: Scenario, dns: boolean): World {
     shims: true,
     login: "app",
     history: [
-      { id: 14, at_ms: now - 600_000, state: "in effect", kind: "service_add", description: "Run scheduler-shopchan for D:\\Code\\shopchan" },
-      { id: 13, at_ms: now - 900_000, state: "in effect", kind: "hosts_block", description: "Point 3 name(s) under .test at this computer" },
-      { id: 12, at_ms: now - 3_600_000, state: "in effect", kind: "link", description: "Link shopchan.test" },
+      { id: 14, at_ms: now - 600_000, state: "in effect", kind: "project.env.keys", description: "D:\\Code\\shopchan\\.env: DB_CONNECTION, DB_HOST, DB_PORT, DB_DATABASE" },
+      { id: 13, at_ms: now - 900_000, state: "in effect", kind: "dns.hosts.block", description: "hosts file: shopchan.test, admin.shopchan.test, mailpit.test" },
+      { id: 12, at_ms: now - 3_600_000, state: "in effect", kind: "trust.ca.user", description: "trusted for your account: CN=Kiln Local Development CA" },
     ],
     notifications: [{ id: 1, at: now / 1000 - 120, kind: "mail", title: "Mail caught: Welcome to Shopchan", body: "From hello@shopchan.test to a@example.test, in mailpit-1" }],
   };
@@ -324,7 +324,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       question: "Apply this change? Windows asks for administrator approval.",
       apply: () => {
         w.hosts = want;
-        record("hosts_block", `Point ${want.length} name(s) under .test at this computer`);
+        record("dns.hosts.block", `hosts file: ${want.join(", ") || "Kiln's block removed"}`);
       },
     };
   };
@@ -371,7 +371,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         question: "Apply this change? Windows asks for administrator approval.",
         apply: () => {
           w.settings.wildcard_dns = on;
-          record("nrpt_rule", on ? "Answer every name under .test" : "Use the hosts file for .test again");
+          record("nrpt_rule", on ? "every .test name answered by Kiln (Windows name resolution policy)" : ".test names from the hosts file again (Kiln's rule removed)");
         },
       };
     }
@@ -387,7 +387,6 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         download: inProject ? undefined : { label: `Downloading ${kind}-${version}.zip`, total: 120 * 1_048_576 },
         apply: () => {
           w.instances.push(instance(name, kind, { version: version ?? "13.2.0", project, ports: kind === "vite" ? { http: 5173 } : {} }));
-          record("service_add", `Run ${name}${project ? ` for ${project}` : ""}`);
         },
       };
     }
@@ -422,7 +421,6 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
           if (!main) return;
           main.aliases = [...(main.aliases ?? []), { host, from: "kiln" }];
           w.sites.push(site(host, main.project, { source: "alias", alias_of: main.host, domain: true }));
-          record("domain", `Serve ${main.host} at ${host} too`);
         },
       };
     }
@@ -441,7 +439,6 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         lines: [{ type: "note", text: `Detected laravel: serving ${folder}\\public` }],
         apply: () => {
           w.sites.push(site(`${b}.test`, folder));
-          record("link", `Link ${b}.test`);
         },
       };
     }
@@ -450,6 +447,9 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     if (a === "web" && b === "start") return { lines: [{ type: "step", text: "Starting the web server" }], apply: () => (w.web.running = true) };
     if (a === "php" && b === "install") {
       return { download: { label: `Downloading php-${c}.zip`, total: 32 * 1_048_576 }, apply: () => (w.php = [...w.php, `${c}.1`]) };
+    }
+    if (a === "php" && b === "update") {
+      return { download: { label: "Downloading php-8.5.2.zip", total: 32 * 1_048_576 }, apply: () => (w.php = w.php.map((v) => (v === "8.5.1" ? "8.5.2" : v))) };
     }
     if (a === "composer" && b === "install") return { download: { label: "Downloading composer.phar", total: 3 * 1_048_576 }, apply: () => (w.composer = true) };
     if (a === "ca" && b === "init") return { lines: [{ type: "note", text: "Kiln's certificate authority is made." }], apply: () => (w.ca = { exists: true, trusted: false }) };
@@ -588,7 +588,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         { kind: "vite", name: "Vite", license: "", versions: [], ports: [], runs_in_project: true },
       ],
     }),
-    "services.updates": () => ({ instances: w.instances.filter((i) => !i.project).map((i) => ({ name: i.name, kind: i.kind, version: i.version, newer: null, previous: null })) }),
+    "services.updates": () => ({ instances: w.instances.filter((i) => !i.project).map((i) => ({ name: i.name, kind: i.kind, version: i.version, newer: query.has("update") && i.kind === "mysql" ? "9.7.9" : null, previous: i.kind === "redis" ? "8.10.1" : null })) }),
     "services.databases": ({ name }) => ({
       databases: find(String(name))?.external
         ? theirs.map((t) => ({ name: t.name, bytes: t.bytes, used_by: Object.keys(using).filter((h) => using[h] === t.name && !Object.values(held).flat().some((d) => d.used_by.includes(h))) }))
@@ -630,7 +630,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
     }),
-    "updates.check": () => ({ php: [], kiln: kilnUpdate(false) }),
+    "updates.check": () => ({ php: query.has("update") ? [{ version: w.php[0], newest: "8.5.2", update: w.php[0] !== "8.5.2" }] : [], kiln: kilnUpdate(false) }),
     "updates.kiln": () => ({ kiln: kilnUpdate(false) }),
     "updates.check_now": () => ({ kiln: kilnUpdate(true) }),
     "snapshots.settings": () => ({ auto: true, daily: false, keep: 10 }),

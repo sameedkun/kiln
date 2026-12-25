@@ -24,7 +24,7 @@ import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
 import { SiteQueries } from "./Queries";
 import { ReadState } from "./ReadState";
-import { framework, frameworkId } from "./SitesPage";
+import { framework, frameworkId, unlinkText } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
 import { SiteCheck } from "./SiteCheck";
 import { ConfigEditor } from "./ConfigEditor";
@@ -252,7 +252,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       {site.source === "link" && (
         <Button
           onClick={() =>
-            ask(`Unlink ${site.host}?`, `Kiln stops serving it. Its folder (${site.project}) stays as it is, and History can undo this.`, "Unlink", ["unlink", site.host], `Unlinked ${site.host}.`)
+            ask(`Unlink ${site.host}?`, unlinkText(site.project), "Unlink", ["unlink", site.host], `Unlinked ${site.host}.`)
           }
         >
           Unlink {site.host}

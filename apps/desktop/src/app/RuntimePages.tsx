@@ -1,5 +1,5 @@
 import { Add16Regular, ArrowSync16Regular, Delete16Regular, MoreHorizontal16Regular } from "@fluentui/react-icons";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Menu } from "../components/Menu";
@@ -7,6 +7,7 @@ import { Meter } from "../components/Meter";
 import { Page } from "../components/Page";
 import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Select } from "../components/Select";
+import { SettingRow } from "../components/SettingRow";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { Tag } from "../components/Tag";
@@ -15,10 +16,11 @@ import { useChanges } from "./Change";
 import { ConfigEditor } from "./ConfigEditor";
 import { fewNames, useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { mainSites, projectSites } from "./SitesPage";
 
 const minor = (version: string) => version.split(".").slice(0, 2).join(".");
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
-const cols = "minmax(170px,1fr) minmax(180px,1.4fr) 200px 40px";
+const cols = "minmax(170px,1fr) minmax(120px,1.4fr) 140px 32px";
 
 /** A download's progress from a job's `progress` lines (ADR 0055 §4). */
 export function useProgress() {
@@ -29,17 +31,26 @@ export function useProgress() {
   return { progress, onLine, clear: () => setProgress(null) };
 }
 
-export function ProgressLine({ progress }: { progress: ReturnType<typeof useProgress>["progress"] }) {
-  if (!progress) return null;
+type Progress = NonNullable<ReturnType<typeof useProgress>["progress"]>;
+
+function DownloadMeter({ progress }: { progress: Progress }) {
   return (
-    <div className="mt-4">
-      <Meter
-        label={progress.label}
-        value={progress.done}
-        max={progress.total ?? Math.max(progress.done, 1)}
-        display={progress.total ? `${mb(progress.done)} of ${mb(progress.total)}` : mb(progress.done)}
-      />
-    </div>
+    <Meter
+      label={progress.label}
+      value={progress.done}
+      max={progress.total ?? Math.max(progress.done, 1)}
+      display={progress.total ? `${mb(progress.done)} of ${mb(progress.total)}` : mb(progress.done)}
+    />
+  );
+}
+
+export function ProgressLine({ progress }: { progress: Progress | null }) {
+  return (
+    progress && (
+      <div className="mt-4">
+        <DownloadMeter progress={progress} />
+      </div>
+    )
   );
 }
 
@@ -135,7 +146,16 @@ export function PhpPage() {
   // php.ini edited whole (ADR 0089).
   const [editing, setEditing] = useState<string | null>(null);
   const shownFor = chosen ?? (php.data?.default ? minor(php.data.default) : versions[0] ? minor(versions[0].version) : null);
-  const usedBy = (version: string) => (sites.data?.sites ?? []).filter((s) => s.php?.version === version).map((s) => s.host);
+  // Which version is being updated: its own row shows how far it is.
+  const [updating, setUpdating] = useState<string | null>(null);
+  const update = async (version: string) => {
+    setUpdating(version);
+    await run(["php", "update", minor(version)], `PHP ${minor(version)} is up to date.`, onLine);
+    clear();
+    setUpdating(null);
+  };
+  // An alias is its site's other name, not another site.
+  const usedBy = (version: string) => mainSites(sites.data?.sites ?? []).filter((s) => s.php?.version === version).map((s) => s.host);
 
   return (
     <Page title="PHP" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
@@ -169,14 +189,7 @@ export function PhpPage() {
                           },
                         ]
                       : []),
-                    {
-                      label: "Update to its newest patch",
-                      icon: <ArrowSync16Regular />,
-                      onSelect: async () => {
-                        await run(["php", "update", minor(v.version)], `PHP ${minor(v.version)} is up to date.`, onLine);
-                        clear();
-                      },
-                    },
+                    ...(updating ? [] : [{ label: "Update to its newest patch", icon: <ArrowSync16Regular />, onSelect: () => void update(v.version) }]),
                     {
                       label: "Remove…",
                       icon: <Delete16Regular />,
@@ -202,26 +215,36 @@ export function PhpPage() {
                     <Tag>default</Tag>
                   </span>
                 )}
-                {newest(v.version) && (
-                  <span className="ml-2">
-                    <Tag>{newest(v.version)} available</Tag>
-                  </span>
-                )}
                 {v.xdebug && (
                   <span className="ml-2">
                     <Tag>Xdebug</Tag>
                   </span>
                 )}
               </RowName>
-              <Detail title={users.join(", ")}>{users.length ? `used by ${fewNames(users)}` : "no site uses it"}</Detail>
-              <span className="flex justify-end">{v.installed ? <Status state="running" label="Installed" /> : <Status state="attention" label="Missing on disk" />}</span>
+              {updating === v.version ? (
+                <span className="py-1">{progress ? <DownloadMeter progress={progress} /> : <Status state="busy" />}</span>
+              ) : (
+                <Detail truncate title={users.join(", ")}>
+                  {users.length ? `used by ${fewNames(users)}` : "no site uses it"}
+                </Detail>
+              )}
+              <span className="flex justify-end">
+                {!v.installed ? (
+                  <Status state="attention" label="Missing on disk" />
+                ) : (
+                  newest(v.version) && (
+                    <Button size="sm" disabled={updating !== null} onClick={() => void update(v.version)}>
+                      {updating === v.version ? "Updating…" : `Update to ${newest(v.version)}`}
+                    </Button>
+                  )
+                )}
+              </span>
             </Row>
           );
         })}
       </Section>
       {versions.some((v) => v.xdebug) && <XdebugSection />}
       {editing && <ConfigEditor target={editing} onClose={() => setEditing(null)} />}
-      <ProgressLine progress={progress} />
       {shownFor && <Extensions php={shownFor} lines={[...new Set(versions.map((v) => minor(v.version)))]} onChoose={setChosen} />}
       {installing && (
         <InstallDialog
@@ -251,31 +274,33 @@ function XdebugSection() {
   const status = useRead<XdebugStatus>("xdebug.status");
   const { run } = useChanges();
   const s = status.data;
-  const words: Record<string, string> = {
-    debug: "Step through code in your editor (127.0.0.1:9003)",
-    profile: "A cachegrind profile per request, for QCacheGrind or PhpStorm",
-    trace: "Every function call, to a trace file",
+  const code = (text: string) => <code className="font-mono text-xs text-text">{text}</code>;
+  const words: Record<string, [string, ReactNode]> = {
+    debug: ["Step through code", <>In your editor, on 127.0.0.1:9003. Your browser's Xdebug helper starts it (its {code("XDEBUG_SESSION")} cookie).</>],
+    profile: ["Profile requests", <>A cachegrind file for each request with {code("?XDEBUG_TRIGGER=1")}, or a cookie of that name, for QCacheGrind or PhpStorm.</>],
+    trace: ["Trace requests", <>Every function call of such a request, in a file.</>],
   };
   return (
-    <Section title="Debugging" meta="Xdebug on demand" action={s && s.files.length > 0 ? <Button size="sm" onClick={() => run(["php", "xdebug", "clear"], "Deleted the profiles and traces.")}>Clear files</Button> : undefined}>
-      <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">
-        A request with an Xdebug trigger goes to a debug worker; every other request stays on the fast workers. The{" "}
-        <code className="font-mono text-xs text-text">XDEBUG_SESSION</code> cookie (your browser's Xdebug helper) starts step debugging;{" "}
-        <code className="font-mono text-xs text-text">XDEBUG_TRIGGER</code> (a cookie, or <code className="font-mono text-xs text-text">?XDEBUG_TRIGGER=1</code>) starts everything on below.
-        Coverage needs nothing here: a Commands-tab run with <code className="font-mono text-xs text-text">--coverage</code> loads Xdebug for itself.
-      </li>
+    <Section title="Debugging" meta="with Xdebug, only for requests that ask for it" action={s && s.files.length > 0 ? <Button size="sm" onClick={() => run(["php", "xdebug", "clear"], "Deleted the profiles and traces.")}>Clear files</Button> : undefined}>
       {s &&
         ["debug", "profile", "trace"].map((mode) => (
-          <li key={mode} className="flex items-center gap-4 border-b border-line px-1 py-3">
-            <span className="flex-1 text-[13px]">{words[mode]}</span>
-            <Switch
-              label={mode}
-              checked={s.modes.includes(mode)}
-              disabled={s.modes.length === 1 && s.modes.includes(mode)}
-              onChange={(on) => run(["php", "xdebug", "mode", toggledModes(s.modes, mode, on).join(",")], `The debug worker runs ${toggledModes(s.modes, mode, on).join(", ")} now.`)}
-            />
-          </li>
+          <SettingRow
+            key={mode}
+            title={words[mode][0]}
+            control={
+              <Switch
+                hideLabel
+                label={words[mode][0]}
+                checked={s.modes.includes(mode)}
+                disabled={s.modes.length === 1 && s.modes.includes(mode)}
+                onChange={(on) => run(["php", "xdebug", "mode", toggledModes(s.modes, mode, on).join(",")], `The debug worker runs ${toggledModes(s.modes, mode, on).join(", ")} now.`)}
+              />
+            }
+          >
+            {words[mode][1]}
+          </SettingRow>
         ))}
+      <li className="border-b border-line px-1 py-3 text-xs text-text-2">Test coverage needs none of this: a run with --coverage on a site's Commands tab loads Xdebug itself.</li>
       {s && (s.modes.includes("profile") || s.modes.includes("trace") || s.files.length > 0) && (
         <li className="border-b border-line px-1 py-3 text-xs text-text-2">
           <span className="block break-all font-mono">{s.output_dir}</span>
@@ -339,7 +364,7 @@ export function NodePage() {
   const { run, ask } = useChanges();
   const [installing, setInstalling] = useState(false);
   const versions = node.data?.versions ?? [];
-  const usedBy = (version: string) => (sites.data?.sites ?? []).filter((s) => !s.tool && s.node.version === version).map((s) => s.host);
+  const usedBy = (version: string) => projectSites(sites.data?.sites ?? []).filter((s) => s.node.version === version).map((s) => s.host);
   return (
     <Page title="Node" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
       <Section title="Versions" meta="from nodejs.org, signatures checked; a project picks one with .nvmrc, .node-version or kiln.toml">
@@ -384,10 +409,10 @@ export function NodePage() {
                   </span>
                 )}
               </RowName>
-              <Detail>{users.length ? `runs ${users.join(", ")}` : "no site runs it"}</Detail>
-              <span className="flex justify-end">
-                <Status state="running" label="Installed" />
-              </span>
+              <Detail truncate title={users.join(", ")}>
+                {users.length ? `used by ${fewNames(users)}` : "no site uses it"}
+              </Detail>
+              <span />
             </Row>
           );
         })}
