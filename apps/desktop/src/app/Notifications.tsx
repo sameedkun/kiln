@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button } from "../components/Button";
 import { Page } from "../components/Page";
-import { Row, Section } from "../components/Rows";
+import { Empty, Row, Section } from "../components/Rows";
 import { Tag } from "../components/Tag";
 import { call, message, onEvent } from "./api";
+import { ReadState } from "./ReadState";
 
 /** One of kilnd's notifications (ADR 0087 §1). */
 export interface Notice {
@@ -49,25 +50,33 @@ export function ago(at: number, now = Date.now() / 1000): string {
 
 const kindWord: Record<string, string> = { mail: "Mail", process: "Process", job: "Job" };
 
+const none: Notice[] = [];
+
 /** The newest notifications, kept fresh as kilnd sends them. */
 export function useNotices() {
-  const [notices, setNotices] = useState<Notice[]>([]);
+  const [data, setData] = useState<Notice[]>();
   const [error, setError] = useState<string>();
+  const [loading, setLoading] = useState(true);
   const load = useCallback(() => {
     call<{ notifications: Notice[] }>("notifications.list")
       .then((r) => {
-        setNotices(r.notifications);
+        setData(r.notifications);
         setError(undefined);
       })
-      .catch((e) => setError(message(e)));
+      .catch((e) => setError(message(e)))
+      .finally(() => setLoading(false));
   }, []);
+  const reload = useCallback(() => {
+    setLoading(true);
+    load();
+  }, [load]);
   useEffect(() => {
     load();
     let stop: (() => void) | undefined;
     onEvent((note) => note.method === "notification" && load()).then((u) => (stop = u));
     return () => stop?.();
   }, [load]);
-  return { notices, error, reload: load };
+  return { notices: data ?? none, data, error, loading, reload };
 }
 
 /** The sidebar's count of unread notifications. */
@@ -85,7 +94,8 @@ export function useUnread(open: boolean): number {
 
 // Notifications (ADR 0087 §3): mail caught, a program that failed, a long job done.
 export function NotificationsPage() {
-  const { notices, error, reload } = useNotices();
+  const read = useNotices();
+  const { notices, reload } = read;
   return (
     <Page
       title="Notifications"
@@ -100,8 +110,10 @@ export function NotificationsPage() {
       <p className="m-0 max-w-[68ch] px-1 text-[13px] text-text-2">
         Mail Mailpit caught, a dev process that failed, and a long job when it ends. Kiln keeps the newest 50; Windows shows each too unless it's turned off in Settings.
       </p>
-      {error && <p className="m-0 px-1 text-[13px] text-text-2">{error}</p>}
-      <Section title="Newest first" meta={notices.length ? String(notices.length) : "none yet"}>
+      <ReadState read={read} what="the notifications" />
+      {read.data && (
+      <Section title="Newest first" meta={notices.length ? String(notices.length) : undefined}>
+        {notices.length === 0 && <Empty>None yet.</Empty>}
         {notices.map((n) => (
           <Row key={n.id} columns="64px 1fr 90px">
             <Tag>{kindWord[n.kind] ?? n.kind}</Tag>
@@ -113,6 +125,7 @@ export function NotificationsPage() {
           </Row>
         ))}
       </Section>
+      )}
     </Page>
   );
 }

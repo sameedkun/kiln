@@ -5,6 +5,7 @@ import { Select } from "../components/Select";
 import { call, message } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 /** Unsaved edits by target, for the session: a save the check refuses can be fixed and tried again. */
 const drafts = new Map<string, string>();
@@ -81,7 +82,7 @@ export function ConfigEditor({ target, onClose }: { target: string; onClose: () 
         </>
       }
     >
-      {file.error && <p className="m-0 mb-3 text-[13px] text-bad">{file.error}</p>}
+      <ReadState read={file} what={label} />
       {file.data && <p className="m-0 mb-2 break-all font-mono text-xs text-text-3">{file.data.path}</p>}
       <textarea
         aria-label={label}
@@ -92,7 +93,11 @@ export function ConfigEditor({ target, onClose }: { target: string; onClose: () 
         className="w-full rounded-lg border border-line bg-transparent p-2.5 font-mono text-xs leading-[18px] text-text outline-none focus:border-ember"
       />
       <p className="m-0 mt-2 text-xs text-text-2">Kiln checks it before saving{target.startsWith("service:") ? " (the service restarts, and goes back to the old file if it won't start)" : ""}, and keeps the old version as a backup.</p>
-      {error && <p className="m-0 mt-2 text-[13px] text-bad">{error}</p>}
+      {error && (
+        <p role="alert" className="m-0 mt-2 text-[13px] text-text">
+          {error}
+        </p>
+      )}
       {file.data && file.data.backups.length > 0 && (
         <div className="mt-4 flex flex-wrap items-end gap-3 border-t border-line pt-4">
           <Select

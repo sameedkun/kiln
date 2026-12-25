@@ -1,5 +1,5 @@
 import { Add16Regular, ArrowSync16Regular, Delete16Regular, MoreHorizontal16Regular } from "@fluentui/react-icons";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Menu } from "../components/Menu";
@@ -14,6 +14,7 @@ import { call, message, type JobEvent, type NodeAvailable, type NodeList, type P
 import { useChanges } from "./Change";
 import { ConfigEditor } from "./ConfigEditor";
 import { fewNames, useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 const minor = (version: string) => version.split(".").slice(0, 2).join(".");
 const mb = (bytes: number) => `${(bytes / 1_048_576).toFixed(1)} MB`;
@@ -56,11 +57,22 @@ function InstallDialog({ what, load, args, note, onClose }: { what: string; load
   const [offers, setOffers] = useState<Offer[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  // Once, when the dialog opens: it asks the network.
+  // Once, when the dialog opens, and when asked again: it asks the network.
   const [first] = useState(() => load);
-  useEffect(() => {
-    first().then(setOffers, (e) => setError(message(e)));
+  const [asking, setAsking] = useState(true);
+  const ask = useCallback(() => {
+    setAsking(true);
+    first()
+      .then(
+        (found) => {
+          setOffers(found);
+          setError(null);
+        },
+        (e) => setError(message(e)),
+      )
+      .finally(() => setAsking(false));
   }, [first]);
+  useEffect(ask, [ask]);
   return (
     <Dialog
       open
@@ -74,8 +86,7 @@ function InstallDialog({ what, load, args, note, onClose }: { what: string; load
       }
     >
       {note && <p className="mt-0">{note}</p>}
-      {!offers && !error && <p className="m-0">Asking what's available…</p>}
-      {error && <p className="m-0 text-text">{error}</p>}
+      <ReadState read={{ data: offers ?? undefined, error: error ?? undefined, loading: asking, reload: ask }} what={`which versions of ${what} there are`} />
       {offers && (
         <ul className="m-0 max-h-[360px] list-none overflow-auto p-0">
           {offers.map((o) => (
@@ -128,8 +139,8 @@ export function PhpPage() {
 
   return (
     <Page title="PHP" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
-      {php.error && <p className="text-[13px] text-bad">{php.error}</p>}
       <Section title="Versions" meta="Kiln's own builds; a site uses the default unless it picks one">
+        <ReadState as="li" read={php} what="which PHP versions there are" />
         {php.data && versions.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No PHP yet: "Install a version" above.</li>}
         {versions.map((v) => {
           const isDefault = php.data?.default === v.version;
@@ -291,7 +302,7 @@ function Extensions({ php, lines, onChoose }: { php: string; lines: string[]; on
       meta="a change restarts that version's workers; History can undo it"
       action={lines.length > 1 ? <Select label="PHP version" hideLabel value={php} onChange={(e) => onChoose(e.target.value)} options={lines.map((l) => ({ value: l, label: `PHP ${l}` }))} /> : undefined}
     >
-      {ext.error && <li className="px-1 py-4 text-[13px] text-bad">{ext.error}</li>}
+      <ReadState as="li" read={ext} what={`PHP ${php}'s extensions`} />
       {ext.data?.static_build && <li className="px-1 py-4 text-[13px] text-text-2">This build has its extensions compiled in: they can't be turned on or off.</li>}
       {ext.data && ext.data.toggles.length > 0 && (
         <li className="grid grid-cols-3 gap-x-10 gap-y-3 border-b border-line px-1 py-4">
@@ -331,8 +342,8 @@ export function NodePage() {
   const usedBy = (version: string) => (sites.data?.sites ?? []).filter((s) => !s.tool && s.node.version === version).map((s) => s.host);
   return (
     <Page title="Node" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
-      {node.error && <p className="text-[13px] text-bad">{node.error}</p>}
       <Section title="Versions" meta="from nodejs.org, signatures checked; a project picks one with .nvmrc, .node-version or kiln.toml">
+        <ReadState as="li" read={node} what="which Node versions there are" />
         {node.data && versions.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No Node yet: "Install a version" above.</li>}
         {versions.map((v) => {
           const isDefault = node.data?.default === v.version;

@@ -15,6 +15,7 @@ import { ConfigEditor } from "./ConfigEditor";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
 import { LogPanel } from "./LogsPage";
+import { ReadState } from "./ReadState";
 import { databaseName, DumpDialog, JobDialog, PortsDialog, RemoveDialog, RestoreDialog, WireDialog } from "./ServicesPage";
 
 /** Bytes as people read them: "0 B", "46.0 MB". */
@@ -56,7 +57,13 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
       </Page>
     );
   }
-  if (!i) return <Page title={name} leading={back}>{null}</Page>;
+  if (!i) {
+    return (
+      <Page title={name} leading={back}>
+        <ReadState read={services} what={name} />
+      </Page>
+    );
+  }
 
   const state = serviceState(i);
   const running = state === "running";
@@ -229,7 +236,7 @@ function ServiceDatabasesTab({
   return (
     <>
       <form
-        className="mb-5 flex items-end gap-3"
+        className="mb-5"
         onSubmit={async (e) => {
           e.preventDefault();
           if (!valid) return;
@@ -239,13 +246,22 @@ function ServiceDatabasesTab({
           list.reload();
         }}
       >
-        <TextField label="New database" className="w-[260px]" placeholder="shop" value={name} onChange={(e) => setName(e.target.value)} error={name && !valid ? "Letters, digits, _ $ and -." : undefined} />
-        <Button type="submit" variant="ink" disabled={!valid || busy}>
-          {busy ? "Creating…" : "Create"}
-        </Button>
+        <TextField
+          label="New database"
+          className="w-[360px]"
+          placeholder="shop"
+          value={name}
+          onChange={(e) => setName(e.target.value)}
+          error={name && !valid ? "Letters, digits, _ $ and -." : undefined}
+          addon={
+            <Button type="submit" variant="ink" disabled={!valid || busy}>
+              {busy ? "Creating…" : "Create"}
+            </Button>
+          }
+        />
       </form>
-      {list.error && <p className="m-0 text-[13px] text-bad">{list.error}</p>}
       <Section title="Databases" meta={list.data ? `${list.data.databases.length} · ${size(total)}` : undefined}>
+        <ReadState as="li" read={list} what={`${i.name}'s databases`} />
         {list.data && list.data.databases.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">None yet besides the server's own.</li>}
         {list.data?.databases.map((d) => (
           <Row
@@ -325,6 +341,7 @@ function ServiceSnapshots({ instance: i, running }: { instance: Instance; runnin
         <p className="mb-5 mt-0 px-1 text-[13px] text-text-2">Start {i.name} to take a snapshot; rolling back needs it running too.</p>
       )}
     <Section title="Snapshots" meta={list.data ? `${all.length} · kept by Kiln` : undefined}>
+      <ReadState as="li" read={list} what="its snapshots" />
       {list.data && all.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">None yet: a snapshot keeps a database as it is, to roll back to after a migration or a test that went wrong.</li>}
       {all.map((s) => {
         const at = s.file.slice(s.database.length + 2, s.database.length + 17);
@@ -376,7 +393,7 @@ function ServiceLog({ name }: { name: string }) {
   const mine = (sources.data?.sources ?? []).filter((s) => s.id === `service:${name}` || s.id.startsWith(`service:${name}/`));
   const [chosen, setChosen] = useState<string | null>(null);
   const log = mine.find((s) => s.id === chosen) ?? mine[0];
-  if (!sources.data) return null;
+  if (!sources.data) return <ReadState read={sources} what="its logs" />;
   if (!log) return <p className="m-0 px-1 text-[13px] text-text-2">{name} has no log Kiln knows of.</p>;
   return (
     <div>

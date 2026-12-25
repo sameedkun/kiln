@@ -6,6 +6,8 @@ export interface NavItem {
   icon: ReactNode;
   /** Quiet detail on the right: a count or versions. */
   detail?: string;
+  /** The keys that open it, such as "Ctrl+1". */
+  keys?: string;
   /** Something on this page needs the user: an amber dot. */
   attention?: boolean;
   /** Starts a new group with a divider above it. */
@@ -44,6 +46,8 @@ export function Sidebar({
         <button
           type="button"
           aria-current={selected ? "page" : undefined}
+          aria-keyshortcuts={it.keys?.replace("Ctrl", "Control")}
+          title={it.keys}
           onClick={() => onSelect(it.id)}
           className={`relative z-[1] flex h-[34px] w-full items-center gap-2.5 rounded-item px-2.5 text-left text-[13.5px] font-medium ${
             selected
@@ -52,7 +56,7 @@ export function Sidebar({
           }`}
         >
           {it.icon}
-          <span className="flex-1">{it.label}</span>
+          <span className="flex-1">{it.label}</span>{" "}
           {it.attention ? (
             <span className="size-[7px] rounded-full bg-warn" role="img" aria-label="needs attention" />
           ) : (

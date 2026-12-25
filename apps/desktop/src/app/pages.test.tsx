@@ -572,7 +572,7 @@ describe("a site's Git (ADR 0075)", () => {
     });
     shell(<SitePage host="shop.test" go={() => {}} />);
     const git = await screen.findByRole("region", { name: "Git" });
-    expect(git.textContent).toContain("uncommitted changes");
+    await vi.waitFor(() => expect(git.textContent).toContain("uncommitted changes"));
     expect(git.textContent).toContain("feature-checkout.shop.test");
     await userEvent.selectOptions(screen.getByLabelText("Branch"), "feature/checkout");
     expect((screen.getByRole("button", { name: "Switch" }) as HTMLButtonElement).disabled).toBe(true);
@@ -890,7 +890,7 @@ describe("Notifications (ADR 0087)", () => {
     expect(screen.getByText("queue-shop failed")).toBeTruthy();
     expect(screen.getByText("10 min ago")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Clear" }));
-    expect(await screen.findByText("none yet")).toBeTruthy();
+    expect(await screen.findByText("None yet.")).toBeTruthy();
   });
 });
 

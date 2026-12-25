@@ -58,6 +58,24 @@ test("the set-up: each step passes, and the keyboard can't leave it", async ({ p
   }
 });
 
+test("a read that fails says so with a way on, and a page starts at its heading", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${HARNESS}/dev.html?scenario=demo&dns=on&page=home&fail=sites.list`);
+  await expect(page.getByText(/Couldn't read your sites/)).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+  const { violations, unexplained } = await scan(page);
+  expect(violations).toEqual([]);
+  expect(unexplained).toEqual([]);
+
+  // By its keys, and by "Go to…", whose dialog must not take focus back.
+  await page.keyboard.press("Control+4");
+  await expect(page.getByRole("heading", { name: "PHP", level: 1 })).toBeFocused();
+  await page.keyboard.press("Control+k");
+  await page.keyboard.type("history");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "History", level: 1 })).toBeFocused();
+});
+
 test("nothing runs out of the smallest window", async ({ page }) => {
   // The window's own minimum (ADR 0051).
   await page.setViewportSize({ width: 880, height: 560 });

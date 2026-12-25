@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
 // A modal dialog on the browser's own <dialog>: it keeps focus inside, Esc closes it, and
-// focus returns to what opened it.
+// focus returns to what opened it. Enter in a field presses its main ("ink") button, unless that
+// is disabled: the browser's own rule for a form.
 export function Dialog({
   open,
   onClose,
@@ -50,6 +51,7 @@ export function Dialog({
         wide ? "w-[min(640px,calc(100%-48px))]" : "w-[min(460px,calc(100%-48px))]"
       }`}
     >
+      <form noValidate onSubmit={(e) => e.preventDefault()}>
       <div className="px-6 pb-5 pt-[22px]">
         <h2 id={titleId} className="m-0 mb-2.5 text-lg leading-7 font-semibold tracking-[-.015em]">
           {title}
@@ -57,6 +59,7 @@ export function Dialog({
         <div className="text-sm text-text-2">{children}</div>
       </div>
       {footer && <div className="flex justify-end gap-2 px-6 pb-[22px]">{footer}</div>}
+      </form>
     </dialog>
   );
 }
