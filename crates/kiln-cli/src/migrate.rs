@@ -115,6 +115,39 @@ pub(crate) fn forget(to: &str, database: &str) {
     }
 }
 
+/// Whether `database` on Kiln's `to` is a copy of Kiln's that never finished, for the app: the next
+/// copy of that name replaces it, so it isn't in the way.
+pub(crate) fn unfinished(to: &str, database: &str) -> bool {
+    folder().is_ok_and(|dir| Note::path(&dir, to, database).exists())
+}
+
+/// The names `--as` gives the copies: `--as <name>` for the one database named, or
+/// `--as <database>=<name>`, as often as needed.
+fn renames(names: &[String], given: &[String]) -> Result<BTreeMap<String, String>, String> {
+    let mut all = BTreeMap::new();
+    for text in given {
+        // The copy's name can't have a `=` in it, so the last one ends the database's.
+        let (database, name) = match (text.rsplit_once('='), names) {
+            (Some((database, name)), _) => (database, name),
+            (None, [one]) => (one.as_str(), text.as_str()),
+            (None, _) => {
+                return Err(format!(
+                    "--as {text} names the copy of one database: name that database too, or write --as <database>={text}"
+                ));
+            }
+        };
+        if !names.is_empty() && !names.iter().any(|n| n == database) {
+            return Err(format!(
+                "--as {text}: {database} isn't one of the databases to copy"
+            ));
+        }
+        if all.insert(database.to_owned(), name.to_owned()).is_some() {
+            return Err(format!("--as gives {database} two names"));
+        }
+    }
+    Ok(all)
+}
+
 /// One database to copy, and what was found out about it.
 struct Item {
     database: Database,
@@ -125,6 +158,50 @@ struct Item {
     fit: Fit,
 }
 
+impl Item {
+    /// Where its copy is, for the app: `waiting`, `reading`, `loading`, `checking`, then what
+    /// [`say_outcome`] reports.
+    fn reached(&self, state: &str) {
+        crate::out::item(&json!({
+            "database": self.database.name,
+            "to": self.to,
+            "bytes": self.database.bytes,
+            "state": state,
+        }));
+    }
+
+    /// A step of its copy begins: the state for the app's row, the words for its log.
+    fn begins(&self, state: &str, words: &str) {
+        self.reached(state);
+        crate::out::step(words);
+    }
+
+    /// What the plan says of it, for the app.
+    fn plan(&self) -> Value {
+        let state = if !self.fit.blockers.is_empty() {
+            "blocked"
+        } else if self.target == Target::Unfinished {
+            "replaces"
+        } else {
+            "ready"
+        };
+        json!({
+            "database": self.database.name,
+            "to": self.to,
+            "bytes": self.database.bytes,
+            "tables": self.database.tables.len(),
+            "state": state,
+            "why": self.fit.blockers,
+            "notes": self.fit.notes,
+        })
+    }
+
+    /// The report of one that wasn't tried.
+    fn skipped(&self) -> Value {
+        json!({"database": self.database.name, "to": self.to, "state": "skipped", "why": self.fit.blockers})
+    }
+}
+
 /// How a copy ended.
 enum Outcome {
     Verified(Contents),
@@ -133,12 +210,12 @@ enum Outcome {
     Failed(String),
 }
 
-/// `kiln migrate databases <from> <to> [database…] [--as <name>]`.
+/// `kiln migrate databases <from> <to> [database…] [--as [database=]<name>]`.
 pub fn databases(
     from: &str,
     to: &str,
     names: &[String],
-    rename: Option<&str>,
+    rename: &[String],
     keep_dumps: bool,
     yes: bool,
 ) -> Result<(), String> {
@@ -146,9 +223,7 @@ pub fn databases(
         return Err("the two servers are the same one".into());
     }
     crate::external::refuse(to, "copy databases into")?;
-    if rename.is_some() && names.len() != 1 {
-        return Err("--as names the copy of one database: name that database too".into());
-    }
+    let rename = renames(names, rename)?;
     let (mut source, dest) = (Side::open(from)?, Side::open(to)?);
     let (source_is, dest_is) = (source.server()?, dest.server()?);
     let pair = plan::servers(&source_is, &dest_is);
@@ -162,12 +237,21 @@ pub fn databases(
     }
 
     let dir = folder()?;
-    let items = plan_items(&source, &dest, &dest_is, names, rename, &dir)?;
+    let items = plan_items(&source, &dest, &dest_is, names, &rename, &dir)?;
     if items.is_empty() {
         say!("{from} has no databases to copy.");
         return Ok(());
     }
     show_plan(&source, &source_is, &dest, &dest_is, &items, &pair);
+    // The plan is the answer when it stops here: at the question, or with nothing to copy.
+    crate::out::data(json!({
+        "from": from,
+        "to": to,
+        "source": source_is.name(),
+        "destination": dest_is.name(),
+        "notes": pair.notes,
+        "databases": items.iter().map(Item::plan).collect::<Vec<_>>(),
+    }));
     let (ready, blocked): (Vec<Item>, Vec<Item>) =
         items.into_iter().partition(|i| i.fit.blockers.is_empty());
     if ready.is_empty() {
@@ -186,20 +270,26 @@ pub fn databases(
     let mut report = Vec::new();
     let mut unwell = 0;
     for item in &ready {
+        item.reached("waiting");
+    }
+    for item in &blocked {
+        crate::out::item(&item.skipped());
+    }
+    for item in &ready {
         let outcome = copy(&source, &dest, item, &dir, keep_dumps);
         if !matches!(outcome, Outcome::Verified(_)) {
             unwell += 1;
         }
         let sites = users.get(&item.database.name).cloned().unwrap_or_default();
-        report.push(say_outcome(item, to, &outcome, &sites));
+        let ended = say_outcome(item, to, &outcome, &sites);
+        crate::out::item(&ended);
+        report.push(ended);
     }
     // One the user named and Kiln couldn't copy is a failure; one of "all of them" was said.
     if !names.is_empty() {
         unwell += blocked.len();
     }
-    report.extend(blocked.iter().map(|i| {
-        json!({"database": i.database.name, "to": i.to, "state": "skipped", "why": i.fit.blockers})
-    }));
+    report.extend(blocked.iter().map(Item::skipped));
     crate::out::data(json!({"from": from, "to": to, "databases": report}));
     if unwell > 0 {
         return Err(format!(
@@ -217,7 +307,7 @@ fn plan_items(
     dest: &Side,
     dest_is: &Server,
     names: &[String],
-    rename: Option<&str>,
+    rename: &BTreeMap<String, String>,
     dir: &Path,
 ) -> Result<Vec<Item>, String> {
     let list = |side: &Side| {
@@ -234,12 +324,20 @@ fn plan_items(
             source.name()
         ));
     }
+    if let Some(unknown) = rename.keys().find(|n| !there.contains(n)) {
+        return Err(format!(
+            "--as names {unknown}, which {} doesn't have",
+            source.name()
+        ));
+    }
     let taken: BTreeSet<String> = list(dest)?.iter().map(|n| n.to_lowercase()).collect();
     let wanted = if names.is_empty() { &there } else { names };
 
     let mut items = Vec::new();
+    // The names given out so far: servers here don't tell `Shop` from `shop`.
+    let mut given = BTreeSet::new();
     for name in wanted {
-        let to = rename.unwrap_or(name).to_owned();
+        let to = rename.get(name).unwrap_or(name).to_owned();
         let (database, defaults) = match source.endpoint().database(name) {
             Ok(found) => found,
             Err(e) => {
@@ -266,11 +364,16 @@ fn plan_items(
             Note::path(dir, dest.name(), &to).exists(),
         );
         if let Err(e) = crate::dump::strict_name(&to) {
-            fit.blockers.push(format!("{e}: pass --as <name>"));
+            fit.blockers
+                .push(format!("{e}, and copy it under another name (--as)"));
         } else if target == Target::Taken {
             fit.blockers.push(format!(
-                "{} already has a database called {to}, which Kiln won't replace: pass --as <name>, or drop it first",
+                "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",
                 dest.name()
+            ));
+        } else if fit.blockers.is_empty() && !given.insert(to.to_lowercase()) {
+            fit.blockers.push(format!(
+                "another of these databases is to be called {to} too: copy it under another name (--as)"
             ));
         }
         items.push(Item {
@@ -371,7 +474,7 @@ fn copy_through(
     let dest_engine = kiln_migrate::Engine::of_kind(&dest.record.kind).ok_or("not a database")?;
 
     // Before anything is made: a source that can't be dumped changes nothing.
-    crate::out::step(&format!("Reading {name}"));
+    item.begins("reading", &format!("Reading {name}"));
     dump_to(&from.dump(name)?, file, name, item.database.bytes)?;
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, f));
@@ -409,9 +512,9 @@ fn copy_through(
         }
         Err(e) => return Err(undo(dest, &item.to, note, &e)),
     }
-    crate::out::step(&format!("Loading {}", item.to));
-    let total = std::fs::metadata(file).map_or(0, |m| m.len());
     let label = format!("Loading {}", item.to);
+    item.begins("loading", &label);
+    let total = std::fs::metadata(file).map_or(0, |m| m.len());
     let dump = Counted::new(open().map_err(unreadable)?, &label, total);
     let result = to.load(&item.to).and_then(|client| {
         if engine.is_mysql_like() {
@@ -449,10 +552,11 @@ fn copy_through(
         );
     }
 
-    crate::out::step(&format!("Checking {}", item.to));
+    let label = format!("Checking {}", item.to);
+    item.begins("checking", &label);
     let copied = to
         .dump(&item.to)
-        .and_then(|launch| read_dump(&launch, dest_engine));
+        .and_then(|launch| read_dump(&launch, dest_engine, &label, total));
     Ok(match copied {
         Ok(copied) => {
             let mut differences = contents::differences(&loaded, &copied);
@@ -605,10 +709,12 @@ fn dump_to(launch: &Launch, file: &Path, name: &str, bytes: u64) -> Result<(), S
     let errors = errors_of(&mut child);
     let label = format!("Reading {name}");
     let mut last = 0;
+    // At most about one line per 2%, as a download's.
+    let every = (bytes / 50).max(4_194_304);
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         std::thread::sleep(Duration::from_millis(100));
         let now = std::fs::metadata(file).map_or(0, |m| m.len());
-        if crate::out::json() && now >= last + 4_194_304 {
+        if crate::out::json() && now >= last + every {
             last = now;
             // A dump and the space its tables take only roughly match.
             crate::out::progress(&label, now.min(bytes), Some(bytes.max(1)));
@@ -631,12 +737,19 @@ fn feed(client: &Launch, dump: &mut impl Read) -> Result<(), String> {
         .map_err(|e| format!("the dump couldn't be read to its end: {e}"))
 }
 
-/// Runs a dump tool and reads what it writes, without keeping it.
-fn read_dump(launch: &Launch, engine: kiln_migrate::Engine) -> Result<Contents, String> {
+/// Runs a dump tool and reads what it writes, without keeping it; `about` is how long it should
+/// be, to show how far it is.
+fn read_dump(
+    launch: &Launch,
+    engine: kiln_migrate::Engine,
+    label: &str,
+    about: u64,
+) -> Result<Contents, String> {
     let mut child = start(launch, Stdio::null(), Stdio::piped())?;
     let errors = errors_of(&mut child);
     let mut reader = contents::Reader::new(engine);
     let read = child.stdout.take().map_or(Ok(0), |out| {
+        let out = Counted::new(out, label, about);
         std::io::copy(&mut BufReader::with_capacity(1 << 20, out), &mut reader)
     });
     let _ = reader.flush();
@@ -677,7 +790,8 @@ impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let n = self.from.read(buf)?;
         self.done += n as u64;
-        (self.show)(self.done, Some(self.total));
+        // The total can be another dump's size, near this one's: never more than all of it.
+        (self.show)(self.done.min(self.total), Some(self.total));
         Ok(n)
     }
 }
@@ -933,6 +1047,26 @@ mod tests {
         assert_eq!(kind("postgres"), Some("postgres"));
         assert_eq!(kind("kiln-mysqld.exe"), None);
         assert_eq!(kind("nginx.exe"), None);
+    }
+
+    #[test]
+    fn a_copys_name_goes_with_its_database() {
+        let words = |all: &[&str]| all.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>();
+        let given = |names: &[&str], renamed: &[&str]| renames(&words(names), &words(renamed));
+        let one = BTreeMap::from([("shop".to_owned(), "shop2".to_owned())]);
+        assert_eq!(given(&["shop"], &["shop2"]), Ok(one.clone()));
+        assert_eq!(given(&["shop", "blog"], &["shop=shop2"]), Ok(one.clone()));
+        assert_eq!(given(&[], &["shop=shop2"]), Ok(one));
+        assert_eq!(given(&["shop"], &[]), Ok(BTreeMap::new()));
+        // A database may have a `=` in its name; a copy may not.
+        assert_eq!(
+            given(&["a=b"], &["a=b=c"]),
+            Ok(BTreeMap::from([("a=b".to_owned(), "c".to_owned())]))
+        );
+        assert!(given(&["shop", "blog"], &["shop2"]).is_err());
+        assert!(given(&[], &["shop2"]).is_err());
+        assert!(given(&["shop"], &["blog=b2"]).is_err());
+        assert!(given(&["shop"], &["shop=a", "shop=b"]).is_err());
     }
 
     #[test]

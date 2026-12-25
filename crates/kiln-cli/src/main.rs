@@ -468,9 +468,10 @@ enum MigrateAction {
         to: String,
         /// The databases (default: every one).
         names: Vec<String>,
-        /// Another name for the copy, of one database.
-        #[arg(long = "as", value_name = "NAME")]
-        rename: Option<String>,
+        /// Another name for the copy: --as shop2 for the one database named, or --as shop=shop2,
+        /// once for each.
+        #[arg(long = "as", value_name = "[DATABASE=]NAME")]
+        rename: Vec<String>,
         /// Keep the .sql files the copies were made from.
         #[arg(long)]
         keep_dumps: bool,
@@ -1789,7 +1790,7 @@ fn run_migrate(action: MigrateAction) -> Result<(), String> {
             rename,
             keep_dumps,
             yes,
-        } => migrate::databases(&from, &to, &names, rename.as_deref(), keep_dumps, yes),
+        } => migrate::databases(&from, &to, &names, &rename, keep_dumps, yes),
     }
 }
 

@@ -680,8 +680,9 @@ function WorktreeDialog({ site, branches, onClose }: { site: Site; branches: str
             disabled={!valid || busy}
             onClick={async () => {
               setBusy(true);
-              await run(["git", "worktree", "add", site.host, name, ...(isNew ? ["--new"] : [])], `The worktree of ${name} is served.`);
-              onClose();
+              const ok = await run(["git", "worktree", "add", site.host, name, ...(isNew ? ["--new"] : [])], `The worktree of ${name} is served.`);
+              setBusy(false);
+              if (ok) onClose();
             }}
           >
             {busy ? "Making…" : "Make it"}

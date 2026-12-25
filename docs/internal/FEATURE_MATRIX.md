@@ -27,8 +27,8 @@ Windows itself.
 | A server Kiln doesn't run | yes | `external.rs` | yes | ? |
 | **Databases** | | | | |
 | Snapshots, also before risky steps | yes: MySQL, MariaDB, PostgreSQL | `snapshot.rs` | yes | ? |
-| Moved from another server, and checked | yes, in the terminal | `migrate.rs`, `kiln-migrate` | a guide | ? |
-| Moved to a newer major version | yes, the same way | `migrate.rs` | yes | ? |
+| Moved from another server, and checked | yes, in the app and the terminal | `migrate.rs`, `kiln-migrate`, `Migrate.tsx` | a guide | ? |
+| Moved to a newer major version | yes, in the terminal | `migrate.rs` | yes | ? |
 | **Parallel work** | | | | |
 | A worktree as a site | part: checked out and served only | `git.rs` | yes | yes, as copies |
 | A database for each | no | | yes | yes |

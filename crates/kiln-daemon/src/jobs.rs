@@ -16,7 +16,8 @@ use serde_json::{Value, json};
 
 use crate::allow::Mode;
 
-/// A job keeps at most this many events; later ones are counted, not kept.
+/// A job keeps at most this many events. Past that, the oldest line that only said how far it was
+/// makes room for the next; without one, the next is counted, not kept.
 pub const MAX_EVENTS: usize = 1000;
 /// Finished jobs kept for `jobs.get` and `jobs.list`.
 pub const KEEP_JOBS: usize = 20;
@@ -312,8 +313,13 @@ impl Jobs {
         if let Some(job) = self.lock().1.iter_mut().find(|j| j.id == id) {
             if job.events.len() < MAX_EVENTS {
                 job.events.push(event);
-            } else {
-                job.dropped += 1;
+                return;
+            }
+            job.dropped += 1;
+            let passing = |e: &Value| matches!(e["type"].as_str(), Some("progress" | "step"));
+            if let Some(at) = job.events.iter().position(passing) {
+                job.events.remove(at);
+                job.events.push(event);
             }
         }
     }
@@ -442,6 +448,24 @@ mod tests {
         jobs.finish(run, json!({"ok": false}));
         assert!(jobs.stop(run).unwrap_err().contains("has ended"));
         assert!(jobs.stop_handle(run).is_none());
+    }
+
+    /// A long copy tells of its progress more than [`MAX_EVENTS`] times: whoever asks later
+    /// still sees which databases there are and where it is now.
+    #[test]
+    fn a_long_jobs_latest_progress_is_kept() {
+        let jobs = Jobs::default();
+        let id = jobs.add(vec!["migrate".into()], Mode::Apply, "now".into());
+        jobs.event(id, json!({"type": "item", "item": {"database": "shop"}}));
+        for done in 0..MAX_EVENTS * 2 {
+            jobs.event(id, json!({"type": "progress", "done": done}));
+        }
+        let got = jobs.get(id).unwrap();
+        let events = got["events"].as_array().unwrap();
+        assert_eq!(events.len(), MAX_EVENTS);
+        assert_eq!(events[0]["type"], "item");
+        assert_eq!(events[MAX_EVENTS - 1]["done"], MAX_EVENTS * 2 - 1);
+        assert_eq!(got["events_dropped"], MAX_EVENTS + 1);
     }
 
     #[test]

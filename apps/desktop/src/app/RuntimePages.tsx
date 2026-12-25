@@ -92,9 +92,9 @@ function InstallDialog({ what, load, args, note, onClose }: { what: string; load
                   disabled={o.installed || busy !== null}
                   onClick={async () => {
                     setBusy(o.version);
-                    await run(args(o), `Installed ${what} ${o.version}.`, onLine);
+                    const ok = await run(args(o), `Installed ${what} ${o.version}.`, onLine);
                     setBusy(null);
-                    onClose();
+                    if (ok) onClose();
                   }}
                 >
                   {busy === o.version ? "Installing…" : "Install"}

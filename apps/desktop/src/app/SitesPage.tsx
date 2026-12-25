@@ -333,8 +333,9 @@ function LinkDialog({ folder, onClose }: { folder: string; onClose: () => void }
             disabled={!valid || busy}
             onClick={async () => {
               setBusy(true);
-              await run(["link", valid!, "--path", folder, ...(secure ? ["--secure"] : [])], `Linked ${valid}.test.`);
-              onClose();
+              const ok = await run(["link", valid!, "--path", folder, ...(secure ? ["--secure"] : [])], `Linked ${valid}.test.`);
+              setBusy(false);
+              if (ok) onClose();
             }}
           >
             {busy ? "Linking…" : "Link"}
@@ -436,8 +437,9 @@ function ProxyDialog({ onClose }: { onClose: () => void }) {
             disabled={!validName || !validTarget || busy}
             onClick={async () => {
               setBusy(true);
-              await run(["proxy", validName!, validTarget!, ...(secure ? ["--secure"] : [])], `${validName}.test now goes to ${validTarget}.`);
-              onClose();
+              const ok = await run(["proxy", validName!, validTarget!, ...(secure ? ["--secure"] : [])], `${validName}.test now goes to ${validTarget}.`);
+              setBusy(false);
+              if (ok) onClose();
             }}
           >
             {busy ? "Adding…" : "Add"}
@@ -471,8 +473,9 @@ function GroupDialog({ site, groups, onClose }: { site: Site; groups: string[]; 
   const valid = groupName(name);
   const go = async (args: string[], done: string) => {
     setBusy(true);
-    await run(args, done);
-    onClose();
+    const ok = await run(args, done);
+    setBusy(false);
+    if (ok) onClose();
   };
   return (
     <Dialog

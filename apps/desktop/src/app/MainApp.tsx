@@ -24,6 +24,7 @@ import { useDaemon, useRead } from "./hooks";
 import { KilnUpdateProvider, useKilnUpdate } from "./KilnUpdate";
 import { DoctorPage, HistoryPage } from "./HistoryDoctor";
 import { LogsPage } from "./LogsPage";
+import { MigratePage } from "./Migrate";
 import { Settings } from "./Pages";
 import { NodePage, PhpPage } from "./RuntimePages";
 import { ServicePage } from "./ServicePage";
@@ -44,6 +45,8 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
       return <SitesPage go={go} />;
     case "services":
       return <ServicesPage go={go} />;
+    case "migrate":
+      return <MigratePage go={go} />;
     case "php":
       return <PhpPage />;
     case "node":
@@ -57,7 +60,7 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
     case "notifications":
       return <NotificationsPage />;
     case "settings":
-      return <Settings setUp={setUp} />;
+      return <Settings setUp={setUp} go={go} />;
     default:
       return null;
   }
@@ -152,7 +155,7 @@ function Main() {
         <Sidebar
           items={pages}
           footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined }]}
-          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") ? "services" : page.startsWith("logs:") ? "logs" : page}
+          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page}
           onSelect={setPage}
           status={
             <>
@@ -173,7 +176,15 @@ function Main() {
         </div>
       </div>
 
-      {onboarding && <Onboarding onClose={() => setOnboarding(false)} />}
+      {onboarding && (
+        <Onboarding
+          onClose={() => setOnboarding(false)}
+          onMigrate={() => {
+            setOnboarding(false);
+            setPage("migrate");
+          }}
+        />
+      )}
 
       <Dialog
         open={firstClose}

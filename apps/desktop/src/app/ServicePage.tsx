@@ -471,8 +471,9 @@ function DropDialog({ instance, database, onDump, onClose }: { instance: Instanc
             disabled={typed !== database || busy}
             onClick={async () => {
               setBusy(true);
-              await run(["db", "drop", instance.name, database], `Deleted the database ${database}.`);
-              onClose();
+              const ok = await run(["db", "drop", instance.name, database], `Deleted the database ${database}.`);
+              setBusy(false);
+              if (ok) onClose();
             }}
           >
             {busy ? "Deleting…" : "Delete"}

@@ -50,6 +50,8 @@ pub fn list(name: &str) -> Result<(), String> {
                 "name": db,
                 "bytes": bytes,
                 "used_by": users.get(db).cloned().unwrap_or_default(),
+                // A copy that never finished: the next one of its name replaces it (ADR 0097).
+                "unfinished": crate::migrate::unfinished(name, db),
             })).collect::<Vec<_>>(),
         }));
         return Ok(());

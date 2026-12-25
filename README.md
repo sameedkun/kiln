@@ -210,8 +210,8 @@ serves on 8080 and 8443 instead, so addresses get a port, as in `http://shop.tes
 the other tool to use the plain addresses. A service whose usual port is taken gets the next
 free one.
 
-**Moving your databases** from DBngin, Herd, XAMPP or a container: `kiln migrate` copies them into
-Kiln's servers, checks every copy, and leaves the originals as they are. The
+**Moving your databases** from DBngin, Herd, XAMPP or a container: **Services → Move databases in…**, or
+`kiln migrate`, copies them into Kiln's servers, checks every copy, and leaves the originals as they are. The
 [guide](docs/guides/moving-databases.md) goes through it.
 
 Coming from Herd? In a project with a `herd.yml`, `kiln import herd` writes the matching

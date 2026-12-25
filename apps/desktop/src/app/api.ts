@@ -132,7 +132,49 @@ export interface ServiceSnapshotsList {
 }
 /** `services.databases` (ADR 0068 §1). */
 export interface ServiceDatabases {
-  databases: { name: string; bytes: number; used_by: string[] }[];
+  /** `unfinished`: a copy of Kiln's that was cut off; the next one of its name replaces it. */
+  databases: { name: string; bytes: number; used_by: string[]; unfinished?: boolean }[];
+}
+/** `migrate.scan` (ADR 0097 §1): the database servers other tools have on this PC. */
+export interface MigrateScan {
+  servers: { kind: string | null; port: number; version: string | null; program: string; attached: string | null }[];
+  dbngin: { name: string; engine: string; kind: string | null; version: string; port: number; running: boolean }[];
+  dbngin_error: string | null;
+  stopped: { name: string; kind: string }[];
+  tools: { name: string; folder: string }[];
+}
+/** What `kiln migrate databases` would do, in its preview's result (ADR 0099 §2). */
+export interface CopyPlan {
+  from: string;
+  to: string;
+  source: string;
+  destination: string;
+  notes: string[];
+  databases: { database: string; to: string; bytes: number; tables: number; state: "ready" | "replaces" | "blocked"; why: string[]; notes: string[] }[];
+}
+/** A database being copied: where it is, then how it ended. Only `verified` was compared and is the same. */
+export interface CopyItem {
+  database: string;
+  to: string;
+  state: "waiting" | "reading" | "loading" | "checking" | "verified" | "copied" | "failed" | "skipped";
+  bytes?: number;
+  tables?: number;
+  rows?: number;
+  /** The sites that used the original when it was copied. */
+  sites?: string[];
+  differences?: string[];
+  dump?: string;
+  why?: string | string[];
+}
+/** `jobs.list`'s rows, and `jobs.get` with the lines so far. */
+export interface JobRecord {
+  job: number;
+  args: string[];
+  mode: "preview" | "apply";
+  started: string;
+  running: boolean;
+  finished: JobFinished | null;
+  events?: JobEvent[];
 }
 export interface ServicesList {
   supervisor_running: boolean;
@@ -305,7 +347,7 @@ export interface NodeAvailable {
 
 /** One line a job printed (ADR 0053 §1). */
 export interface JobEvent {
-  type: "note" | "warning" | "progress" | "step" | "preview" | "confirm";
+  type: "note" | "warning" | "progress" | "step" | "preview" | "confirm" | "item";
   text?: string;
   label?: string;
   done?: number;
@@ -313,6 +355,8 @@ export interface JobEvent {
   summary?: string;
   changes?: { target: string; before: string | null; after: string | null }[];
   question?: string;
+  /** One of the things a long change works through, and where it is (ADR 0099 §2). */
+  item?: CopyItem;
 }
 export interface JobFinished {
   job: number;
@@ -374,6 +418,55 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
   } finally {
     unlisten();
   }
+}
+
+/**
+ * Follows a job started earlier, perhaps by a page the user has since left: kilnd keeps its lines
+ * (ADR 0099 §3). `onRecord` gets the job with every line so far, again after each reconnection, and
+ * must start over from them; `onLine` each one after. A line may come twice. `onLost`: kilnd was started
+ * again meanwhile and doesn't know the job. Returns a function that stops following.
+ */
+export function followJob(id: number, on: { onRecord: (job: JobRecord) => void; onLine: (event: JobEvent) => void; onEnd: (end: JobFinished) => void; onLost: () => void }): () => void {
+  let live = true;
+  // Lines that come while the record is asked for wait here, so none is missed.
+  let early: Notification[] | null = [];
+  let started: string | null = null;
+  const seen = (note: Notification) => {
+    if (note.params.job !== id) return;
+    if (note.method === "job.event") on.onLine(note.params.event as JobEvent);
+    if (note.method === "job.finished") on.onEnd(note.params as unknown as JobFinished);
+  };
+  const read = async () => {
+    early = [];
+    try {
+      const record = await call<JobRecord>("jobs.get", { job: id });
+      if (!live) return;
+      // Another job under the same number: kilnd counts from 1 again when it starts.
+      if (started !== null && record.started !== started) return on.onLost();
+      started = record.started;
+      on.onRecord(record);
+      const waited = early ?? [];
+      early = null;
+      if (record.finished) on.onEnd(record.finished);
+      else waited.forEach(seen);
+    } catch (e) {
+      if (!live) return;
+      if (message(e).includes(`no job ${id}`)) on.onLost();
+      // Not answering is said by the window: asked again until it does, as lines wait meanwhile.
+      else setTimeout(() => live && void read(), 2000);
+    }
+  };
+  const stops: (() => void)[] = [];
+  const keep = (stop: () => void) => (live ? stops.push(stop) : stop());
+  onEvent((note) => (!live ? undefined : early ? early.push(note) : seen(note))).then((stop) => {
+    keep(stop);
+    if (live) void read();
+  });
+  onReconnected(() => live && void read()).then(keep);
+  return () => {
+    live = false;
+    stops.forEach((stop) => stop());
+  };
 }
 
 export const windowAction = (action: "minimise" | "maximise" | "close") => invoke("window_action", { action });

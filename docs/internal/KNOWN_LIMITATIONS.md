@@ -1,6 +1,6 @@
 # Known limitations
 
-What Kiln doesn't do, or does only in part, as of 2026-12-24. Bugs are in [issues.md](../issues.md).
+What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issues.md](../issues.md).
 
 ## Platforms
 
@@ -19,9 +19,12 @@ What Kiln doesn't do, or does only in part, as of 2026-12-24. Bugs are in [issue
 
 ## Copying databases
 
-- In the terminal only; the app has no pages for it.
-- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying was tried with
-  DBngin's MySQL 8.4.2 programs on a test's own data, not with its MariaDB or PostgreSQL.
+- A running copy can't be cancelled. If kilnd is started again meanwhile, the app can't say how the copy
+  ended, and its result is forgotten.
+- The app copies from attached servers. Between two of Kiln's own, such as MySQL 8.4 to 9.7, the
+  terminal does it.
+- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying with DBngin's own
+  MySQL 8.4.2 programs was tried; its other servers, Herd's and XAMPP's weren't.
 - Herd's stopped servers can't be seen. Containers are found by their published port only.
 - A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
   copied to MySQL. It goes to a MariaDB service.

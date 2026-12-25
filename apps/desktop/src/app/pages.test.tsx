@@ -214,7 +214,7 @@ describe("Settings", () => {
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
     });
-    shell(<Settings setUp={() => {}} />);
+    shell(<Settings setUp={() => {}} go={() => {}} />);
     expect(await screen.findByText(/HTTP on 8080, HTTPS on 8443\. Kiln picks them/)).toBeTruthy();
     expect(screen.getByText(".test")).toBeTruthy();
     expect(await screen.findByText("PHP 8.4.27 workers")).toBeTruthy();
@@ -252,7 +252,7 @@ describe("Settings", () => {
     });
     answers.pick_folder = () => "F:\\Databases";
     answers["jobs.start"] = () => ({ job: 1 });
-    shell(<Settings setUp={() => {}} />);
+    shell(<Settings setUp={() => {}} go={() => {}} />);
     expect(await screen.findByText("E:\\KilnData")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use Kiln's folder" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Choose…" }));

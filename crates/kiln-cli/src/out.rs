@@ -95,6 +95,14 @@ pub fn step(text: &str) {
     }
 }
 
+/// One of the things a change works through, and the state it has reached: a database being
+/// copied. Only in JSON mode, for the app's rows; the terminal shows how each ended.
+pub fn item(item: &Value) {
+    if json() {
+        event(&json!({"type": "item", "item": item}));
+    }
+}
+
 pub fn progress(label: &str, done: u64, total: Option<u64>) {
     event(&json!({"type": "progress", "label": label, "done": done, "total": total}));
 }
@@ -148,10 +156,14 @@ fn final_line(outcome: Result<(), String>, declined: bool, data: Option<Value>) 
             }
             (line, 1)
         }
-        Ok(()) if declined => (
-            json!({"type": "result", "ok": false, "needs_confirmation": true}),
-            NEEDS_CONFIRMATION,
-        ),
+        Ok(()) if declined => {
+            let mut line = json!({"type": "result", "ok": false, "needs_confirmation": true});
+            // What it would do, where the preview's lines aren't enough (ADR 0099).
+            if let Some(data) = data {
+                line["data"] = data;
+            }
+            (line, NEEDS_CONFIRMATION)
+        }
         Ok(()) => {
             let mut line = json!({"type": "result", "ok": true});
             if let Some(data) = data {
@@ -240,6 +252,14 @@ mod tests {
             final_line(Ok(()), false, None),
             (json!({"type": "result", "ok": true}), 0)
         );
+    }
+
+    #[test]
+    fn a_question_can_carry_the_plan() {
+        let (line, code) = final_line(Ok(()), true, Some(json!({"databases": []})));
+        assert_eq!(code, NEEDS_CONFIRMATION);
+        assert_eq!(line["needs_confirmation"], true);
+        assert_eq!(line["data"], json!({"databases": []}));
     }
 
     #[test]

@@ -144,6 +144,83 @@ fn databases_are_copied_checked_and_never_put_over_others() {
     assert!(left.is_empty(), "nothing left behind: {left:?}");
 }
 
+/// What the app reads (ADR 0099): the plan with the question, each database's state as it goes,
+/// and how each ended, also when one of them failed.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn the_app_reads_the_plan_the_states_and_the_ends() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop; CREATE TABLE shop.users (id INT); INSERT INTO shop.users VALUES (1);
+         CREATE DATABASE blog; CREATE TABLE blog.posts (id INT);
+         CREATE DATABASE broken; CREATE TABLE broken.t (id INT); CREATE VIEW broken.v AS SELECT * FROM broken.t;
+         DROP TABLE broken.t;",
+    );
+    server.kilns_sql("CREATE DATABASE shop; CREATE TABLE shop.mine (id INT);");
+    let lines = |args: &[&str]| -> Vec<serde_json::Value> {
+        let mut all = args.to_vec();
+        all.extend(["migrate", "databases", "theirs", "mysql-9.7"]);
+        all.extend(["--as", "blog=blog2", "--", "shop", "blog", "broken"]);
+        let (_, out) = server.kiln(&all);
+        out.lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .collect()
+    };
+    let states = |all: &serde_json::Value| -> Vec<String> {
+        all.as_array()
+            .unwrap()
+            .iter()
+            .map(|d| {
+                let word = |key: &str| d[key].as_str().unwrap().to_owned();
+                format!("{} {} {}", word("database"), word("to"), word("state"))
+            })
+            .collect()
+    };
+
+    let asked = lines(&["--json"]);
+    let last = asked.last().unwrap();
+    assert_eq!(last["needs_confirmation"], true, "{last}");
+    assert_eq!(
+        states(&last["data"]["databases"]),
+        [
+            "shop shop blocked",
+            "blog blog2 ready",
+            "broken broken ready"
+        ]
+    );
+    let why = last["data"]["databases"][0]["why"][0].as_str().unwrap();
+    assert!(why.contains("already has a database called shop"), "{why}");
+
+    let done = lines(&["--json", "--confirmed"]);
+    let last = done.last().unwrap();
+    assert_eq!(last["type"], "error", "{last}");
+    assert_eq!(
+        states(&last["data"]["databases"]),
+        [
+            "blog blog2 verified",
+            "broken broken failed",
+            "shop shop skipped"
+        ]
+    );
+    let items: Vec<_> = done.iter().filter(|e| e["type"] == "item").collect();
+    let items = serde_json::Value::from_iter(items.iter().map(|e| e["item"].clone()));
+    assert_eq!(
+        states(&items),
+        [
+            "blog blog2 waiting",
+            "broken broken waiting",
+            "shop shop skipped",
+            "blog blog2 reading",
+            "blog blog2 loading",
+            "blog blog2 checking",
+            "blog blog2 verified",
+            "broken broken reading",
+            "broken broken failed",
+        ]
+    );
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
+}
+
 #[test]
 #[ignore = "needs MySQL: see the top of this file"]
 fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
@@ -178,6 +255,9 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
         .root()
         .join(r"Local\Kiln\migrations\mysql-9.7--shop.unfinished");
     std::fs::write(&note, "").unwrap();
+    // The app is told, so it doesn't ask for another name.
+    let (_, out) = server.kiln(&["--json", "db", "list", "mysql-9.7"]);
+    assert_eq!(out.matches(r#""unfinished":true"#).count(), 1, "{out}");
     let (ok, out) = migrate(&server, &["shop", "--yes"]);
     assert!(ok && out.contains("never finished"), "{out}");
     assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "users");

@@ -13,7 +13,7 @@ import { UpdatesSection } from "./KilnUpdate";
 import { useRead } from "./hooks";
 
 // Settings: the app's own, then Kiln's (ADR 0058 §5).
-export function Settings({ setUp }: { setUp: () => void }) {
+export function Settings({ setUp, go }: { setUp: () => void; go: (page: string) => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [item, setItem] = useState<Awaited<ReturnType<typeof loginItem>> | null>(null);
   const { confirm } = useChanges();
@@ -35,6 +35,9 @@ export function Settings({ setUp }: { setUp: () => void }) {
       <Section title="Set-up">
         <SettingRow title="Set up Kiln" control={<Button size="sm" onClick={setUp}>Open…</Button>}>
           The first-run steps: the web server, PHP, HTTPS, your projects, the terminal and starting at sign-in. Steps already done say so.
+        </SettingRow>
+        <SettingRow title="Move databases in" control={<Button size="sm" onClick={() => go("migrate")}>Open…</Button>}>
+          Copies databases from DBngin, Herd, XAMPP or another server on this PC, and checks each copy.
         </SettingRow>
       </Section>
       <Section title="Notifications">

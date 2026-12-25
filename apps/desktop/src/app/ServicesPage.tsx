@@ -21,7 +21,7 @@ import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
-import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
+import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type JobRecord, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
@@ -39,6 +39,9 @@ const categories: { id: string; label: string; kinds: string[] }[] = [
   { id: "realtime", label: "Realtime", kinds: ["reverb"] },
 ];
 export const categoryOf = (kind: string) => categories.find((c) => c.kinds.includes(kind))?.id ?? "other";
+
+/** Whether a job copies databases (`kiln migrate databases`), not only its preview. */
+export const isCopy = (job: JobRecord) => job.mode === "apply" && job.args[0] === "migrate" && job.args[1] === "databases";
 
 /** A database name as the dump and restore commands take it. */
 export const databaseName = (text: string) => (/^[A-Za-z0-9_][A-Za-z0-9_$-]{0,63}$/.test(text.trim()) ? text.trim() : null);
@@ -60,6 +63,8 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
   const services = useRead<ServicesList>("services.list");
   const sites = useRead<SitesList>("sites.list");
   const updates = useRead<ServiceUpdates>("services.updates");
+  // The way back to a copy that goes on after its page was left (ADR 0099 §3).
+  const copying = (useRead<JobRecord[]>("jobs.list").data ?? []).some((j) => j.running && isCopy(j));
   const due = (updates.data?.instances ?? []).filter((u) => u.newer);
   const { run, open: visit, confirm } = useChanges();
   const [category, setCategory] = useState("all");
@@ -154,6 +159,9 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
       after={services.data && <span className="figures text-[13px] text-text-3">{`${running} of ${instances.length} running`}</span>}
       actions={
         <>
+          <Button variant="quiet" onClick={() => go("migrate")}>
+            {copying ? "See the running copy" : "Move databases in…"}
+          </Button>
           <Button variant="quiet" onClick={() => setOpen({ kind: "attach" })}>
             Attach a server…
           </Button>
@@ -202,7 +210,6 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
   );
 }
 
-/** A dialog whose main button runs one job, then closes. */
 /** `kiln service attach`'s arguments; the password goes staged, never as one (ADR 0091). */
 export function attachArgs(a: { kind: string; port: string; name: string; user: string }, staged: string | null): string[] {
   return [
@@ -218,9 +225,10 @@ export function attachArgs(a: { kind: string; port: string; name: string; user: 
 }
 
 // A server Kiln doesn't run, attached (ADR 0091): Herd's or XAMPP's database, a Windows service.
-function AttachDialog({ onClose }: { onClose: () => void }) {
+export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: string; port: number }; onAttached?: (name: string) => void; onClose: () => void }) {
   const { run } = useChanges();
-  const [a, setA] = useState({ kind: "mysql", port: "3306", name: "", user: "" });
+  // From the Migrate page, the server it found; its own page follows, so no toast says so.
+  const [a, setA] = useState({ kind: found?.kind ?? "mysql", port: String(found?.port ?? 3306), name: "", user: "" });
   const [password, setPassword] = useState("");
   const port = Number(a.port);
   const ready = Number.isInteger(port) && port > 0 && port < 65536;
@@ -232,10 +240,12 @@ function AttachDialog({ onClose }: { onClose: () => void }) {
       onClose={onClose}
       work={async () => {
         const staged = password ? (await call<{ token: string }>("config.stage", { text: password })).token : null;
-        await run(attachArgs(a, staged), "Attached: wire a site to it from its row.");
+        const ok = await run(attachArgs(a, staged), onAttached ? null : "Attached: wire a site to it from its row.");
+        if (ok) onAttached?.(a.name.trim() || `${a.kind}-${port}`);
+        return ok;
       }}
     >
-      <p className="mt-0">For a MySQL, MariaDB or PostgreSQL server Kiln doesn't run, such as Herd's or XAMPP's. Kiln wires sites to it, dumps and snapshots it when you ask, and never starts, stops or changes it.</p>
+      <p className="mb-4 mt-0">For a MySQL, MariaDB or PostgreSQL server Kiln doesn't run, such as Herd's or XAMPP's. Kiln wires sites to it, dumps and snapshots it when you ask, and never starts, stops or changes it.</p>
       <div className="flex flex-col gap-3">
         <Select
           label="Kind"
@@ -256,6 +266,8 @@ function AttachDialog({ onClose }: { onClose: () => void }) {
   );
 }
 
+/** A dialog whose main button runs one job, then closes: `work` answers false when the job
+ * failed or was called off, and the dialog stays open with what was typed. */
 export function JobDialog({
   title,
   action,
@@ -268,7 +280,7 @@ export function JobDialog({
   title: string;
   action: string;
   ready: boolean;
-  work: () => Promise<unknown>;
+  work: () => Promise<boolean>;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
@@ -294,7 +306,7 @@ export function JobDialog({
               setBusy(false);
               // A failure keeps the dialog open, its error shown in it (P4G-06): closing put
               // Reverb's long error in a toast that filled the window.
-              if (ok !== false) onClose();
+              if (ok) onClose();
             }}
           >
             {busy ? "Working…" : action}
@@ -307,7 +319,7 @@ export function JobDialog({
   );
 }
 
-function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void }) {
+export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void }) {
   const catalog = useRead<ServicesCatalog>("services.catalog");
   const { run } = useChanges();
   const { progress, onLine } = useProgress();
@@ -470,11 +482,11 @@ export function wireText(driver: string | undefined, kind: string): string {
   return `Kiln sets the keys in the site's .env${after}`;
 }
 
-export function WireDialog({ instance, sites, project: fixed, onClose }: { instance: Instance; sites?: SitesList; project?: string; onClose: () => void }) {
+export function WireDialog({ instance, sites, project: fixed, database: chosen = "", onClose }: { instance: Instance; sites?: SitesList; project?: string; database?: string; onClose: () => void }) {
   const { confirm } = useChanges();
   // From a site's own page the site is known (P4D-08).
   const [project, setProject] = useState(fixed ?? "");
-  const [database, setDatabase] = useState("");
+  const [database, setDatabase] = useState(chosen);
   const [redis, setRedis] = useState({ cache: true, session: false, queue: true });
   const list = (sites?.sites ?? []).filter((s) => s.source !== "alias" && !s.tool);
   const site = list.find((s) => s.project === project);
@@ -543,7 +555,7 @@ export function DumpDialog({ instance, database: chosen = "", onClose }: { insta
       work={async () => {
         const stamp = new Date().toISOString().slice(0, 10);
         const file = await pickSave("Save the dump", `${instance.name}-${db ?? "all"}-${stamp}.sql`);
-        if (file) await run(["db", "dump", instance.name, ...(db ? [db] : []), "--output", file], `Wrote ${file}.`);
+        return file !== null && run(["db", "dump", instance.name, ...(db ? [db] : []), "--output", file], `Wrote ${file}.`);
       }}
     >
       <p className="mt-0">SQL from {instance.name}'s own dump tool. It never overwrites a file.</p>
@@ -565,7 +577,7 @@ export function RestoreDialog({ instance, onClose }: { instance: Instance; onClo
       work={async () => {
         const file = await pickSql("Choose a dump to restore");
         // Kiln says what it would replace, then asks (I-116).
-        if (file) confirm(`Restore into ${db ?? instance.name}?`, ["db", "restore", instance.name, file, ...(db ? [db] : [])], `Restored ${file} into ${instance.name}.`);
+        return file !== null && confirm(`Restore into ${db ?? instance.name}?`, ["db", "restore", instance.name, file, ...(db ? [db] : [])], `Restored ${file} into ${instance.name}.`);
       }}
     >
       <p className="mt-0">Loads a .sql dump. A database named here is made if it doesn't exist.</p>
