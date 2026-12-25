@@ -91,6 +91,10 @@ impl Server {
         query(&self.kilns_programs, self.kilns.as_ref().unwrap().0, sql)
     }
 
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
     pub fn kilns_port(&self) -> u16 {
         self.kilns.as_ref().unwrap().0
     }

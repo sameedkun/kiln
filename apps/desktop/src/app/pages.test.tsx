@@ -239,6 +239,19 @@ describe("Settings", () => {
     expect((screen.getByRole("button", { name: "Restart on these ports" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
+  it("sets how far assistants may go, and shows what an older switch still allows (ADR 0100)", async () => {
+    answers.settings_get = () => ({ start_in: "window", close_notice_shown: true, onboarding_dismissed: false, window: null });
+    answers.login_item = () => "none";
+    answers["settings.get"] = () => ({ tld: "test", http: { port: 80, auto: true }, https: { port: 443, auto: true }, php_workers: 4, mcp_access: "read", mcp_allow_changes: true });
+    answers["jobs.start"] = () => ({ job: 1 });
+    shell(<Settings setUp={() => {}} go={() => {}} />);
+    const level = (await screen.findByRole("combobox", { name: "What assistants may do" })) as HTMLSelectElement;
+    expect(level.value).toBe("read");
+    expect(screen.getByText(/You also let assistants start, stop and restart services/)).toBeTruthy();
+    await userEvent.selectOptions(level, "isolate");
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["mcp", "access", "isolate"] }));
+  });
+
   it("shows where new services keep their data and sets a folder chosen (ADR 0092 §5)", async () => {
     answers.settings_get = () => ({ start_in: "window", close_notice_shown: true, onboarding_dismissed: false, window: null });
     answers.login_item = () => "none";

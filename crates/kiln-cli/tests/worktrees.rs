@@ -415,3 +415,63 @@ fn a_failed_install_takes_its_own_files_away() {
         .collect();
     assert_eq!(beside.len(), 1, "{beside:?}");
 }
+
+/// Git can be told not to look at a file of its own: a change there is as good as uncommitted,
+/// and Git would delete it without a word.
+#[test]
+fn changes_git_was_told_not_to_see_are_not_lost() {
+    let shop = Project::new("A=b\n");
+    let db = shop.folder().join("seed.sqlite");
+    sql(&db, "CREATE TABLE users (id INTEGER);");
+    write(&shop.folder().join("local.ini"), "debug=0\n");
+    shop.git(&["add", "-f", "seed.sqlite", "local.ini"]);
+    shop.git(&["commit", "-q", "-m", "seed"]);
+    shop.kiln_ok(&ADD);
+    let tree = shop.beside("shop-x");
+    let path = tree.to_str().unwrap();
+    let hide = |flag: &str, file: &str| shop.git(&["-C", path, "update-index", flag, file]);
+
+    hide("--assume-unchanged", "local.ini");
+    write(&tree.join("local.ini"), "debug=1\n");
+    let (ok, out) = shop.kiln(&REMOVE);
+    assert!(!ok && out.contains("local.ini"), "{out}");
+    assert!(tree.join("local.ini").exists());
+    write(&tree.join("local.ini"), "debug=0\n");
+
+    hide("--skip-worktree", "seed.sqlite");
+    sql(
+        &tree.join("seed.sqlite"),
+        "INSERT INTO users VALUES (1), (2);",
+    );
+    shop.kiln_ok(&REMOVE);
+    assert_eq!(count(&shop.beside("shop-x.sqlite")), 2);
+
+    // As Git has it, it is on the branch.
+    shop.kiln_ok(&["git", "worktree", "add", "shop", "x"]);
+    let kept = shop.beside("shop-x-2.sqlite");
+    shop.kiln_ok(&REMOVE);
+    assert!(!kept.exists());
+}
+
+/// Kiln stopped after Git had forgotten the worktree, before its folder was deleted: both
+/// commands say where the work is, and removing it again finishes what is left to do.
+#[test]
+fn a_removal_cut_off_late_says_where_the_folder_is() {
+    let shop = Project::new("A=b\n");
+    shop.kiln_ok(&ADD);
+    let (tree, aside) = (shop.beside("shop-x"), shop.beside(".shop-x.kiln-removing"));
+    kiln_sys::rename_replace(&tree, &aside).unwrap();
+    shop.git(&["worktree", "remove", tree.to_str().unwrap()]);
+    let again = ["git", "worktree", "add", "shop", "x"];
+    let (ok, out) = shop.kiln(&again);
+    assert!(!ok && out.contains(".shop-x.kiln-removing"), "{out}");
+    let out = shop.kiln_ok(&REMOVE);
+    assert!(out.contains(".shop-x.kiln-removing"), "{out}");
+    assert!(!shop.kiln_ok(&["sites"]).contains("x.shop.test"));
+    assert!(
+        aside.join("index.php").exists(),
+        "it is the user's to look at"
+    );
+    std::fs::remove_dir_all(&aside).unwrap();
+    shop.kiln_ok(&again);
+}

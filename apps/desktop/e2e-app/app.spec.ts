@@ -59,7 +59,7 @@ test("the built app starts kilnd and shows Kiln's own answers", async ({}, info)
   // Settings, from settings.get: kiln --json settings through kilnd.
   await page.getByRole("button", { name: "Settings" }).click();
   await expect(page.getByText(".test", { exact: true })).toBeVisible({ timeout: 60_000 });
-  await expect(page.getByRole("switch", { name: "Let assistants make changes" })).toBeVisible();
+  await expect(page.getByRole("combobox", { name: "What assistants may do" })).toBeVisible();
 
   // History and Doctor answer too.
   await page.getByRole("button", { name: "Doctor" }).click();

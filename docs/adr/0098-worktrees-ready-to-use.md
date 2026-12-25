@@ -62,14 +62,19 @@ would stop every other change for minutes.
      `git.worktrees.databases`, by folder). A name isn't enough to be on it. Each worktree gets an id
      in Git's own folder for it, which goes when the worktree does, and each database is marked with
      what tells it from a later one of its name: PostgreSQL's number for it, or the identity of its
-     folder for MySQL and MariaDB. `kiln db drop` and removing its service take it off the list.
+     folder for MySQL and MariaDB. Without a mark, as for those two on a server Kiln doesn't run, nobody
+     can tell, and it isn't deleted. `kiln db drop` and removing its service take it off the list.
    - Not while another site names it, by any of the names Laravel, Symfony, Bedrock and WordPress have.
+     A name taken from a variable or code, and a file that can't be read, may be any: it counts.
    - Every SQLite database in the folder is copied out first, beside it, whoever made it and whatever
-     the `.env` says: Kiln looks at the files. One it can't copy stops the removal.
+     the `.env` says: Kiln looks at the files. One it can't copy stops the removal. A change Git was told
+     not to look at (`--skip-worktree`, `--assume-unchanged`) stops it as well, a database with one is
+     copied out.
    - **The folder is moved out of its place first.** Windows does that only when no program has
      anything in it open. Git's own removal deletes file by file and stops at the first one in use,
      with the `.env` and Git's record already gone. Moved, it is looked at again, taken off Git's
-     list, and only then deleted; until then, any refusal puts it back. The database goes last.
+     list, and only then deleted; until then, any refusal puts it back. The database goes last. If Kiln
+     is stopped in between, the next `remove` goes on from there, and both commands name the folder.
    - A service that runs in the worktree (a queue, Vite) is named, and nothing is removed.
 7. **The change lock** is taken only for the moments Kiln's state changes: the link, making or
    dropping the database, the unlink. Each worktree's folder has a lock of its own in

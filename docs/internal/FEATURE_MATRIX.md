@@ -34,8 +34,9 @@ Windows itself.
 | A database for each | yes: shared, empty or copied | `worktree_db.rs` | yes | yes |
 | **Assistants (MCP)** | | | | |
 | Reading | yes | `mcp.rs` | yes | yes |
-| Changing | part: services and undo | `mcp.rs` | yes | yes |
-| Read-only unless allowed | yes | `mcp.rs` | not described | not described |
+| Changing | yes: worktrees, databases, snapshots, tests, services, undo; not PHP versions or links | `mcp.rs` | yes | yes |
+| Read-only unless allowed | yes, in three levels | `mcp.rs` | not described | not described |
+| A record of what they changed | yes | `mcp_log.rs` | not described | not described |
 | **Command line** | | | | |
 | JSON for scripts | yes, everywhere | `out.rs` | some | many |
 | Completion in the shell | no | | yes | not described |
@@ -59,5 +60,4 @@ Sources: Lerd's [features](https://lerd.sh/features/) and
 ## What it says to do
 
 For a Laravel team leaving Herd: databases (done), then its sites, then queries. For agents working
-side by side: worktrees that work when made and a database for each (done), then the MCP tools to make
-them.
+side by side: worktrees that work when made, a database for each, and the MCP tools to make them (done).

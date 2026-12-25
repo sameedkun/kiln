@@ -1426,6 +1426,70 @@ Check 'kiln mcp: an MCP session reads sites; changes refused until allowed, then
         if ((MailTotal) -lt 0) { throw "Mailpit isn't answering after the restart" }
     } finally { Kiln mcp allow-changes off | Out-Null }
 }
+Check 'kiln mcp access isolate (ADR 0100): two worktrees with their own databases made, tested and rolled back by an assistant; the main site''s left alone; what it did is recorded' {
+    $agents = Join-Path $projects 'agents'
+    robocopy $shop $agents /E /XJ /NFL /NDL /NJH /NJS /XD vendor node_modules /XF .env | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
+    $ask = {
+        param([object[]] $calls)
+        $id = 1
+        $messages = @('{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"scenario","version":"1"}}}')
+        foreach ($c in $calls) { $id++; $messages += (@{ jsonrpc = '2.0'; id = $id; method = 'tools/call'; params = @{ name = $c[0]; arguments = $c[1] } } | ConvertTo-Json -Compress -Depth 6) }
+        $replies = McpSession $messages
+        if ($replies.Count -ne $calls.Count + 1) { throw "expected $($calls.Count + 1) replies, got $($replies.Count)" }
+        $replies | Select-Object -Skip 1 | ForEach-Object { $_.result }
+    }
+    $rows = { param($db) [int] [regex]::Match((Client 'mysql-8.4' $db 'SELECT COUNT(*) FROM users;'), '(?m)^\s*(\d+)').Groups[1].Value }
+    $insert = { param($db, $name) Client 'mysql-8.4' $db "INSERT INTO users (name, email, password) VALUES ('$name', '$name@kiln.invalid', 'x');" | Out-Null }
+    try {
+        Kiln init $agents --db mysql-8.4 --no-build --yes | Out-Null
+        # Tests without a database of their own: on the main site they would empty its.
+        $xml = Join-Path $agents 'phpunit.xml'
+        # Without APP_ENV there, a .env.testing looks like a way out and isn't read.
+        Set-Content $xml -Encoding ascii -Value (Get-Content $xml | Where-Object { $_ -notmatch 'name="(DB_|APP_ENV)' })
+        Set-Content (Join-Path $agents '.env.testing') -Encoding ascii -Value ((Get-Content (Join-Path $agents '.env') | Where-Object { $_ -notmatch '^DB_' }) + 'DB_CONNECTION=sqlite' + 'DB_DATABASE=:memory:')
+        Set-Content (Join-Path $agents 'tests\Feature\WipeTest.php') -Encoding ascii -Value '<?php namespace Tests\Feature; class WipeTest extends \Tests\TestCase { use \Illuminate\Foundation\Testing\RefreshDatabase; public function test_wipe(): void { $this->assertSame(0, \App\Models\User::count()); } }'
+        foreach ($a in @('init', '-q', '-b', 'main'), @('config', 'user.email', 'ci@kiln.invalid'), @('config', 'user.name', 'Kiln CI'), @('add', '-A'), @('commit', '-q', '-m', 'first')) { & git -C $agents @a 2>&1 | Out-Null }
+        $global:LASTEXITCODE = 0
+        & $insert 'agents' 'main'
+
+        $add = { param($branch, $db) , @('kiln_worktree_add', @{ site = 'agents'; branch = $branch; database = $db }) }
+        $said = @(& $ask @(& $add 'one' 'empty'))
+        if (-not $said[0].isError) { throw 'a worktree was made while assistants may only read' }
+        Kiln mcp access isolate | Out-Null
+        $said = @(& $ask @((& $add 'one' 'empty'), (& $add 'two' 'copy'), (& $add 'three' 'shared'),
+                @('kiln_run_tests', @{ site = 'agents' }), @('kiln_run_tests', @{ site = 'one.agents'; filter = 'WipeTest' }),
+                @('kiln_database_snapshot', @{ service = 'mysql-8.4'; database = 'agents_two' })))
+        foreach ($i in 0, 1, 4, 5) { if ($said[$i].isError) { throw "call $($i): $($said[$i].content[0].text)" } }
+        if (-not $said[2].isError -or $said[2].content[0].text -notmatch 'needs `change`') { throw "a shared database: $($said[2].content[0].text)" }
+        if (-not $said[3].isError -or $said[3].content[0].text -notmatch 'the database of agents\.test') { throw "tests on the main database: $($said[3].content[0].text)" }
+        if ("$(& $rows 'agents') $(& $rows 'agents_one') $(& $rows 'agents_two')" -ne '1 0 1') { throw 'a worktree reached another database' }
+
+        # Its own database goes back; the main one, with a snapshot of it there, doesn't.
+        & $insert 'agents_two' 'two'
+        Kiln db snapshot mysql-8.4 agents | Out-Null
+        $files = (& $Kiln --json db snapshots mysql-8.4 | Select-Object -Last 1 | ConvertFrom-Json).data.snapshots
+        $of = { param($db) ($files | Where-Object { $_.database -eq $db } | Select-Object -First 1).file }
+        $said = @(& $ask @(@('kiln_database_rollback', @{ service = 'mysql-8.4'; snapshot = (& $of 'agents_two') }), @('kiln_database_rollback', @{ service = 'mysql-8.4'; snapshot = (& $of 'agents') })))
+        if ($said[0].isError) { throw "its own rollback: $($said[0].content[0].text)" }
+        if (-not $said[1].isError) { throw 'the main database was rolled back by an assistant that may not' }
+        if ("$(& $rows 'agents') $(& $rows 'agents_one') $(& $rows 'agents_two')" -ne '1 0 1') { throw 'after the rollback' }
+
+        $said = @(& $ask @(@('kiln_worktree_remove', @{ site = 'agents'; branch = 'one'; delete_database = $true }), @('kiln_worktree_remove', @{ site = 'agents'; branch = 'two'; delete_database = $true })))
+        foreach ($s in $said) { if ($s.isError) { throw $s.content[0].text } }
+        $left = (& $Kiln --json db list mysql-8.4 | Select-Object -Last 1 | ConvertFrom-Json).data.databases.name | Where-Object { $_ -like 'agents*' }
+        if (($left -join ' ') -ne 'agents' -or (& $rows 'agents') -ne 1) { throw "left: $($left -join ', ')" }
+        $record = Kiln logs assistants
+        foreach ($text in 'scenario/1', 'kiln_worktree_add', 'refused: needs change', ' done') { Expect $text $record }
+    } finally {
+        & $Kiln mcp access read 2>&1 | Out-Null
+        foreach ($name in 'agents', 'one.agents', 'two.agents') { & $Kiln unlink $name 2>&1 | Out-Null }
+        foreach ($db in 'agents', 'agents_one', 'agents_two') { & $Kiln --json --confirmed db drop mysql-8.4 $db 2>&1 | Out-Null }
+        $global:LASTEXITCODE = 0
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $agents, "$agents-one", "$agents-two"
+    }
+}
 Check 'kiln updates: PHP patches from windows.php.net; GitHub only once turned on (ADR 0064)' {
     $last = { param($out) ($out -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json).data }
     $data = & $last (Kiln --json updates)

@@ -77,7 +77,11 @@ pub fn create(name: &str, database: &str) -> Result<(), String> {
     match provider.create_database(&dirs, &record.ports, database) {
         Some(Ok(true)) => {
             say!("Created the database {database} on {name}.");
-            Ok(())
+            let made = crate::worktree_db::Database {
+                on: name.to_owned(),
+                name: database.to_owned(),
+            };
+            crate::mcp_made::note(&mut crate::web::open_store()?, None, Some(&made))
         }
         Some(Ok(false)) => Err(format!("{name} already has a database called {database}")),
         Some(Err(e)) => Err(format!("cannot make the database {database}: {e}")),

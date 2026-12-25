@@ -16,6 +16,7 @@ use crate::worktree_db::{Database, folder_key};
 /// Prints every configured connection, and whether it leads to a database that is there. It
 /// logs in, and does nothing more.
 ///
+/// - Windows takes two seconds to refuse a closed port, so each is tried once.
 /// - A port that refuses, a login that fails, a name the server doesn't have or a driver PHP
 ///   lacks is `none`: nothing the app runs now gets further.
 /// - What takes too long, or is a kind this doesn't know, is `unsure`.
@@ -38,6 +39,20 @@ $about = function ($name) use ($db) {
         'port' => (int) (($c['port'] ?? 0) ?: $usual), 'database' => (string) ($c['database'] ?? '')];
 };
 $first = $about($default);
+$answers = [];
+$answering = function ($host, $port) use (&$answers) {
+    $at = $host.':'.$port;
+    if (! isset($answers[$at])) {
+        $began = microtime(true);
+        $socket = @fsockopen($host, $port, $code, $why, 5);
+        $took = microtime(true) - $began;
+        if ($socket !== false) {
+            fclose($socket);
+        }
+        $answers[$at] = $socket !== false ? 'there' : ($took > 4.5 ? 'unsure' : 'none');
+    }
+    return $answers[$at];
+};
 $all = [];
 foreach (array_unique(array_merge([$default], array_keys($app->make('config')->get('database.connections', [])))) as $name) {
     $began = microtime(true);
@@ -58,17 +73,15 @@ foreach (array_unique(array_merge([$default], array_keys($app->make('config')->g
             $c['state'] = 'unsure';
         } elseif ($c['default']) {
             $c['state'] = 'there';
+        } elseif (! in_array($family($c['driver']), PDO::getAvailableDrivers(), true)) {
+            $c['state'] = 'none';
         } elseif ([$c['host'], $c['port']] === [$first['host'], $first['port']] && $family($c['driver']) !== $family($first['driver'])) {
             $c['state'] = 'none';
         } else {
-            $socket = @fsockopen($c['host'], $c['port'], $code, $why, 4);
-            if ($socket === false) {
-                $c['state'] = microtime(true) - $began > 3.5 ? 'unsure' : 'none';
-            } else {
-                fclose($socket);
-                $began = microtime(true);
+            $c['state'] = $answering($c['host'], $c['port']);
+            $began = microtime(true);
+            if ($c['state'] === 'there') {
                 $db->connection($name)->getPdo();
-                $c['state'] = 'there';
             }
         }
     } catch (Throwable $e) {
@@ -249,6 +262,18 @@ fn read_answer(out: &str) -> Option<Vec<Connection>> {
     all.iter().any(|c| c.default).then_some(all)
 }
 
+/// Whether `own`, a worktree's, is where `default`, its app's connection, leads.
+#[must_use]
+pub fn is_own(own: &Database, default: &Connection) -> bool {
+    match own.file() {
+        Some(file) => {
+            default.driver == "sqlite"
+                && folder_key(Path::new(&default.database)) == folder_key(file)
+        }
+        None => default.database.eq_ignore_ascii_case(&own.name),
+    }
+}
+
 /// Whether an app with these connections can reach no database but `own`, a worktree's.
 ///
 /// # Errors
@@ -258,14 +283,7 @@ pub fn only(own: &Database, all: &[Connection]) -> Result<(), String> {
         .iter()
         .find(|c| c.default)
         .ok_or("it has no default database connection")?;
-    let is_own = match own.file() {
-        Some(file) => {
-            default.driver == "sqlite"
-                && folder_key(Path::new(&default.database)) == folder_key(file)
-        }
-        None => default.database.eq_ignore_ascii_case(&own.name),
-    };
-    if !is_own {
+    if !is_own(own, default) {
         return Err(format!(
             "it chooses its database in another way than DB_DATABASE in .env, and would still use {default}"
         ));

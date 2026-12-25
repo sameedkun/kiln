@@ -64,6 +64,10 @@ pub fn sources() -> Result<Vec<Source>, String> {
     if let Some(paths) = kiln_daemon::Paths::for_user() {
         all.push(kiln("kiln", "Kiln's daemon", paths.log));
     }
+    // Only once there is something in it (ADR 0100).
+    if let Some(path) = crate::mcp_log::path().filter(|p| p.is_file()) {
+        all.push(kiln("assistants", "What AI assistants changed", path));
+    }
     let web = crate::web::server()?;
     all.push(kiln("web", "Web server", web.log_file()));
     all.push(kiln(

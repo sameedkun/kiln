@@ -32,6 +32,8 @@ mod history;
 mod init;
 mod logs;
 mod mcp;
+mod mcp_log;
+mod mcp_made;
 mod migrate;
 mod new;
 mod node;
@@ -159,7 +161,8 @@ enum Command {
         action: Option<UpdatesAction>,
     },
     /// A Model Context Protocol server on standard input and output, for AI assistants: reads
-    /// sites, services, logs and history; changes only when allowed (ADR 0066).
+    /// sites, services, logs and history. What else it may do is `kiln mcp access` (ADR 0066,
+    /// ADR 0100).
     Mcp {
         #[command(subcommand)]
         action: Option<McpAction>,
@@ -220,6 +223,16 @@ enum Command {
         /// The command and its arguments.
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
         command: Vec<String>,
+    },
+    /// Run a project's tests (Pest or `PHPUnit`), never on a database a site uses: refused when
+    /// phpunit.xml would leave them on one, or when Kiln can't tell (ADR 0100). `kiln run`
+    /// runs them as they are.
+    Test {
+        /// The site, e.g. shop or feature-x.shop.
+        site: String,
+        /// Only the tests whose name matches.
+        #[arg(long, allow_hyphen_values = true)]
+        filter: Option<String>,
     },
     /// Open a site's folder in your editor, or with --goto a file in it at a line, e.g.
     /// `kiln code shop --goto app/Models/User.php:42` (ADR 0085).
@@ -892,8 +905,15 @@ enum AppAction {
 
 #[derive(Debug, Subcommand)]
 enum McpAction {
-    /// Let assistants start, stop and restart services and undo changes (`on`), or only read
-    /// (`off`, the default).
+    /// How far assistants may go: only read (the default); isolate: also make worktrees and
+    /// databases of their own, run tests on a database no site uses, and change what they made;
+    /// change: also what is yours. Without a level, shows it, and each tool.
+    Access {
+        #[arg(value_parser = ["read", "isolate", "change"])]
+        level: Option<String>,
+    },
+    /// Let assistants start, stop and restart services and undo changes (`on`), as before there
+    /// were levels; `off` lets them only read.
     AllowChanges {
         #[arg(value_parser = ["on", "off"])]
         state: String,
@@ -1327,7 +1347,9 @@ fn changes_state(command: &Command) -> bool {
             | Command::Logs { .. }
             | Command::Footprint
             // It serves for hours; each tool runs its own `kiln`, which locks as it needs.
-            | Command::Mcp { action: None }
+            | Command::Mcp {
+                action: None | Some(McpAction::Access { level: None }),
+            }
             | Command::Requests { .. }
             | Command::Updates { action: None }
             | Command::Db {
@@ -1351,6 +1373,7 @@ fn changes_state(command: &Command) -> bool {
             // A test run or queue:work lasts minutes or hours; it reads Kiln's state once and
             // changes nothing of Kiln's (ADR 0084).
             | Command::Run { .. }
+            | Command::Test { .. }
             | Command::Code { .. }
             | Command::Editor { action: None }
             | Command::Config {
@@ -1833,6 +1856,7 @@ fn is_site_tool(command: &Command) -> bool {
             | Command::Init { .. }
             | Command::Domain { .. }
             | Command::Run { .. }
+            | Command::Test { .. }
             | Command::Code { .. }
             | Command::Editor { .. }
             | Command::Config { .. }
@@ -1867,6 +1891,7 @@ fn run_site_tools(command: Command) -> Result<(), String> {
             site, list: true, ..
         } => run::list(&site),
         Command::Run { site, command, .. } => run::run(&site, &command),
+        Command::Test { site, filter } => run::test(&site, filter.as_deref()),
         Command::Config { action } => match action {
             ConfigAction::Show { target } => config::show(&target),
             ConfigAction::Save {
@@ -1948,6 +1973,7 @@ fn run_updates(action: Option<UpdatesAction>) -> Result<(), String> {
 fn run_mcp(action: Option<McpAction>) -> Result<(), String> {
     match action {
         None => mcp::serve(),
+        Some(McpAction::Access { level }) => mcp::access(level.as_deref()),
         Some(McpAction::AllowChanges { state }) => mcp::set_allow_changes(state == "on"),
     }
 }

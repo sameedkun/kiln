@@ -221,6 +221,8 @@ export interface KilnSettings {
   https: PortSetting;
   php_workers: number;
   mcp_allow_changes?: boolean;
+  /** How far AI assistants may go (ADR 0100). */
+  mcp_access?: "read" | "isolate" | "change";
   check_kiln_updates?: boolean;
   /** Kiln answers every name under its TLD; the hosts file isn't needed (ADR 0078). */
   wildcard_dns?: boolean;

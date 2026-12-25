@@ -125,6 +125,7 @@ const COMMANDS: &[(&[&str], bool)] = &[
     // A newer Kiln (ADR 0096): only from Kiln's own releases, only with its signature.
     (&["updates", "install"], true),
     (&["mcp", "allow-changes"], false),
+    (&["mcp", "access"], false),
     (&["web", "install"], false),
     (&["web", "start"], false),
     (&["web", "stop"], false),

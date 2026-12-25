@@ -1022,12 +1022,14 @@ pub fn settings() -> Result<(), String> {
     };
     let (http, https) = (port(&HTTP)?, port(&HTTPS)?);
     if crate::out::json() {
+        let mcp = crate::mcp::Allowed::now();
         crate::out::data(serde_json::json!({
             "tld": tld.as_str(),
             "http": http,
             "https": https,
             "php_workers": workers,
-            "mcp_allow_changes": crate::mcp::changes_allowed(),
+            "mcp_allow_changes": mcp.services,
+            "mcp_access": mcp.access.word(),
             "check_kiln_updates": crate::updates::check_kiln(&store),
             // Names without the hosts file (ADR 0078).
             "wildcard_dns": wildcard_dns(&store),
