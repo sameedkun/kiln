@@ -73,7 +73,7 @@ publisher, and checks it before using it.
 Kiln opens on a short set-up. Each step says what it will change and waits for you, and you can
 leave any of them for later (**Settings → Set up Kiln** opens it again).
 
-![The set-up: Welcome, Web server, PHP, HTTPS, Site names, Projects, Terminal, Sign-in](docs/images/onboarding.png)
+![The set-up: the web server and PHP, HTTPS and names, projects, the terminal and sign-in](docs/images/onboarding.png)
 
 | Step | What happens | What Windows asks |
 |---|---|---|
@@ -272,7 +272,7 @@ changes nothing.
 
 | What you see | What to do |
 |---|---|
-| The browser can't find `shop.test` | Settings → Site names, or run `kiln dns on`. A VPN or a browser's own "secure DNS" can also get in the way |
+| The browser can't find `shop.test` | Settings → Sites, or run `kiln dns on`. A VPN or a browser's own "secure DNS" can also get in the way |
 | A certificate warning | Set up HTTPS in Settings → Set up Kiln, then restart the browser |
 | The address needs `:8080` | Another program has port 80. Doctor names it |
 | `php` or `kiln` isn't found, or is the wrong version | Open a new terminal. `kiln which` says what runs in a folder, and why |
@@ -284,7 +284,7 @@ says. Read it before you post it: it can contain your project names and folder p
 
 ## Update
 
-**From 0.1.3 on, Kiln updates itself:** open **Settings → Updates**, choose **Check now**, then
+**From 0.1.3 on, Kiln updates itself:** open **Settings → About**, choose **Check now**, then
 **Update**. Kiln downloads the new version, checks its signature, installs it and opens again.
 Your sites and services stop for about a minute; your data and settings stay. In a terminal it's
 `kiln updates install`.

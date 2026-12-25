@@ -5,7 +5,7 @@ import type { Page } from "@playwright/test";
  * Why axe may leave a contrast check unfinished: it can't see through layers, or the text is
  * a single character (a count), or an empty field showing its placeholder. All are measured from the design values instead.
  */
-const layered = new Set(["bgOverlap", "bgGradient", "bgImage", "bgFilter", "pseudoContent", "elmPartiallyObscured", "nonBmp", "shortTextContent", "emptyValue"]);
+const layered = new Set(["bgOverlap", "bgGradient", "bgImage", "bgFilter", "pseudoContent", "elmPartiallyObscured", "elmPartiallyObscuring", "nonBmp", "shortTextContent", "emptyValue"]);
 
 /** What axe finds on a page, and the contrast checks it left unfinished for no known reason. */
 export async function scan(page: Page) {

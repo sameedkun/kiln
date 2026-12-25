@@ -192,7 +192,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
       answer(false);
       setAsk({
         title: "Find every site by name from now on?",
-        intro: `Browsers look .${settings?.tld ?? "test"} names up in Windows' hosts file, and each new name there needs an administrator prompt. Kiln can answer every .${settings?.tld ?? "test"} name itself instead: one prompt now, and every site you add later just works. Settings → Site names switches back.`,
+        intro: `Browsers look .${settings?.tld ?? "test"} names up in Windows' hosts file, and each new name there needs an administrator prompt. Kiln can answer every .${settings?.tld ?? "test"} name itself instead: one prompt now, and every site you add later just works. Settings → Sites switches back.`,
         action: "Turn it on",
         args: dnsArgs,
         done: `Kiln answers every .${settings?.tld ?? "test"} name now: new sites work at once.`,
