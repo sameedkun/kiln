@@ -897,6 +897,41 @@ fn follow_app_url(store: &StateStore, host: &HostName, url: &str) -> Result<(), 
     Ok(())
 }
 
+/// The `APP_URL` a new Laravel project comes with (`http://localhost`, or its `artisan serve`
+/// address) says nothing of the project: `url` in its place. Any other is somebody's choice.
+fn from_example(text: &str, url: &str) -> Option<String> {
+    let old = kiln_platform::env_file::value_of(text, "APP_URL")?;
+    let rest = old.trim_end_matches('/').strip_prefix("http://")?;
+    let (host, port) = rest.split_once(':').unwrap_or((rest, "80"));
+    (matches!(host, "localhost" | "127.0.0.1") && port.parse::<u16>().is_ok())
+        .then(|| kiln_platform::env_file::set(text, "APP_URL", url.trim_end_matches('/')))
+}
+
+/// The site's own address in the `.env` that was just made for `project` (I-153): links in its mails
+/// and queued jobs would lead nowhere otherwise. Not journaled: the file is as new as the project.
+pub(crate) fn first_app_url(project: &Path) -> Result<(), String> {
+    let store = open_store()?;
+    let urls = site_urls(&store);
+    let Some(url) = resolved(&store)?
+        .sites
+        .iter()
+        .find(|s| s.alias_of.is_none() && s.project == project)
+        .and_then(|s| urls.get(s.host.as_str()))
+    else {
+        return Ok(());
+    };
+    let env = project.join(".env");
+    let Some(text) = std::fs::read_to_string(&env)
+        .ok()
+        .and_then(|text| from_example(&text, url))
+    else {
+        return Ok(());
+    };
+    std::fs::write(&env, text).map_err(|e| format!("cannot write {}: {e}", env.display()))?;
+    say!("APP_URL in its .env is {url}.");
+    Ok(())
+}
+
 #[cfg(windows)]
 pub(crate) fn trust_hint() -> Result<(), String> {
     let root = apply::ca_store()?.root().map_err(|e| e.to_string())?;
@@ -1700,6 +1735,37 @@ mod framework_tests {
 #[cfg(test)]
 mod app_url_tests {
     use super::*;
+
+    #[test]
+    fn a_new_projects_example_address_is_replaced_and_a_chosen_one_isnt() {
+        let url = "https://shop.test";
+        for old in [
+            "http://localhost",
+            "http://localhost:8000",
+            "http://127.0.0.1:8000/",
+        ] {
+            let text = format!("APP_NAME=x\nAPP_URL={old}\nDB_CONNECTION=sqlite\n");
+            let new = from_example(&text, url).unwrap();
+            assert_eq!(
+                new,
+                "APP_NAME=x\nAPP_URL=https://shop.test\nDB_CONNECTION=sqlite\n"
+            );
+        }
+        for kept in [
+            "http://shop.test",
+            "https://localhost",
+            "http://localhost/app",
+            "",
+            "https://x.trycloudflare.com",
+        ] {
+            assert_eq!(
+                from_example(&format!("APP_URL={kept}\n"), url),
+                None,
+                "{kept}"
+            );
+        }
+        assert_eq!(from_example("APP_NAME=x\n", url), None);
+    }
 
     #[test]
     fn app_url_follows_the_sites_scheme_and_port_only_on_its_own_name() {

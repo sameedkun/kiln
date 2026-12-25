@@ -190,7 +190,7 @@ enum Command {
     Tinker {
         /// The site, e.g. shop.
         site: String,
-        /// The PHP to run, e.g. `User::count()`.
+        /// The PHP to run, e.g. `echo App\Models\User::count();`. Only what it prints shows.
         code: String,
     },
     /// A Laravel site's queue: how many jobs wait, and which failed (ADR 0107).

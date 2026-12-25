@@ -979,7 +979,7 @@ function SiteTinker({ site }: { site: Site }) {
         }}
         rows={5}
         spellCheck={false}
-        placeholder="User::count()"
+        placeholder="echo App\Models\User::count();"
         className="w-full rounded-lg border border-line bg-transparent p-2.5 font-mono text-xs text-text outline-none focus:border-ember"
       />
       <div className="mt-2 flex items-center gap-3">
@@ -990,7 +990,7 @@ function SiteTinker({ site }: { site: Site }) {
       </div>
       {result && (
         <pre className={`mt-4 max-h-[360px] overflow-auto whitespace-pre-wrap rounded-lg border p-3 font-mono text-xs ${result.ok ? "border-line text-text" : "border-bad text-bad"}`}>
-          {result.text || "(no output)"}
+          {result.text || (result.ok ? "It printed nothing: echo or dump() what you want to see." : "(no output)")}
         </pre>
       )}
     </div>

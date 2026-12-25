@@ -1756,6 +1756,15 @@ commits and PRs.
 - **Cause:** a service's Tools tab said "sites wired to it are updated". The command doesn't, and says so.
 - **Fix:** the tab says that they keep the old port until they are wired again.
 
+### I-153: a new project's APP_URL named artisan's own server (fixed)
+
+- **Found:** 2026-12-26, while the guides were written and tried.
+- **Cause:** Laravel's example `.env` says `http://localhost:8000`, and `kiln new` and `kiln init` left it.
+- **Effect:** links in mails and queued jobs led to a server that wasn't there.
+- **Fix:** where the `.env` was just made and still has the example's address, it gets the site's.
+- In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
+  has an `echo`, and a run without output says so.
+
 ### I-150: a test could have stopped the Kiln in use on the same PC (fixed)
 
 - **Found:** 2026-12-26, when it failed while other tests ran at the same time.

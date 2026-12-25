@@ -603,6 +603,9 @@ Check 'kiln new shop --db mysql-8.4: created, its .env pointed at MySQL, migrate
     Expect 'now points at mysql-8.4' $out
     $count = Client 'mysql-8.4' 'shop' 'SELECT COUNT(*) FROM migrations;'
     if ($count -notmatch '(?m)^\s*[1-9]') { throw "no migrations on mysql-8.4:`n$count" }
+    # Its own address, not artisan serve's (I-153).
+    $address = (SiteBase 'shop').TrimEnd('/')
+    if ((Get-Content (Join-Path $projects 'shop\.env') -Raw) -notmatch "(?m)^APP_URL=$([regex]::Escape($address))\s*$") { throw "APP_URL isn't $address" }
 }
 # Laravel keeps its sessions in the database by default, so a page load reads and writes it.
 function ShopPage {

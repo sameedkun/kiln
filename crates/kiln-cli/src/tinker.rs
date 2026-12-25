@@ -12,7 +12,10 @@ const MOST: usize = 256 * 1024;
 /// `kiln tinker <site> <code>`: runs it, prints its output, fails with its exit code.
 pub fn run(site: &str, code: &str) -> Result<(), String> {
     if code.trim().is_empty() {
-        return Err("give the PHP to run, e.g. `kiln tinker shop \"User::count()\"`".into());
+        return Err(
+            "give the PHP to run, e.g. `kiln tinker shop \"echo App\\Models\\User::count();\"`"
+                .into(),
+        );
     }
     let store = crate::web::open_store()?;
     let tld = kiln_runtime::tld(&store).map_err(|e| e.to_string())?;
@@ -60,6 +63,9 @@ pub fn run(site: &str, code: &str) -> Result<(), String> {
         }));
     } else {
         print!("{text}");
+        if text.trim().is_empty() && output.status.success() {
+            say!("It printed nothing: `echo` or `dump()` what you want to see.");
+        }
     }
     if output.status.success() {
         Ok(())
