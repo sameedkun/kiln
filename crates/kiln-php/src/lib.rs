@@ -14,6 +14,7 @@ pub mod ini;
 pub mod install;
 pub mod linux;
 pub mod pecl;
+pub mod record;
 pub mod xdebug;
 
 pub use index::{INDEX_LIMIT, INDEX_URL, IndexError, PhpRelease};

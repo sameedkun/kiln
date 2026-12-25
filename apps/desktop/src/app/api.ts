@@ -293,6 +293,48 @@ export interface SiteRequests {
   failing_hours?: number[];
   statuses?: { "2xx": number; "3xx": number; "4xx": number; "5xx": number };
 }
+/** `queries.get` (ADR 0105): what the recorded requests to a site did. */
+export interface RecordedRequest {
+  id: string;
+  /** Seconds since 1970. */
+  at: number;
+  method: string;
+  uri: string;
+  route: string | null;
+  action: string | null;
+  status: number;
+  ms: number;
+  queries: number;
+  sql_ms: number;
+  /** Queries that ran five times or more, the same from the same line. */
+  repeated: number;
+  slow: number;
+  http: number;
+  /** The class of the exception it ended in. */
+  error: string | null;
+}
+export interface QueriesList {
+  host: string;
+  recording: boolean;
+  /** Kiln can record it: a Laravel site, on Windows. */
+  available: boolean;
+  requests: RecordedRequest[];
+}
+interface Place {
+  file: string;
+  /** None for a Blade view, whose compiled lines aren't its own. */
+  line: number | null;
+}
+/** One request in full. */
+export interface RequestDetail extends RecordedRequest {
+  advice: string[];
+  memory: number;
+  more: number;
+  groups: { sql: string; from: Place | null; on: string; count: number; ms: number; slowest_ms: number }[];
+  calls: { method: string; url: string; status: number; ms: number | null; from: Place | null }[];
+  cache: { hits: number; misses: number };
+  jobs: string[];
+}
 export interface RequestsList {
   log: string;
   sites: SiteRequests[];

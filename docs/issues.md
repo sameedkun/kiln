@@ -1725,3 +1725,12 @@ commits and PRs.
 - **Effect:** `shop-x.test` beside `x.shop.test`, without the link's HTTPS and PHP version. Which of
   the two decided the `php` used in that folder depended on their names.
 - **Fix:** a parked folder that is a linked worktree is served by its link only.
+
+### I-150: a test could have stopped the Kiln in use on the same PC (fixed)
+
+- **Found:** 2026-12-26, when it failed while other tests ran at the same time.
+- **Cause:** the test of the hidden window that hears Windows shutting down looked for the window by
+  its class. Every Kiln program has one, and the first found got the message that Windows is ending.
+- **Effect:** `cargo test` on a PC with Kiln running could make it stop its services, as for a real
+  shutdown. Only for people who build Kiln.
+- **Fix:** it only takes a window of its own process.

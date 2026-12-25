@@ -42,7 +42,7 @@ Windows itself.
 | Completion in the shell | no | | yes | not described |
 | **Seeing inside** | | | | |
 | Requests: time, status, slowest | yes | `requests.rs` | yes | yes |
-| Queries of a request | no | | yes | yes, in Pro |
+| Queries of a request, where they came from, which repeat | yes, Laravel | `queries.rs`, `record.php` | yes | yes, in Pro |
 | Dumps | yes | `devprocs.rs` | yes | yes, in Pro |
 | Failed jobs and queue length | no | | yes | part |
 | **The product** | | | | |

@@ -222,8 +222,33 @@ mod imp {
     mod tests {
         use super::*;
         use std::sync::atomic::{AtomicU32, Ordering};
+        use windows_sys::Win32::Foundation::HWND;
         use windows_sys::Win32::System::Threading::{CreateEventW, WaitForSingleObject};
-        use windows_sys::Win32::UI::WindowsAndMessaging::{FindWindowW, SendMessageW};
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            FindWindowExW, GetWindowThreadProcessId, SendMessageW,
+        };
+
+        /// The hidden window of this very process. Every Kiln program has one of that class: told
+        /// here that Windows is ending, the Kiln in use on the PC would stop its services.
+        fn own_window() -> Option<HWND> {
+            let class = wide(super::super::WINDOW_CLASS);
+            let mut hwnd = std::ptr::null_mut();
+            loop {
+                // SAFETY: NUL-terminated class, any title, after the window found before.
+                hwnd = unsafe {
+                    FindWindowExW(std::ptr::null_mut(), hwnd, class.as_ptr(), std::ptr::null())
+                };
+                if hwnd.is_null() {
+                    return None;
+                }
+                let mut pid = 0;
+                // SAFETY: the window just found; `pid` outlives the call.
+                unsafe { GetWindowThreadProcessId(hwnd, &raw mut pid) };
+                if pid == std::process::id() {
+                    return Some(hwnd);
+                }
+            }
+        }
 
         #[test]
         fn the_hidden_window_hears_the_end_and_not_a_shutdown_called_off() {
@@ -238,10 +263,7 @@ mod imp {
             .unwrap();
             assert!(on_end(0x3FE, "again", Box::new(|| {})).is_err());
             assert!(!ending());
-            let class = wide(super::super::WINDOW_CLASS);
-            // SAFETY: NUL-terminated class, any title.
-            let hwnd = unsafe { FindWindowW(class.as_ptr(), std::ptr::null()) };
-            assert!(!hwnd.is_null());
+            let hwnd = own_window().expect("this process's window");
             // SAFETY: the window just found; these messages carry no pointers.
             let send = |message, wparam| unsafe { SendMessageW(hwnd, message, wparam, 0) };
             assert_eq!(send(WM_QUERYENDSESSION, 0), 1, "it never stands in the way");

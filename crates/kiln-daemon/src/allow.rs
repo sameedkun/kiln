@@ -116,6 +116,10 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["tinker"], false),
     // A site's own command (ADR 0084): artisan, composer or a vendor/bin tool, checked by kiln.
     (&["run"], false),
+    // Which sites' requests are recorded, and forgetting them (ADR 0105).
+    (&["record", "on"], false),
+    (&["record", "off"], false),
+    (&["record", "clear"], false),
     // The user's editor on a site's folder or a file inside it (ADR 0085).
     (&["code"], false),
     (&["editor", "use"], false),

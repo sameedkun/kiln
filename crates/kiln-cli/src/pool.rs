@@ -41,12 +41,17 @@ pub fn workers(store: &StateStore) -> Result<usize, String> {
     }
 }
 
-/// What PHP needs to run: the build per pool id (its version), and each PHP site's pool.
+/// What PHP needs to run: the build per pool id (its version), each PHP site's pool, and the
+/// versions a site being recorded uses (ADR 0105).
 #[derive(Debug, Default)]
 pub struct Needs {
     pub versions: BTreeMap<String, PhpRecord>,
     pub site_pools: BTreeMap<String, String>,
+    pub recording: std::collections::BTreeSet<String>,
 }
+
+/// How many workers record: a request may ask the site for another one while it runs.
+const RECORD_WORKERS: usize = 3;
 
 /// One pool per version that a PHP site uses ([ADR 0016] §5). With no PHP sites at all, the
 /// default version, so new sites work at once.
@@ -55,12 +60,16 @@ pub fn needs(store: &StateStore) -> Result<Needs, String> {
     let installed = kiln_runtime::installed(store).map_err(|e| e.to_string())?;
     let versions = kiln_runtime::site_versions(store, &resolved.sites, &installed)
         .map_err(|e| e.to_string())?;
+    let recorded = crate::queries::sites(store);
     let mut needs = Needs::default();
     for site in resolved.sites.iter().filter(|s| s.driver.uses_php()) {
         if let Some(php) = versions.get(site.host.as_str()).and_then(|v| v.php.clone()) {
-            needs
-                .site_pools
-                .insert(site.host.to_string(), php.version.clone());
+            let mut pool = php.version.clone();
+            if crate::queries::is_recorded(&recorded, site) {
+                pool.push_str(kiln_web::RECORD_POOL_SUFFIX);
+                needs.recording.insert(php.version.clone());
+            }
+            needs.site_pools.insert(site.host.to_string(), pool);
             needs.versions.insert(php.version.clone(), php);
         }
     }
@@ -156,6 +165,21 @@ pub fn plan(store: &StateStore, running: Option<&Pools>) -> Result<Option<Pools>
             Some(pool) => pool.clone(),
             None => pool_for(php, workers)?,
         });
+        // Its recording workers, when a site on it is recorded (ADR 0105).
+        if needs.recording.contains(&php.version) {
+            let id = format!("{}{}", php.version, kiln_web::RECORD_POOL_SUFFIX);
+            let now = running.and_then(|r| r.pools.iter().find(|p| p.id == id));
+            let ports = match now {
+                Some(pool) => pool.workers.iter().map(|w| w.port).collect(),
+                None => free_ports(RECORD_WORKERS)
+                    .map_err(|e| format!("cannot find free ports: {e}"))?,
+            };
+            let spec = crate::queries::pool(php, &ports, DEFAULT_MAX_REQUESTS)?;
+            pools.push(match now {
+                Some(existing) if *existing == spec => existing.clone(),
+                _ => spec,
+            });
+        }
         // Its debug worker, when Xdebug is on for it (ADR 0061 §2).
         if crate::xdebug::is_on(store, &php.version) {
             let id = format!("{}{}", php.version, kiln_web::DEBUG_POOL_SUFFIX);

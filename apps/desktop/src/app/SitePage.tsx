@@ -21,6 +21,7 @@ import { downLabel } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
+import { SiteQueries } from "./Queries";
 import { framework, frameworkId } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
 import { SiteCheck } from "./SiteCheck";
@@ -128,6 +129,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
         tabs={[
           { id: "overview", label: "Overview" },
           { id: "requests", label: "Requests" },
+          ...(site.driver === "laravel" ? [{ id: "queries", label: "Queries" }] : []),
           { id: "logs", label: "Logs" },
           { id: "dumps", label: "Dumps" },
           { id: "env", label: ".env" },
@@ -146,6 +148,8 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       )}
       {tab === "commands" ? null : tab === "check" ? (
         <SiteCheck site={site} />
+      ) : tab === "queries" ? (
+        <SiteQueries site={site} />
       ) : tab === "tinker" ? (
         <SiteTinker site={site} />
       ) : tab === "env" ? (

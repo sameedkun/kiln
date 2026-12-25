@@ -42,6 +42,7 @@ mod php;
 mod pool;
 mod project;
 mod proxy;
+mod queries;
 mod requests;
 mod run;
 mod self_update;
@@ -267,6 +268,19 @@ enum Command {
         /// One site, e.g. shop or shop.test.
         site: Option<String>,
     },
+    /// The database queries of each request to a Laravel site being recorded: how many, how long,
+    /// where in your code they came from, and which repeat (ADR 0105).
+    Queries {
+        /// The site, e.g. shop.
+        site: String,
+        /// One request in full, by its id from the list.
+        request: Option<String>,
+    },
+    /// Record what a Laravel site's requests do, for `kiln queries`. Off until you turn it on.
+    Record {
+        #[command(subcommand)]
+        action: RecordAction,
+    },
     /// What Kiln uses on this PC: memory and CPU per kind of Kiln process, disk use per folder
     /// (ADR 0063). Changes nothing.
     Footprint,
@@ -469,6 +483,17 @@ enum ImportFrom {
         #[arg(long)]
         force: bool,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum RecordAction {
+    /// Record each request to a Laravel site from now on: its queries, calls to other servers,
+    /// jobs. Only that site's requests cost a little more; the project isn't changed.
+    On { site: String },
+    /// Stop recording. What was recorded stays.
+    Off { site: String },
+    /// Delete what was recorded of a site.
+    Clear { site: String },
 }
 
 #[derive(Debug, Subcommand)]
@@ -1351,6 +1376,7 @@ fn changes_state(command: &Command) -> bool {
                 action: None | Some(McpAction::Access { level: None }),
             }
             | Command::Requests { .. }
+            | Command::Queries { .. }
             | Command::Updates { action: None }
             | Command::Db {
                 // None is the client: a session can last hours, and changes nothing of Kiln's.
@@ -1820,6 +1846,14 @@ fn run(command: Command) -> Result<(), String> {
     }
 }
 
+fn run_record(action: &RecordAction) -> Result<(), String> {
+    match action {
+        RecordAction::On { site } => queries::record(site, true),
+        RecordAction::Off { site } => queries::record(site, false),
+        RecordAction::Clear { site } => queries::clear(site),
+    }
+}
+
 fn run_migrate(action: MigrateAction) -> Result<(), String> {
     match action {
         MigrateAction::Scan => migrate::scan(),
@@ -1849,7 +1883,9 @@ fn run_node(action: NodeAction) -> Result<(), String> {
 fn is_site_tool(command: &Command) -> bool {
     matches!(
         command,
-        Command::Group { .. }
+        Command::Queries { .. }
+            | Command::Record { .. }
+            | Command::Group { .. }
             | Command::Git { .. }
             | Command::Share { .. }
             | Command::Tinker { .. }
@@ -1866,6 +1902,8 @@ fn is_site_tool(command: &Command) -> bool {
 fn run_site_tools(command: Command) -> Result<(), String> {
     debug_assert!(is_site_tool(&command), "{command:?} isn't a site tool");
     match command {
+        Command::Queries { site, request } => queries::queries(&site, request.as_deref()),
+        Command::Record { action } => run_record(&action),
         Command::Group { site, group } => groups::set(&site, group.as_deref()),
         Command::Git { action } => run_git(action),
         Command::Share { site, stop, lan } => share::run(&site, stop, lan),

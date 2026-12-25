@@ -328,6 +328,7 @@ impl Daemon {
         "updates.kiln",
         "updates.check_now",
         "requests.get",
+        "queries.get",
         "services.databases",
         "git.branches",
         "services.snapshots",
@@ -827,6 +828,27 @@ impl Daemon {
         }
     }
 
+    /// `queries.get` (ADR 0105): what the requests to a site did, or one of them in full. Only a
+    /// site's name and a request's id reach the command line.
+    fn queries(&self, params: &Value) -> Result<Value, RpcError> {
+        let host = params["host"].as_str().unwrap_or_default();
+        let plain = !host.is_empty()
+            && !host.starts_with(['-', '.'])
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !plain {
+            return Err(RpcError::kiln(format!("{host:?} isn't a site's name")));
+        }
+        match params["request"].as_str() {
+            None => self.read(&["queries", host]),
+            Some(id) if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) => {
+                self.read(&["queries", host, id])
+            }
+            Some(id) => Err(RpcError::kiln(format!("{id:?} isn't a request's id"))),
+        }
+    }
+
     /// `git.branches` ([ADR 0075]): a site's branches and worktrees. Only a site's name
     /// reaches the command line.
     ///
@@ -1217,6 +1239,7 @@ impl Handler for Daemon {
             }
             "logs.tail" => self.log_tail(params),
             "requests.get" => self.requests(params),
+            "queries.get" => self.queries(params),
             "services.logs" => self.service_logs(params),
             "services.databases" => self.service_databases(params),
             "services.snapshots" => {

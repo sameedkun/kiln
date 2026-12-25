@@ -10,7 +10,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 2 | **Moving in** | databases done, in the terminal and the app; sites next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
 | 3 | **Parallel work**: worktrees and agents | done 2026-12-25, but for `kiln new` and `kiln init` holding the lock | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | after 3 | every finding of the design review is fixed or refused with a reason |
-| 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
+| 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
 | 8 | **Documentation site, logo, 1.0** | | |

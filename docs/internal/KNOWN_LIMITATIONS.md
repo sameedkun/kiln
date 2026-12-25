@@ -67,4 +67,5 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## The app
 
-- No SQL queries, and no detail of a single request beyond its time and status.
+- The queries of a request are recorded for Laravel sites on Windows only, and for web requests, not
+  commands or queue workers. Other sites show a request's time and status.

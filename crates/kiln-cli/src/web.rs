@@ -481,10 +481,9 @@ pub fn restart_php(store: &StateStore, version: &str) -> Result<(), String> {
         pools: running
             .pools
             .iter()
-            // Its debug worker too: its php.ini is the PHP's, written again (ADR 0061).
-            .filter(|p| {
-                p.id != version && p.id != format!("{version}{}", kiln_web::DEBUG_POOL_SUFFIX)
-            })
+            // Its debug and recording workers too: their php.ini is the PHP's, written again
+            // (ADR 0061, 0105).
+            .filter(|p| p.id.split('+').next() != Some(version))
             .cloned()
             .collect(),
     };

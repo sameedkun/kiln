@@ -201,13 +201,22 @@ impl WebConfig {
         let upstreams = site
             .php_pool
             .as_ref()
-            .and_then(|id| self.php_pools.get(id))
+            .and_then(|id| {
+                // Without recording workers, the version's others: never the files as they are.
+                self.php_pools
+                    .get(id)
+                    .filter(|upstreams| !upstreams.is_empty())
+                    .or_else(|| self.php_pools.get(version_of(id)))
+            })
             .filter(|upstreams| !upstreams.is_empty());
         // Requests asking for Xdebug go to the PHP's debug worker, if it runs (ADR 0061).
         let debug = site
             .php_pool
             .as_ref()
-            .and_then(|id| self.php_pools.get(&format!("{id}{DEBUG_POOL_SUFFIX}")))
+            .and_then(|id| {
+                self.php_pools
+                    .get(&format!("{}{DEBUG_POOL_SUFFIX}", version_of(id)))
+            })
             .filter(|upstreams| !upstreams.is_empty());
         match upstreams {
             Some(upstreams) => Handler::php(&site.root, upstreams, debug.map(Vec::as_slice)),
@@ -695,6 +704,16 @@ pub const PHP_TRY_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// [ADR 0061]: ../../../docs/adr/0061-xdebug.md
 pub const DEBUG_POOL_SUFFIX: &str = "+xdebug";
+
+/// The workers that record what a site's requests do are the pool `<version>+record` ([ADR 0105]).
+///
+/// [ADR 0105]: ../../../docs/adr/0105-queries-per-request.md
+pub const RECORD_POOL_SUFFIX: &str = "+record";
+
+/// The PHP version of a pool: `8.4.28` of `8.4.28+record`.
+fn version_of(pool: &str) -> &str {
+    pool.strip_suffix(RECORD_POOL_SUFFIX).unwrap_or(pool)
+}
 
 /// A `Cookie` header carrying an Xdebug trigger: `XDEBUG_SESSION` (browser extensions),
 /// `XDEBUG_TRIGGER`, or the profile and trace modes' `XDEBUG_PROFILE` and `XDEBUG_TRACE`
@@ -1209,6 +1228,39 @@ mod tests {
         let handler = &site_route["handle"][0];
         assert_eq!(handler["handler"], "subroute");
         handler["routes"].as_array().unwrap()
+    }
+
+    #[test]
+    fn a_recorded_site_has_workers_of_its_own_and_never_serves_its_files_instead() {
+        let mut config = with_php(vec![site("blog", false), site("shop", false)]);
+        let version = config.sites[0].php_pool.clone().unwrap();
+        let pool = format!("{version}{RECORD_POOL_SUFFIX}");
+        config.sites[1].php_pool = Some(pool.clone());
+        let ports = |config: &WebConfig, n: usize| {
+            let value = json(config);
+            let steps = php_steps(&servers(&value)[HTTP_SERVER]["routes"][n]).clone();
+            let last = steps
+                .iter()
+                .rposition(|s| s["handle"][0]["handler"] == "reverse_proxy");
+            last.map(|at| steps[at]["handle"][0]["upstreams"].clone())
+        };
+        let plain = ports(&config, 0).expect("PHP");
+        // Not running, or not yet: PHP's other workers, never its source as text.
+        assert_eq!(ports(&config, 1), Some(plain.clone()));
+        config
+            .php_pools
+            .insert(pool, vec!["127.0.0.1:9301".parse().unwrap()]);
+        assert_eq!(ports(&config, 0), Some(plain));
+        assert_eq!(
+            ports(&config, 1),
+            Some(serde_json::json!([{"dial": "127.0.0.1:9301"}]))
+        );
+        // Xdebug's worker is the version's, for a recorded site too.
+        config.php_pools.insert(
+            format!("{version}{DEBUG_POOL_SUFFIX}"),
+            vec!["127.0.0.1:9201".parse().unwrap()],
+        );
+        assert!(json(&config).to_string().matches("127.0.0.1:9201").count() >= 2);
     }
 
     #[test]

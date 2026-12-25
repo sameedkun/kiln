@@ -1214,6 +1214,34 @@ function XdebugPage([string[]] $more = @()) {
     $uri = [Uri] $xdebugUrl
     (curl.exe -sS --max-time 30 --resolve "$($uri.Host):$($uri.Port):127.0.0.1" @more $xdebugUrl 2>&1 | Out-String).Trim()
 }
+Check 'kiln record and kiln queries (ADR 0105): a loop found by its line on a real Laravel app, no value kept, other workers untouched' {
+    Add-Content (Join-Path $shop 'routes\web.php') -Encoding ascii -Value @'
+
+Route::get('/kiln-loop', function () {
+    foreach (range(1, 7) as $n) {
+        Illuminate\Support\Facades\DB::table('users')->where('email', "secret-$n@example.com")->count();
+    }
+    return 'looped ' . (get_cfg_var('kiln.record') ? 'recorded' : 'plain');
+});
+'@
+    $url = "$(SiteBase 'shop')kiln-loop"
+    Expect 'looped plain' (Page $url)
+    Expect 'Nothing is recorded' (Kiln queries shop)
+    Expect 'is being recorded' (Kiln record on shop)
+    Expect 'looped recorded' (Page $url)
+    $data = (& $Kiln --json queries shop | Select-Object -Last 1 | ConvertFrom-Json).data
+    $request = $data.requests | Where-Object { $_.uri -eq '/kiln-loop' } | Select-Object -First 1
+    if (-not $data.recording -or -not $request -or $request.repeated -ne 7) { throw "queries: $($data | ConvertTo-Json -Depth 5)" }
+    $detail = Kiln queries shop $request.id
+    Expect 'ran 7 times' $detail
+    Expect 'routes/web.php:' $detail
+    $kept = Get-ChildItem "$env:LOCALAPPDATA\Kiln\record\requests" -File | Get-Content -Raw | Out-String
+    if ($kept -match 'secret-') { throw 'a value given to a query was kept' }
+    Expect 'isn''t recorded any more' (Kiln record off shop)
+    Expect 'looped plain' (Page $url)
+    Expect 'is deleted' (Kiln record clear shop)
+    if (Get-ChildItem "$env:LOCALAPPDATA\Kiln\record\requests" -File) { throw 'something recorded is left' }
+}
 Check 'kiln php xdebug on: fetched, checked, loaded by a debug worker of its own' {
     Expect 'is on for PHP' (Kiln php xdebug on)
     $list = (Kiln --json php list) -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json

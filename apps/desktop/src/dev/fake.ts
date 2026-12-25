@@ -649,6 +649,36 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       database: { on: "mysql-9.7", name: "shop" },
       shared_only: null,
     }),
+    // Recording (ADR 0105): on for a site named in &recording, with one request of each kind.
+    "queries.get": ({ host, request }) => {
+      const now = Math.floor(Date.now() / 1000);
+      const one = (id: string, ago: number, uri: string, status: number, took: number, queries: number, more = {}) => ({ id, at: now - ago, method: "GET", uri, route: null, action: null, status, ms: took, queries, sql_ms: took / 3, repeated: 0, slow: 0, http: 0, error: null, ...more });
+      const requests = [
+        one("a1", 4, "/orders", 200, 412.4, 63, { action: "App\\Http\\Controllers\\OrderController@index", repeated: 58, sql_ms: 231.7, slow: 1 }),
+        one("a2", 9, "/", 200, 38.2, 4),
+        one("a3", 31, "/checkout?step=2", 500, 121.9, 7, { error: "Illuminate\\Database\\QueryException" }),
+        one("a4", 47, "/api/rates", 200, 640.1, 1, { http: 1 }),
+      ];
+      if (!request) return { host, recording: query.has("recording"), available: true, requests: query.has("recording") ? requests : [] };
+      return {
+        ...requests.find((r) => r.id === request)!,
+        advice:
+          request === "a1"
+            ? ["The same query ran 58 times (88.4 ms) from app/Http/Controllers/OrderController.php:31: load it all before the loop, as with() does for a relation", "A query took 134.2 ms, from resources/views/orders/index.blade.php"]
+            : [],
+        memory: 23_068_672,
+        more: 0,
+        groups: [
+          { sql: "select * from `sessions` where `id` = ? limit 1", from: null, on: "mysql", count: 1, ms: 1.2, slowest_ms: 1.2 },
+          { sql: "select * from `orders` where `shop_id` = ? order by `created_at` desc limit 60", from: { file: "app/Http/Controllers/OrderController.php", line: 24 }, on: "mysql", count: 1, ms: 6.3, slowest_ms: 6.3 },
+          { sql: "select * from `customers` where `customers`.`id` = ? limit 1", from: { file: "app/Http/Controllers/OrderController.php", line: 31 }, on: "mysql", count: 58, ms: 88.4, slowest_ms: 2.9 },
+          { sql: "select count(*) as aggregate from `order_lines` inner join `products` on `products`.`id` = `order_lines`.`product_id` where `order_lines`.`order_id` in (?…) and `products`.`archived_at` is null", from: { file: "resources/views/orders/index.blade.php", line: null }, on: "mysql", count: 1, ms: 134.2, slowest_ms: 134.2 },
+        ],
+        calls: request === "a4" ? [{ method: "GET", url: "https://api.example.com/v1/rates", status: 200, ms: 588.3, from: { file: "app/Services/Rates.php", line: 18 } }] : [],
+        cache: { hits: 3, misses: 1 },
+        jobs: request === "a1" ? ["App\\Jobs\\SyncStock"] : [],
+      };
+    },
     "requests.get": ({ host }) => ({
       log: `${DIR}\\logs\\access.log`,
       sites: [{ host, count: 42, failures: 1, median_ms: 18, p95_ms: 160, since: Date.now() / 1000 - 86_400, slowest: [], hours: Array.from({ length: 24 }, (_, i) => (i > 18 ? 6 : 0)), failing_hours: Array(24).fill(0), statuses: { "2xx": 40, "3xx": 1, "4xx": 0, "5xx": 1 } }],
