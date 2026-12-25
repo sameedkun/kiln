@@ -39,6 +39,8 @@ function phpWhy(site: Site): string {
   if (!php) return "No PHP: Kiln serves the files as they are.";
   if (!php.version) return "No PHP is installed yet: install one on the PHP page.";
   if (php.pinned && php.fell_back) return `It asks for ${php.pinned}, which isn't installed, so it uses the default.`;
+  if (php.pinned && php.asked_by === "composer.json") return `Its composer.json doesn't allow the default, so it uses ${php.pinned}.`;
+  if (php.pinned && php.asked_by && php.asked_by !== "pin") return `Its ${php.asked_by} asks for ${php.pinned}.`;
   if (php.pinned && php.from_project) return `Its kiln.toml asks for ${php.pinned}.`;
   if (php.pinned) return `Pinned to ${php.pinned} on this PC.`;
   return "The default: neither its kiln.toml nor this page picks another.";

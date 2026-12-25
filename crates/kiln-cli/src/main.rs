@@ -30,6 +30,7 @@ mod git;
 mod groups;
 mod history;
 mod init;
+mod lock;
 mod logs;
 mod mcp;
 mod mcp_log;
@@ -61,6 +62,8 @@ mod wordpress;
 mod worktree;
 mod worktree_db;
 mod xdebug;
+
+pub(crate) use lock::change_lock;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -280,6 +283,12 @@ enum Command {
     Record {
         #[command(subcommand)]
         action: RecordAction,
+    },
+    /// Print what makes your shell complete Kiln's commands with Tab. In PowerShell, add to your
+    /// profile: `kiln completion powershell | Out-String | Invoke-Expression`.
+    Completion {
+        /// powershell, bash, zsh, fish or elvish.
+        shell: clap_complete::Shell,
     },
     /// What Kiln uses on this PC: memory and CPU per kind of Kiln process, disk use per folder
     /// (ADR 0063). Changes nothing.
@@ -1377,6 +1386,7 @@ fn changes_state(command: &Command) -> bool {
             }
             | Command::Requests { .. }
             | Command::Queries { .. }
+            | Command::Completion { .. }
             | Command::Updates { action: None }
             | Command::Db {
                 // None is the client: a session can last hours, and changes nothing of Kiln's.
@@ -1450,34 +1460,6 @@ fn changes_state(command: &Command) -> bool {
                     | ServiceAction::Updates
             }
     )
-}
-
-/// Takes `<state>/kiln.lock`, waiting (and saying so) while another change holds it.
-fn change_lock() -> Result<Option<std::fs::File>, String> {
-    use std::fs::TryLockError;
-    let Some(dir) = kiln_state::default_state_dir() else {
-        return Ok(None);
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let path = dir.join("kiln.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            say_err!("Waiting for another kiln command (or Kiln's daemon) to finish…");
-            file.lock()
-                .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-        }
-        Err(TryLockError::Error(e)) => {
-            return Err(format!("cannot lock {}: {e}", path.display()));
-        }
-    }
-    Ok(Some(file))
 }
 
 /// Exit code when the output's reader went away (128 + SIGPIPE, as for Unix tools).
@@ -1555,7 +1537,7 @@ fn kiln_main() -> ExitCode {
     }
     // One change at a time, whether from another `kiln` or from the daemon (ADR 0026 §1).
     let result = if changes_state(&cli.command) {
-        change_lock().and_then(|_lock| run(cli.command))
+        lock::with_lock(|| run(cli.command))
     } else {
         run(cli.command)
     };
@@ -1868,6 +1850,23 @@ fn run_migrate(action: MigrateAction) -> Result<(), String> {
     }
 }
 
+/// `kiln completion <shell>`: the script, as it is, for the shell to read.
+fn completion(shell: clap_complete::Shell) {
+    let mut script = Vec::new();
+    clap_complete::generate(
+        shell,
+        &mut <Cli as clap::CommandFactory>::command(),
+        "kiln",
+        &mut script,
+    );
+    let script = String::from_utf8_lossy(&script);
+    if out::json() {
+        out::data(serde_json::json!({"shell": shell.to_string(), "script": script}));
+    } else {
+        print!("{script}");
+    }
+}
+
 fn run_node(action: NodeAction) -> Result<(), String> {
     match action {
         NodeAction::Available => node::available(),
@@ -1885,6 +1884,7 @@ fn is_site_tool(command: &Command) -> bool {
         command,
         Command::Queries { .. }
             | Command::Record { .. }
+            | Command::Completion { .. }
             | Command::Group { .. }
             | Command::Git { .. }
             | Command::Share { .. }
@@ -1904,6 +1904,10 @@ fn run_site_tools(command: Command) -> Result<(), String> {
     match command {
         Command::Queries { site, request } => queries::queries(&site, request.as_deref()),
         Command::Record { action } => run_record(&action),
+        Command::Completion { shell } => {
+            completion(shell);
+            Ok(())
+        }
         Command::Group { site, group } => groups::set(&site, group.as_deref()),
         Command::Git { action } => run_git(action),
         Command::Share { site, stop, lan } => share::run(&site, stop, lan),
@@ -2065,6 +2069,25 @@ mod tests {
 
     /// Loading, rolling back and dropping hold the lock, so nothing stops the server under them
     /// (I-115); reading, and a client left open for hours, don't.
+    /// Every shell's script is made, and knows a command and an option.
+    #[test]
+    fn completion_scripts_know_kilns_commands() {
+        use clap::ValueEnum as _;
+        for shell in clap_complete::Shell::value_variants() {
+            let mut script = Vec::new();
+            clap_complete::generate(
+                *shell,
+                &mut <Cli as clap::CommandFactory>::command(),
+                "kiln",
+                &mut script,
+            );
+            let script = String::from_utf8(script).unwrap();
+            for word in ["worktree", "keep-dumps", "isolate"] {
+                assert!(script.contains(word), "{shell}: {word}");
+            }
+        }
+    }
+
     #[test]
     fn a_database_being_changed_holds_the_change_lock() {
         let locks = |args: &[&str]| {

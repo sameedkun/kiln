@@ -113,21 +113,88 @@ pub fn default_php(
         .cloned())
 }
 
+/// Who asks for a site's PHP version, the first that does counting ([ADR 0106]).
+///
+/// [ADR 0106]: ../../../docs/adr/0106-php-version-files.md
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asked {
+    /// `kiln isolate`, on this machine.
+    Pin,
+    /// The project's `kiln.toml` (ADR 0027).
+    KilnToml,
+    /// The project's `.php-version`.
+    PhpVersion,
+    /// `require.php` in its `composer.json`, which the default doesn't meet.
+    ComposerJson,
+}
+
+impl Asked {
+    /// Its file, or `pin`: what `--json` calls it.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Pin => "pin",
+            Self::KilnToml => "kiln.toml",
+            Self::PhpVersion => ".php-version",
+            Self::ComposerJson => "composer.json",
+        }
+    }
+
+    /// The words between a site's name and the version: "shop.test asks in its kiln.toml for 8.3".
+    #[must_use]
+    pub fn words(self) -> String {
+        match self {
+            Self::Pin => "is pinned to".to_owned(),
+            file => format!("asks in its {} for", file.name()),
+        }
+    }
+}
+
+/// What the files of `project` ask for beside `kiln.toml`: `.php-version`, as phpenv and others
+/// read it; else, when `default` doesn't meet `composer.json`, the newest installed that does. One
+/// that names no version Kiln can tell, or that nothing installed meets, is passed over.
+fn asked_in_files(
+    project: &Path,
+    default: Option<&PhpRecord>,
+    installed: &[PhpRecord],
+) -> Option<(String, Asked)> {
+    if let Ok(text) = std::fs::read_to_string(project.join(".php-version")) {
+        let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+        let version = line.strip_prefix("php-").unwrap_or(line);
+        return is_version_spec(version).then(|| (version.to_owned(), Asked::PhpVersion));
+    }
+    let composer = std::fs::read_to_string(project.join("composer.json")).ok()?;
+    let composer: serde_json::Value = serde_json::from_str(&composer).ok()?;
+    let range = composer["require"]["php"].as_str()?;
+    if kiln_core::php_allows(range, &default?.version) != Some(false) {
+        return None;
+    }
+    installed
+        .iter()
+        .filter(|r| kiln_core::php_allows(range, &r.version) == Some(true))
+        .max_by_key(|r| numbers(&r.version))
+        .map(|r| {
+            let minor: Vec<&str> = r.version.split('.').take(2).collect();
+            (minor.join("."), Asked::ComposerJson)
+        })
+}
+
 /// The PHP a site runs, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SitePhp {
     /// `None`: no PHP is installed at all.
     pub php: Option<PhpRecord>,
-    /// The version the site asks for, if any: its `kiln isolate` pin, else its `kiln.toml`.
+    /// The version the site asks for, if any (`8.3`, `8.3.36`).
     pub pinned: Option<String>,
-    /// The version comes from the project's `kiln.toml` (ADR 0027), not a pin on this machine.
-    pub from_project: bool,
+    /// Who asks for it.
+    pub asked_by: Option<Asked>,
     /// That version isn't installed (or was removed), so the default is used.
     pub fell_back: bool,
 }
 
-/// The PHP for each site host (ADR 0027 §3): a `kiln isolate` pin on this machine (an alias
-/// follows its main site's), else the project's `kiln.toml`, else the default.
+/// The PHP for each site host (ADR 0027 §3, ADR 0106): a `kiln isolate` pin on this machine (an
+/// alias follows its main site's), else the project's `kiln.toml`, its `.php-version`, or its
+/// `composer.json` when the default doesn't meet it, else the default.
 pub fn site_versions(
     store: &StateStore,
     sites: &[Site],
@@ -139,9 +206,17 @@ pub fn site_versions(
         .iter()
         .map(|site| {
             let pin = pins.get(site.main_host().as_str()).cloned();
-            let from_project =
-                pin.is_none() && site.manifest.as_ref().is_some_and(|m| m.php.is_some());
-            let pinned = pin.or_else(|| site.manifest.as_ref().and_then(|m| m.php.clone()));
+            let manifest = || site.manifest.as_ref().and_then(|m| m.php.clone());
+            let asked = pin
+                .map(|v| (v, Asked::Pin))
+                .or_else(|| manifest().map(|v| (v, Asked::KilnToml)))
+                .or_else(|| {
+                    site.driver
+                        .uses_php()
+                        .then(|| asked_in_files(&site.project, default.as_ref(), installed))
+                        .flatten()
+                });
+            let (pinned, asked_by) = asked.unzip();
             let chosen = pinned.as_deref().and_then(|spec| pick(installed, spec));
             let fell_back = pinned.is_some() && chosen.is_none();
             let php = chosen.cloned().or_else(|| default.clone());
@@ -150,7 +225,7 @@ pub fn site_versions(
                 SitePhp {
                     php,
                     pinned,
-                    from_project,
+                    asked_by,
                     fell_back,
                 },
             )
@@ -200,7 +275,7 @@ pub fn php_for_dir(store: &StateStore, dir: &Path) -> Result<DirPhp, StateError>
                 php: versions.remove(site.host.as_str()).unwrap_or(SitePhp {
                     php: None,
                     pinned: None,
-                    from_project: false,
+                    asked_by: None,
                     fell_back: false,
                 }),
             })
@@ -210,7 +285,7 @@ pub fn php_for_dir(store: &StateStore, dir: &Path) -> Result<DirPhp, StateError>
             php: SitePhp {
                 php: default_php(store, &installed)?,
                 pinned: None,
-                from_project: false,
+                asked_by: None,
                 fell_back: false,
             },
         }),
@@ -289,6 +364,43 @@ mod tests {
         assert_eq!(host(&outer.join("routes")).as_deref(), Some("app.test"));
         assert_eq!(host(&inner.join("src")).as_deref(), Some("admin.test"));
         assert_eq!(host(dir.path()), None);
+    }
+
+    #[test]
+    fn a_projects_own_files_choose_after_a_pin_and_kiln_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let installed = [record("8.1.34"), record("8.2.20"), record("8.4.27")];
+        let default = installed.last();
+        let project = dir.path();
+        let asked = || asked_in_files(project, default, &installed);
+        let composer = |range: &str| {
+            let text = format!(r#"{{"require": {{"php": "{range}"}}}}"#);
+            std::fs::write(project.join("composer.json"), text).unwrap();
+        };
+        assert_eq!(asked(), None);
+        // The default is kept wherever it is allowed, and where nobody can tell.
+        for range in ["^8.2", ">=8.1", "*", "dev-main"] {
+            composer(range);
+            assert_eq!(asked(), None, "{range}");
+        }
+        composer(">=8.1 <8.4");
+        assert_eq!(asked(), Some(("8.2".to_owned(), Asked::ComposerJson)));
+        // Nothing installed meets it: the default, and Doctor says so.
+        composer("^7.4");
+        assert_eq!(asked(), None);
+        for (text, version) in [
+            ("8.1\n", "8.1"),
+            ("\n php-8.2.20 \n", "8.2.20"),
+            ("8.3", "8.3"),
+        ] {
+            std::fs::write(project.join(".php-version"), text).unwrap();
+            assert_eq!(asked(), Some((version.to_owned(), Asked::PhpVersion)));
+        }
+        for text in ["", "system", "8"] {
+            std::fs::write(project.join(".php-version"), text).unwrap();
+            assert_eq!(asked(), None, "{text:?}");
+        }
+        assert_eq!(asked_in_files(project, None, &[]), None);
     }
 
     #[test]
@@ -384,10 +496,10 @@ mod tests {
         let versions = site_versions(&store, &resolved.sites, &installed).unwrap();
         let version = |host: &str| versions[host].php.as_ref().unwrap().version.clone();
         assert_eq!(version("shop.test"), "8.3.36", "from kiln.toml");
-        assert!(versions["shop.test"].from_project);
+        assert_eq!(versions["shop.test"].asked_by, Some(Asked::KilnToml));
         assert_eq!(version("admin-shop.test"), "8.3.36", "the alias too");
         assert_eq!(version("blog.test"), "8.1.34", "the local pin wins");
-        assert!(!versions["blog.test"].from_project);
+        assert_ne!(versions["blog.test"].asked_by, Some(Asked::KilnToml));
         assert_eq!(
             version("admin-blog.test"),
             "8.1.34",

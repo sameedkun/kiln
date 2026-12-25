@@ -9,7 +9,7 @@ Windows itself.
 |---|---|---|---|---|
 | **PHP** | | | | |
 | Versions side by side, updated, rolled back | yes | `kiln-php`, `kiln-cli/src/php.rs` | yes | yes |
-| A version per site | part: not from `composer.json` or `.php-version` | `kiln-runtime` | yes | yes |
+| A version per site, also from `.php-version` and `composer.json` | yes | `kiln-runtime` | yes | yes |
 | Extensions | part: bundled ones and phpredis | `ext.rs`, `pecl.rs` | yes | ? |
 | Xdebug only for requests that ask | yes | `xdebug.rs` | ? | ? |
 | **Other languages** | | | | |
@@ -39,7 +39,7 @@ Windows itself.
 | A record of what they changed | yes | `mcp_log.rs` | not described | not described |
 | **Command line** | | | | |
 | JSON for scripts | yes, everywhere | `out.rs` | some | many |
-| Completion in the shell | no | | yes | not described |
+| Completion in the shell | yes | `main.rs` | yes | not described |
 | **Seeing inside** | | | | |
 | Requests: time, status, slowest | yes | `requests.rs` | yes | yes |
 | Queries of a request, where they came from, which repeat | yes, Laravel | `queries.rs`, `record.php` | yes | yes, in Pro |
