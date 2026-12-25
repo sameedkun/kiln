@@ -1,6 +1,6 @@
 {
   "productName": "Kiln",
-  "version": "0.1.4",
+  "version": "0.1.5",
   "identifier": "com.github.sameedkun.kiln",
   "build": {
     "frontendDist": "../dist",
