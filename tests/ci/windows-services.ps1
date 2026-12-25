@@ -790,6 +790,21 @@ Check 'worktrees ready to use (ADR 0098): two made at once with their own databa
         if (($left -join ' ') -ne 'trees trees_feature_a') { throw "databases left: $($left -join ', ')" }
         if ((& $count 'trees') -ne 1 -or (& $count 'trees_feature_a') -ne 1) { throw 'a removal changed another database' }
 
+        # A second connection, to a database of the project's, and a migration that empties it.
+        Client 'mysql-8.4' $null 'CREATE DATABASE trees_crm; CREATE TABLE trees_crm.leads (id INT); INSERT INTO trees_crm.leads VALUES (1), (2);' | Out-Null
+        & $g checkout, '-q', '-b', 'crm' | Out-Null
+        $config = Join-Path $trees 'config\database.php'
+        $crm = '''connections'' => [ ''crm'' => [''driver'' => ''mysql'', ''host'' => ''127.0.0.1'', ''port'' => env(''DB_PORT''), ''database'' => ''trees_crm'', ''username'' => ''root'', ''password'' => ''''],'
+        Set-Content $config -Encoding ascii -Value ((Get-Content $config -Raw).Replace('''connections'' => [', $crm))
+        Set-Content (Join-Path $trees 'database\migrations\2030_01_01_000000_crm.php') -Encoding ascii -Value '<?php return new class extends Illuminate\Database\Migrations\Migration { public function up(): void { Illuminate\Support\Facades\Schema::connection(''crm'')->drop(''leads''); } };'
+        & $g add, '-A' | Out-Null
+        & $g commit, '-q', '-m', 'crm' | Out-Null
+        & $g checkout, '-q', 'main' | Out-Null
+        $shared = (& $Kiln git worktree add trees crm --db empty 2>&1 | Out-String)
+        $global:LASTEXITCODE = 0
+        if ($shared -notmatch 'also reaches trees_crm' -or $shared -notmatch 'nothing of it was kept') { throw "a second database said:`n$shared" }
+        if ((Client 'mysql-8.4' 'trees_crm' 'SELECT COUNT(*) FROM leads;') -notmatch '(?m)^\s*2\s*$') { throw 'the second database was changed' }
+
         # PostgreSQL's way of copying, and SQLite, which would go with its folder.
         Kiln env use postgres-18 --project $trees --yes | Out-Null
         Client 'postgres-18' 'trees' 'CREATE TABLE marks (v TEXT); INSERT INTO marks VALUES (''kept'');' | Out-Null
@@ -813,10 +828,10 @@ Check 'worktrees ready to use (ADR 0098): two made at once with their own databa
     } finally {
         foreach ($p in $running) { if (-not $p.HasExited) { $p.WaitForExit(120000) | Out-Null } }
         foreach ($name in 'trees', 'feature-a.trees', 'feature-b.trees', 'feature-pg.trees', 'broken.trees') { & $Kiln unlink $name 2>&1 | Out-Null }
-        foreach ($db in 'trees', 'trees_feature_a') { & $Kiln --json --confirmed db drop mysql-8.4 $db 2>&1 | Out-Null }
+        foreach ($db in 'trees', 'trees_feature_a', 'trees_crm') { & $Kiln --json --confirmed db drop mysql-8.4 $db 2>&1 | Out-Null }
         & $Kiln --json --confirmed db drop postgres-18 trees 2>&1 | Out-Null
         $global:LASTEXITCODE = 0
-        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $trees, "$trees-feature-a", "$trees-feature-b", "$trees-feature-pg", "$trees-broken"
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $trees, "$trees-feature-a", "$trees-feature-b", "$trees-feature-pg", "$trees-broken", "$trees-crm"
     }
 }
 Check 'kiln new blog --template wordpress --db mysql-8.4 (P4D-07): from wordpress.org, its database made, wp-config.php written, its installer served' {

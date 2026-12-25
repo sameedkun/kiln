@@ -44,28 +44,37 @@ would stop every other change for minutes.
    project's, or couldn't use its own:** `DB_URL` is set, `config/database.php` doesn't read
    `DB_DATABASE`, the `.env` is committed, the server isn't on this PC or not one Kiln knows, or the
    project logs in as an account that may have no rights to a new database. Once the packages are
-   in, **the app itself is asked** which database it uses, before anything is migrated.
+   in, **the app itself is asked** where each of its connections leads, before anything is migrated.
+   One that leads to another database that is there, or that nobody can tell about, is refused as
+   well: its settings came with the `.env`, and a new database makes every migration run again, also
+   those for that other one. A connection nothing answers on, as most in Laravel's own config, is fine.
 4. **SQLite.** Laravel's default is a file inside each folder. Shared, the project's file is named by
    its full path. One of its own is a file in the worktree, copied with `VACUUM INTO`, so that what
    is still in the write-ahead log comes along.
 5. **A failed `add` is undone:** the site, the folder, the database, and the branch if it was made.
    Up to the migrations every failure counts; a storage link or front end that fails is only a note.
-   If a file in the folder isn't one Kiln wrote, all of it stays, and Kiln says so. This is the one
-   place Kiln forces Git to remove a worktree.
+   If a file in the folder isn't one this run put there, Git's ignored ones included, or the `.env`
+   isn't as Kiln wrote it, or that can't be told, all of it stays, and Kiln says so.
 6. **`kiln git worktree remove <site> <branch> [--delete-database]`** keeps the database and names it.
    - It is deleted only with that switch, or a yes on a terminal, and only after a snapshot,
      whatever `snapshots.auto` says. No snapshot, no removal.
    - Only a database Kiln made for this worktree can be: Kiln keeps a list (the setting
-     `git.worktrees.databases`, by folder). `kiln db drop` and removing its service take it off that
-     list, so one the user makes later under its name isn't on it.
-   - Not while another site's `.env` names it.
-   - An SQLite file in the folder would go with it: it is copied out first, to
-     `<worktree's folder>.sqlite` beside it, whoever made it.
-   - The database goes last. When Git refuses to remove the folder, the site is served again.
+     `git.worktrees.databases`, by folder). A name isn't enough to be on it. Each worktree gets an id
+     in Git's own folder for it, which goes when the worktree does, and each database is marked with
+     what tells it from a later one of its name: PostgreSQL's number for it, or the identity of its
+     folder for MySQL and MariaDB. `kiln db drop` and removing its service take it off the list.
+   - Not while another site names it, by any of the names Laravel, Symfony, Bedrock and WordPress have.
+   - Every SQLite database in the folder is copied out first, beside it, whoever made it and whatever
+     the `.env` says: Kiln looks at the files. One it can't copy stops the removal.
+   - **The folder is moved out of its place first.** Windows does that only when no program has
+     anything in it open. Git's own removal deletes file by file and stops at the first one in use,
+     with the `.env` and Git's record already gone. Moved, it is looked at again, taken off Git's
+     list, and only then deleted; until then, any refusal puts it back. The database goes last.
    - A service that runs in the worktree (a queue, Vite) is named, and nothing is removed.
 7. **The change lock** is taken only for the moments Kiln's state changes: the link, making or
-   dropping the database, the unlink. Each worktree has a lock of its own
-   (`%LOCALAPPDATA%\Kiln\worktrees\<site>.lock`), so two commands never work on the same one. Left
+   dropping the database, the unlink. Each worktree's folder has a lock of its own in
+   `%LOCALAPPDATA%\Kiln\worktrees`, whichever of the project's names is used, so two commands never
+   work on the same one. Left
    behind unlocked, it means an `add` was cut off.
 8. **The app:** "New worktree…" gets the database and the packages; "Remove…" a switch, off, for a
    database Kiln made. A failure is shown in the dialog, which keeps what was typed.
@@ -87,6 +96,8 @@ would stop every other change for minutes.
 
 - **A database of its own by default.** Safer, but it costs a migration or a copy on every worktree
   and not every project can have one. Assistants get their own default with the MCP tools.
+- **Leaving out the migrations when the project has a second database.** The worktree would still have
+  that one's settings, and its code and tests would change it. A refusal says so before that.
 - **Keeping what a failed `add` made.** Rejected: a half-made site is what this replaces, and the
   branch's folder would be in the way of the next try. `--no-install` is there to look into it.
 - **Copying `vendor` and `node_modules` from the project.** Faster, but the branch's lock files

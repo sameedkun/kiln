@@ -1714,9 +1714,8 @@ commits and PRs.
   success. `php artisan storage:link` makes `public/storage` a junction.
 - **Effect:** the folder of a Laravel worktree stayed, all but empty, and adding the branch again was
   refused because of it. What the junction led to was never touched.
-- **Fix:** after Git is done, Kiln takes away the links themselves and the folders that are then empty.
-  A file that is still there stays. `clear_links` in `worktree.rs`, with a test that puts a file behind
-  a junction.
+- **Fix:** Kiln deletes the folder itself, once Git has let go of the worktree. Links go themselves, never
+  what they lead to; a test puts a file behind a junction.
 
 ### I-125: a worktree in a parked folder was served twice (fixed)
 

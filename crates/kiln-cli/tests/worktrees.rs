@@ -117,7 +117,7 @@ fn an_sqlite_database_is_shared_empty_or_copied_and_never_lost_with_its_worktree
     // Gone with its folder, unless Kiln puts it somewhere first.
     let out = shop.kiln_ok(&["git", "worktree", "remove", "shop", "c"]);
     let kept = shop.beside("shop-c.sqlite");
-    assert!(out.contains("Its database is kept as"), "{out}");
+    assert!(out.contains("is kept as"), "{out}");
     assert_eq!(count(&kept), 3);
     let out = shop.kiln_ok(&[
         "git",
@@ -131,7 +131,7 @@ fn an_sqlite_database_is_shared_empty_or_copied_and_never_lost_with_its_worktree
     assert!(!shop.beside("shop-e.sqlite").exists());
     let snapshots = shop.local().join("worktrees").join("snapshots");
     assert_eq!(std::fs::read_dir(&snapshots).unwrap().count(), 1);
-    // Kiln's own file there is kept too once the .env names another; two aren't chosen between.
+    // Kiln's own file there is kept too once the .env names another, and so are two.
     add("m", "copy");
     let tree = shop.beside("shop-m");
     std::fs::write(tree.join(".env"), "DB_CONNECTION=mysql\n").unwrap();
@@ -143,9 +143,9 @@ fn an_sqlite_database_is_shared_empty_or_copied_and_never_lost_with_its_worktree
     sql(&other, "CREATE TABLE users (id INTEGER);");
     let env = format!("DB_CONNECTION=sqlite\nDB_DATABASE={}\n", other.display());
     std::fs::write(tree.join(".env"), env).unwrap();
-    let (ok, out) = shop.kiln(&["git", "worktree", "remove", "shop", "t"]);
-    assert!(!ok && out.contains("two SQLite databases"), "{out}");
-    assert!(other.exists() && own("t").exists());
+    shop.kiln_ok(&["git", "worktree", "remove", "shop", "t"]);
+    assert_eq!(count(&shop.beside("shop-t-database.sqlite")), 1);
+    assert_eq!(count(&shop.beside("shop-t-other.sqlite")), 0);
     // The project's own is not the worktree's to delete.
     let (ok, out) = shop.kiln(&[
         "git",
@@ -242,4 +242,176 @@ fn an_env_that_git_sees_is_not_changed_behind_the_users_back() {
     ]);
     assert!(!ok && out.contains("nothing of it was kept"), "{out}");
     assert!(!shop.beside("shop-y").exists());
+}
+
+fn write(file: &std::path::Path, text: &str) {
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, text).unwrap();
+}
+
+const ADD: [&str; 6] = ["git", "worktree", "add", "shop", "x", "--new"];
+const REMOVE: [&str; 5] = ["git", "worktree", "remove", "shop", "x"];
+
+/// Whatever the `.env` says or doesn't, a database in the folder isn't deleted with it.
+#[test]
+fn every_sqlite_database_in_a_worktree_is_kept_however_it_is_named() {
+    for env in [
+        "DB_CONNECTION=sqlite\nDB_DATABASE=database/data.sqlite\n",
+        "APP_NAME=Shop\n",
+        "DB_URL=sqlite:///database/data.sqlite\n",
+        "DB_CONNECTION=mysql\nDB_DATABASE=shop\n",
+    ] {
+        let shop = Project::new(env);
+        shop.kiln_ok(&ADD);
+        let tree = shop.beside("shop-x");
+        std::fs::create_dir_all(tree.join("database")).unwrap();
+        sql(
+            &tree.join("database").join("data.sqlite"),
+            "CREATE TABLE users (id INTEGER); INSERT INTO users VALUES (1);",
+        );
+        shop.kiln_ok(&REMOVE);
+        assert!(!tree.exists());
+        assert_eq!(count(&shop.beside("shop-x.sqlite")), 1, "{env}");
+    }
+}
+
+/// Windows doesn't delete a file a program holds open. The worktree is whole, or gone.
+#[test]
+fn a_worktree_with_a_file_in_use_is_left_as_it_was() {
+    let shop = Project::new("APP_URL=http://shop.test\nSECRET=mine\n");
+    shop.kiln_ok(&ADD);
+    let tree = shop.beside("shop-x");
+    write(&tree.join(".env"), "SECRET=changed here\n");
+    // As most programs open one: others may read it, not delete it.
+    let held =
+        std::os::windows::fs::OpenOptionsExt::share_mode(std::fs::File::options().read(true), 1)
+            .open(tree.join("index.php"))
+            .unwrap();
+    let (ok, out) = shop.kiln(&REMOVE);
+    assert!(!ok && out.contains("in use"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(tree.join(".env")).unwrap(),
+        "SECRET=changed here\n"
+    );
+    assert!(tree.join(".git").exists() && tree.join("index.php").exists());
+    assert!(shop.kiln_ok(&["sites"]).contains("x.shop.test"));
+    assert_eq!(shop.git(&["worktree", "list"]).lines().count(), 2);
+    drop(held);
+    shop.kiln_ok(&REMOVE);
+    assert!(!tree.exists());
+}
+
+/// An add that fails after someone worked in the folder: their files stay, also those Git
+/// ignores, and a `.env` that isn't as Kiln wrote it.
+#[test]
+fn a_failed_add_keeps_what_was_put_in_the_folder_meanwhile() {
+    // The hook stands for whoever writes there while a long install runs; then it fails.
+    for (what, theirs) in [
+        ("printf 'ignored' > notes.sqlite", "notes.sqlite"),
+        ("printf 'new' > notes.txt", "notes.txt"),
+        ("rm .git", "index.php"),
+    ] {
+        let shop = Project::new("APP_URL=http://shop.test\n");
+        let hook = shop
+            .folder()
+            .join(".git")
+            .join("hooks")
+            .join("post-checkout");
+        write(&hook, &format!("#!/bin/sh\n{what}\nexit 1\n"));
+        let (ok, out) = shop.kiln(&ADD);
+        assert!(!ok, "{out}");
+        assert!(shop.beside("shop-x").join(theirs).exists(), "{what}: {out}");
+        assert!(out.contains("was kept"), "{what}: {out}");
+    }
+}
+
+/// Two names of one project mean one folder: the second add waits its turn, and its failure
+/// takes nothing of the first one's away.
+#[test]
+fn two_names_of_a_project_cant_make_or_remove_one_worktree_at_once() {
+    let shop = Project::new("APP_URL=http://shop.test\n");
+    let folder = shop.folder();
+    shop.kiln_ok(&["link", "store", "--path", folder.to_str().unwrap()]);
+    let hook = folder.join(".git").join("hooks").join("post-checkout");
+    write(&hook, "#!/bin/sh\nsleep 3\n");
+    let first = shop.command(&ADD).spawn().unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let (ok, out) = shop.kiln(&["git", "worktree", "add", "store", "x", "--new"]);
+    assert!(!ok && out.contains("another kiln"), "{out}");
+    let (ok, out) = shop.kiln(&["git", "worktree", "remove", "store", "x"]);
+    assert!(!ok && out.contains("another kiln"), "{out}");
+    let first = first.wait_with_output().unwrap();
+    assert!(first.status.success());
+    assert!(shop.beside("shop-x").join("index.php").exists());
+    assert!(shop.kiln_ok(&["sites"]).contains("x.shop.test"));
+}
+
+/// What Kiln made for a worktree isn't another one's that is in the same folder later, and one
+/// that can't be copied out, or that Git has locked, stops the removal with nothing touched.
+#[test]
+fn a_removal_that_is_refused_leaves_everything_as_it_was() {
+    let shop = Project::new("DB_CONNECTION=sqlite\n");
+    let add = [&ADD[..], &["--db", "empty"]].concat();
+    shop.kiln_ok(&add);
+    let tree = shop.beside("shop-x");
+    let git = |args: &[&str]| shop.git(args);
+    let path = tree.to_str().unwrap().to_owned();
+    let delete = [&REMOVE[..], &["--delete-database"]].concat();
+
+    git(&["worktree", "lock", &path]);
+    let (ok, out) = shop.kiln(&REMOVE);
+    assert!(!ok && out.contains("locked"), "{out}");
+    assert!(tree.join("index.php").exists());
+    assert!(shop.kiln_ok(&["sites"]).contains("x.shop.test"));
+    git(&["worktree", "unlock", &path]);
+
+    // A removal that was cut off had moved it out of its place: it goes on from there.
+    kiln_sys::rename_replace(&tree, &shop.beside(".shop-x.kiln-removing")).unwrap();
+    write(&shop.beside(".shop-x.kiln-removing").join("new.txt"), "x");
+    let (ok, out) = shop.kiln(&REMOVE);
+    assert!(!ok && out.contains("new.txt"), "{out}");
+    std::fs::remove_file(tree.join("new.txt")).unwrap();
+
+    write(
+        &tree.join("database").join("odd.sqlite"),
+        "encrypted, by its looks",
+    );
+    let (ok, out) = shop.kiln(&REMOVE);
+    assert!(
+        !ok && out.contains("odd.sqlite") && out.contains("Nothing was removed"),
+        "{out}"
+    );
+    assert!(tree.join("database").join("odd.sqlite").exists());
+    std::fs::remove_file(tree.join("database").join("odd.sqlite")).unwrap();
+
+    // Taken away with Git and made again by hand: this database is the user's.
+    git(&["worktree", "remove", "--force", &path]);
+    git(&["worktree", "add", &path, "x"]);
+    std::fs::create_dir_all(tree.join("database")).unwrap();
+    sql(
+        &tree.join("database").join("database.sqlite"),
+        "CREATE TABLE users (id INTEGER);",
+    );
+    let (ok, out) = shop.kiln(&delete);
+    assert!(!ok && out.contains("made no database"), "{out}");
+    shop.kiln_ok(&REMOVE);
+    assert_eq!(count(&shop.beside("shop-x.sqlite")), 0);
+}
+
+/// Composer can't start here, as this Kiln has no PHP: what Kiln wrote itself, the `.env`
+/// among it, doesn't keep the worktree.
+#[test]
+fn a_failed_install_takes_its_own_files_away() {
+    let shop = Project::new("APP_URL=http://shop.test\nDB_CONNECTION=sqlite\n");
+    write(&shop.folder().join("composer.json"), "{}");
+    shop.git(&["add", "-A"]);
+    shop.git(&["commit", "-q", "-m", "composer"]);
+    let (ok, out) = shop.kiln(&[&ADD[..], &["--db", "empty"]].concat());
+    assert!(!ok && out.contains("nothing of it was kept"), "{out}");
+    assert!(!shop.beside("shop-x").exists());
+    assert_eq!(shop.git(&["worktree", "list"]).lines().count(), 1);
+    let beside: Vec<_> = std::fs::read_dir(shop.folder().parent().unwrap())
+        .unwrap()
+        .collect();
+    assert_eq!(beside.len(), 1, "{beside:?}");
 }

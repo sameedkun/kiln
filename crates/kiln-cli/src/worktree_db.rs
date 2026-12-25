@@ -5,12 +5,12 @@
 //! [ADR 0098]: ../../../docs/adr/0098-worktrees-ready-to-use.md
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use kiln_platform::env_file::value_of;
 use kiln_services::copy::Endpoint;
-use kiln_state::{PhpRecord, ServiceRecord, StateStore};
+use kiln_state::{ServiceRecord, StateStore};
 use serde_json::{Value, json};
 
 /// The setting with the databases Kiln made for worktrees, as JSON by the worktree's folder.
@@ -102,7 +102,32 @@ pub fn folder_key(tree: &Path) -> String {
         .into_owned()
 }
 
-fn all(store: &StateStore) -> BTreeMap<String, Database> {
+/// What Kiln knows of a database it made for a worktree.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Record {
+    pub database: Database,
+    /// The worktree's own id ([`worktree_id`]): the folder may hold another one by now.
+    worktree: String,
+    /// What the database was marked with ([`mark`]), where that is known: its name may be
+    /// another one's by now.
+    mark: Option<String>,
+}
+
+impl Record {
+    /// Whether the database is still the one Kiln made, as far as anyone can tell.
+    pub fn is_still_there(&self) -> bool {
+        mark(&self.database) == self.mark
+    }
+}
+
+fn all(store: &StateStore) -> BTreeMap<String, Record> {
+    let read = |v: &Value| {
+        Some(Record {
+            database: Database::from_json(v)?,
+            worktree: v["worktree"].as_str()?.to_owned(),
+            mark: v["mark"].as_str().map(str::to_owned),
+        })
+    };
     store
         .setting(KEY)
         .ok()
@@ -110,14 +135,22 @@ fn all(store: &StateStore) -> BTreeMap<String, Database> {
         .and_then(|t| serde_json::from_str::<BTreeMap<String, Value>>(&t).ok())
         .map(|m| {
             m.into_iter()
-                .filter_map(|(k, v)| Database::from_json(&v).map(|d| (k, d)))
+                .filter_map(|(k, v)| read(&v).map(|r| (k, r)))
                 .collect()
         })
         .unwrap_or_default()
 }
 
-fn save(store: &mut StateStore, all: &BTreeMap<String, Database>) -> Result<(), String> {
-    let map: BTreeMap<&String, Value> = all.iter().map(|(k, d)| (k, d.to_json())).collect();
+fn save(store: &mut StateStore, all: &BTreeMap<String, Record>) -> Result<(), String> {
+    let map: BTreeMap<&String, Value> = all
+        .iter()
+        .map(|(k, r)| {
+            let mut v = r.database.to_json();
+            v["worktree"] = r.worktree.as_str().into();
+            v["mark"] = json!(r.mark);
+            (k, v)
+        })
+        .collect();
     store
         .set_setting(
             KEY,
@@ -126,16 +159,83 @@ fn save(store: &mut StateStore, all: &BTreeMap<String, Database>) -> Result<(), 
         .map_err(|e| e.to_string())
 }
 
-/// The database Kiln made for the worktree in `tree`, if it made one.
+/// What tells a database from one made later under its name; None when nothing does.
+pub fn mark(database: &Database) -> Option<String> {
+    if let Some(file) = database.file() {
+        return kiln_sys::file_id(file).ok();
+    }
+    let (record, provider, dirs) = crate::dump::running(&database.on).ok()?;
+    let data = (record.version != crate::external::VERSION).then_some(dirs.data.as_path());
+    Endpoint {
+        provider,
+        dirs: &dirs,
+        ports: &record.ports,
+    }
+    .mark(&database.name, data)
+}
+
+/// The name of the file in a worktree's Git folder that says which one it is.
+const ID_FILE: &str = "kiln-id";
+
+/// Git's own folder for the worktree in `tree`, from the `.git` file there. It goes with the
+/// worktree, however that is removed.
+fn git_folder(tree: &Path) -> Option<PathBuf> {
+    let text = std::fs::read_to_string(tree.join(".git")).ok()?;
+    let path = PathBuf::from(text.strip_prefix("gitdir:")?.trim());
+    Some(if path.is_absolute() {
+        path
+    } else {
+        tree.join(path)
+    })
+}
+
+/// The id Kiln gave the worktree in `tree` when it made it. One made there since, by Git or
+/// anyone, has none.
 #[must_use]
-pub fn made_for(store: &StateStore, tree: &Path) -> Option<Database> {
+pub fn worktree_id(tree: &Path) -> Option<String> {
+    std::fs::read_to_string(git_folder(tree)?.join(ID_FILE))
+        .ok()
+        .filter(|id| !id.is_empty())
+}
+
+/// Gives the worktree Kiln has just made its id.
+pub fn give_id(tree: &Path) -> Result<String, String> {
+    let mut bytes = [0_u8; 16];
+    getrandom::fill(&mut bytes).map_err(|e| format!("cannot make an id: {e}"))?;
+    let id = format!("{:032x}", u128::from_be_bytes(bytes));
+    let file = git_folder(tree)
+        .ok_or_else(|| format!("{} isn't a worktree of Git's", tree.display()))?
+        .join(ID_FILE);
+    std::fs::write(&file, &id).map_err(|e| format!("cannot write {}: {e}", file.display()))?;
+    Ok(id)
+}
+
+/// What Kiln made for the worktree that is in `tree` now, if it made one.
+#[must_use]
+pub fn record_for(store: &StateStore, tree: &Path) -> Option<Record> {
+    let record = recorded(store, tree)?;
+    (worktree_id(tree)? == record.worktree).then_some(record)
+}
+
+/// What Kiln made for a worktree in the folder `tree`, whichever is there now, if any.
+#[must_use]
+pub fn recorded(store: &StateStore, tree: &Path) -> Option<Record> {
     all(store).remove(&folder_key(tree))
 }
 
 /// Records that Kiln made `database` for `tree`. The caller holds the change lock.
 fn remember(store: &mut StateStore, tree: &Path, database: &Database) -> Result<(), String> {
+    let worktree =
+        worktree_id(tree).ok_or_else(|| format!("{} has lost its id", tree.display()))?;
     let mut every = all(store);
-    every.insert(folder_key(tree), database.clone());
+    every.insert(
+        folder_key(tree),
+        Record {
+            database: database.clone(),
+            worktree,
+            mark: mark(database),
+        },
+    );
     save(store, &every)
 }
 
@@ -155,11 +255,39 @@ pub fn forget(on: &str, name: Option<&str>) -> Result<(), String> {
     let mut store = crate::web::open_store()?;
     let mut every = all(&store);
     let before = every.len();
-    every.retain(|_, d| d.on != on || name.is_some_and(|n| d.name != n));
+    every.retain(|_, r| {
+        r.database.on != on || name.is_some_and(|n| !r.database.name.eq_ignore_ascii_case(n))
+    });
     if every.len() != before {
         save(&mut store, &every)?;
     }
     Ok(())
+}
+
+/// Kiln has replaced a database itself (a rollback drops it and makes it again): what was marked
+/// `old` is the one there now. The caller holds the change lock.
+pub fn replaced(on: &str, name: &str, old: Option<&str>) -> Result<(), String> {
+    let Some(old) = old else {
+        return Ok(());
+    };
+    let new = mark(&Database {
+        on: on.to_owned(),
+        name: name.to_owned(),
+    });
+    let mut store = crate::web::open_store()?;
+    let mut every = all(&store);
+    let mut any = false;
+    for r in every.values_mut() {
+        if r.database.on == on && r.mark.as_deref() == Some(old) {
+            r.mark.clone_from(&new);
+            any = true;
+        }
+    }
+    if any {
+        save(&mut store, &every)
+    } else {
+        Ok(())
+    }
 }
 
 /// The database a project uses, from its `.env`'s text, if Kiln can make another beside it.
@@ -433,7 +561,7 @@ pub fn is_there(database: &Database) -> Result<bool, String> {
         .any(|(n, _)| *n == database.name))
 }
 
-/// The sites outside `tree` whose `.env` names `database`, which is on a server. Of the server
+/// The sites outside `tree` whose files name `database`, which is on a server. Of the server
 /// only the port counts: `localhost` and `127.0.0.1` are the same one.
 ///
 /// # Errors
@@ -447,81 +575,107 @@ pub fn others_using(database: &Database, tree: &Path) -> Result<Vec<String>, Str
         .iter()
         .filter(|s| s.alias_of.is_none() && folder_key(&s.project) != tree)
         .filter(|s| {
-            std::fs::read_to_string(s.project.join(".env"))
-                .is_ok_and(|env| names(&env, &record, &database.name))
+            named_in(&s.project)
+                .iter()
+                .any(|n| is_on(n, &record, &database.name))
         })
         .map(|s| s.host.to_string())
         .collect())
 }
 
-/// Whether a `.env` names `database` on the server `record`.
-fn names(env: &str, record: &ServiceRecord, database: &str) -> bool {
+/// A database as a project's settings name it, and the port, where that is said.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Named {
+    pub name: String,
+    pub port: Port,
+}
+
+/// The port a project's settings give for a database.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Port {
+    Given(u16),
+    /// None given: the engine's usual one.
+    Usual,
+    /// One nobody can read here, such as `${PORT}`: it may be any.
+    Unknown,
+}
+
+impl Port {
+    fn read(text: Option<String>) -> Self {
+        match text.filter(|p| !p.is_empty()) {
+            None => Self::Usual,
+            Some(p) => p.parse().map_or(Self::Unknown, Self::Given),
+        }
+    }
+}
+
+/// The database in `mysql://user:password@host:3306/shop?options`; an SQLite file's URL gives its
+/// path.
+fn in_url(url: &str) -> Option<Named> {
+    let (_, rest) = url.split_once("://")?;
+    let rest = rest.split(['?', '#']).next()?;
+    let (authority, name) = rest.split_once('/')?;
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    let port = host.rsplit_once(':').map(|(_, p)| p.to_owned());
+    (!name.is_empty()).then(|| Named {
+        name: name.to_owned(),
+        port: Port::read(port),
+    })
+}
+
+/// Every database the settings in `text` name, by any of the names Laravel, Bedrock, Symfony and
+/// `WordPress` have for it. `value` reads one.
+fn named_by(value: impl Fn(&str) -> Option<String>) -> Vec<Named> {
+    let value = |k: &str| value(k).filter(|v| !v.is_empty());
+    let mut all: Vec<Named> = ["DB_URL", "DATABASE_URL"]
+        .iter()
+        .filter_map(|k| in_url(&value(k)?))
+        .collect();
+    all.extend(value("DB_DATABASE").map(|name| Named {
+        name,
+        port: Port::read(value("DB_PORT")),
+    }));
+    // `WordPress` has the port in the host.
+    all.extend(value("DB_NAME").map(|name| {
+        Named {
+            name,
+            port: Port::read(
+                value("DB_HOST")
+                    .and_then(|h| h.rsplit_once(':').map(|(_, p)| p.to_owned()))
+                    .or_else(|| value("DB_PORT")),
+            ),
+        }
+    }));
+    all
+}
+
+/// Every database the files of `project` name: `.env`, `.env.local` and `wp-config.php`.
+#[must_use]
+pub fn named_in(project: &Path) -> Vec<Named> {
+    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap_or_default();
+    let (env, local, wordpress) = (read(".env"), read(".env.local"), read("wp-config.php"));
+    let mut all = named_by(|k| value_of(&env, k));
+    all.extend(named_by(|k| value_of(&local, k)));
+    all.extend(named_by(|k| {
+        kiln_platform::php_defines::value_of(&wordpress, k)
+    }));
+    all
+}
+
+/// Whether `named` is `database` on the server `record`. When the port can't be told, it is.
+fn is_on(named: &Named, record: &ServiceRecord, database: &str) -> bool {
     let usual = if record.kind == "postgres" {
         5432
     } else {
         3306
     };
-    let port = value_of(env, "DB_PORT").filter(|p| !p.is_empty());
-    let port = port.map_or(Some(usual), |p| p.parse::<u16>().ok());
-    value_of(env, "DB_DATABASE").is_some_and(|n| n.eq_ignore_ascii_case(database))
-        && record.ports.values().any(|p| Some(*p) == port)
-}
-
-/// Asks a Laravel app itself which database it uses. Nothing connects to it.
-const WHICH: &str = "require 'vendor/autoload.php'; \
-    $app = require 'bootstrap/app.php'; \
-    $app->make('Illuminate\\Contracts\\Console\\Kernel')->bootstrap(); \
-    echo PHP_EOL, 'KILN-DATABASE:', $app->make('db')->connection()->getDatabaseName(), PHP_EOL;";
-
-/// The database the Laravel app in `tree` uses, whatever decides it.
-///
-/// # Errors
-/// The app doesn't start, with the last it said.
-pub fn used_by_app(tree: &Path, php: &PhpRecord) -> Result<String, String> {
-    let mut command = std::process::Command::new(php.dir.join(kiln_php::PHP_EXE));
-    command
-        .args(["-r", WHICH])
-        .current_dir(tree)
-        .env("PATH", crate::new::path_with(&php.dir)?)
-        .stdin(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(CREATE_NO_WINDOW);
-    }
-    let output = command
-        .output()
-        .map_err(|e| format!("cannot run PHP: {e}"))?;
-    let text = String::from_utf8_lossy(&output.stdout);
-    text.lines()
-        .find_map(|l| l.strip_prefix("KILN-DATABASE:"))
-        .map(|name| name.trim().to_owned())
-        .ok_or_else(|| {
-            let errors = String::from_utf8_lossy(&output.stderr);
-            let said: Vec<&str> = text
-                .lines()
-                .chain(errors.lines())
-                .filter(|l| !l.trim().is_empty())
-                .collect();
-            format!(
-                "the app doesn't start: {}",
-                said[said.len().saturating_sub(4)..].join(" ")
-            )
-        })
-}
-
-/// Whether `named`, as an app names its database, is `owned`.
-#[must_use]
-pub fn is_it(owned: &Database, named: &str) -> bool {
-    match owned.file() {
-        Some(file) => {
-            named != ":memory:"
-                && !named.is_empty()
-                && folder_key(file) == folder_key(Path::new(named))
-        }
-        None => owned.name == named,
-    }
+    let port = match named.port {
+        Port::Given(p) => Some(p),
+        Port::Usual => Some(usual),
+        Port::Unknown => None,
+    };
+    named.name.eq_ignore_ascii_case(database)
+        && port.is_none_or(|p| record.ports.values().any(|q| *q == p))
 }
 
 #[cfg(test)]
@@ -603,15 +757,44 @@ mod tests {
     #[test]
     fn a_site_uses_a_database_by_its_name_and_port_however_the_host_is_written() {
         let mysql = store().service("mysql-9.7").unwrap().unwrap();
-        assert!(names(MYSQL, &mysql, "shop"));
-        assert!(names(
-            &MYSQL.replace("127.0.0.1", "localhost"),
-            &mysql,
-            "Shop"
-        ));
-        assert!(!names(MYSQL, &mysql, "shop_x"));
-        assert!(!names(&MYSQL.replace("3307", "3306"), &mysql, "shop"));
-        assert!(!names("DB_DATABASE=shop\n", &mysql, "shop"));
+        let names = |env: &str, database: &str| {
+            named_by(|k| value_of(env, k))
+                .iter()
+                .any(|n| is_on(n, &mysql, database))
+        };
+        for env in [
+            MYSQL.to_owned(),
+            MYSQL.replace("127.0.0.1", "localhost"),
+            MYSQL.replace("3307", "${PORT}"),
+            "DB_URL=mysql://root:p@ss@127.0.0.1:3307/shop?charset=utf8\n".to_owned(),
+            "DATABASE_URL=\"mysql://root@localhost:3307/shop\"\n".to_owned(),
+            "DB_NAME=shop\nDB_HOST=127.0.0.1:3307\n".to_owned(),
+        ] {
+            assert!(names(&env, "Shop"), "{env}");
+            assert!(!names(&env, "shop_x"), "{env}");
+        }
+        for env in [
+            MYSQL.replace("3307", "3306"),
+            "DB_DATABASE=shop\n".to_owned(),
+            "DB_URL=mysql://root@localhost/shop\n".to_owned(),
+            "DB_NAME=shop\n".to_owned(),
+        ] {
+            assert!(!names(&env, "shop"), "{env}");
+        }
+    }
+
+    #[test]
+    fn a_projects_databases_are_read_from_each_of_its_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write(".env", "DB_DATABASE=one\n");
+        write(".env.local", "DATABASE_URL=mysql://a@b/two\n");
+        write(
+            "wp-config.php",
+            "<?php define( 'DB_NAME', 'three' ); define('DB_HOST', 'x:1');",
+        );
+        let names: Vec<String> = named_in(dir.path()).into_iter().map(|n| n.name).collect();
+        assert_eq!(names, ["one", "two", "three"]);
     }
 
     #[test]
@@ -643,13 +826,38 @@ mod tests {
             on: "mysql-9.7".into(),
             name: "shop_x".into(),
         };
-        remember(&mut store, &tree, &made).unwrap();
-        assert_eq!(made_for(&store, &tree), Some(made));
-        assert_eq!(made_for(&store, dir.path()), None);
+        let git = dir.path().join("git");
+        std::fs::create_dir(&git).unwrap();
+        std::fs::write(tree.join(".git"), format!("gitdir: {}\n", git.display())).unwrap();
+        assert!(remember(&mut store, &tree, &made).is_err(), "it has no id");
+        give_id(&tree).unwrap();
+        // Marked by the server, which isn't there in this test.
+        let record = |store: &mut StateStore| {
+            let worktree = worktree_id(&tree).unwrap();
+            let mark = Some("1".to_owned());
+            let database = made.clone();
+            let one = Record {
+                database,
+                worktree,
+                mark,
+            };
+            save(store, &[(folder_key(&tree), one)].into()).unwrap();
+        };
+        record(&mut store);
+        let found = |store: &StateStore| record_for(store, &tree).map(|r| r.database);
+        assert_eq!(found(&store), Some(made.clone()));
+        assert_eq!(record_for(&store, dir.path()), None);
+        // Another worktree in the same folder, made by Git or by Kiln.
+        std::fs::remove_file(git.join(ID_FILE)).unwrap();
+        assert_eq!(found(&store), None);
+        give_id(&tree).unwrap();
+        assert_eq!(found(&store), None);
+        record(&mut store);
+        assert!(found(&store).is_some());
         // Found again by its key once the folder is gone.
         let key = folder_key(&tree);
         forget_tree(&mut store, &key).unwrap();
-        assert_eq!(made_for(&store, &tree), None);
+        assert_eq!(recorded(&store, &tree), None);
     }
 
     #[test]
@@ -681,21 +889,5 @@ mod tests {
         let none = dir.path().join("none.sqlite");
         assert!(copy_sqlite(&bad, &none).is_err());
         assert!(!none.exists());
-    }
-
-    #[test]
-    fn an_apps_own_answer_is_compared_as_a_name_or_a_file() {
-        let shop = Database {
-            on: "mysql-9.7".into(),
-            name: "shop_x".into(),
-        };
-        assert!(is_it(&shop, "shop_x"));
-        assert!(!is_it(&shop, "shop"));
-        let dir = tempfile::tempdir().unwrap();
-        let file = dir.path().join("database.sqlite");
-        std::fs::write(&file, "").unwrap();
-        let own = Database::sqlite(&file);
-        assert!(is_it(&own, &file.to_string_lossy().replace('\\', "/")));
-        assert!(!is_it(&own, ":memory:"));
     }
 }

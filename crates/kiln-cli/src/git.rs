@@ -194,7 +194,7 @@ pub fn branches(name: &str) -> Result<(), String> {
                 .iter()
                 .find(|s| same_folder(&s.project, &path))
                 .map(|s| s.host.as_str().to_owned());
-            let own = crate::worktree_db::made_for(&store, &path);
+            let own = crate::worktree_db::record_for(&store, &path).map(|r| r.database);
             json!({
                 "path": path,
                 "branch": branch,

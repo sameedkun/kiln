@@ -15,7 +15,7 @@ use kiln_platform::env_file;
 use kiln_state::SiteRecord;
 use serde_json::json;
 
-use crate::git::{dirty, git, same_folder, slug, worktree_folder, worktrees};
+use crate::git::{git, same_folder, slug, worktree_folder, worktrees};
 use crate::worktree_db::{self as db, Choice, Database};
 
 /// What `kiln git worktree add` was asked for.
@@ -59,8 +59,10 @@ struct Busy {
 }
 
 impl Busy {
-    fn take(dir: &Path, host: &str) -> Result<Self, String> {
-        let path = dir.join(format!("{host}.lock"));
+    /// By the worktree's folder: a project can have several names, and each would be another
+    /// lock for the one folder.
+    fn take(dir: &Path, tree: &Path) -> Result<Self, String> {
+        let path = dir.join(format!("{}.lock", file_name_for(tree)));
         let cut_off = path.exists();
         let file = File::options()
             .write(true)
@@ -69,7 +71,10 @@ impl Busy {
             .open(&path)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         file.try_lock().map_err(|_| {
-            format!("another kiln is making or removing {host} now: wait for it to finish")
+            format!(
+                "another kiln is making or removing {} now: wait for it to finish",
+                tree.display()
+            )
         })?;
         Ok(Self {
             path,
@@ -83,6 +88,20 @@ impl Busy {
         drop(self.file);
         let _ = std::fs::remove_file(&self.path);
     }
+}
+
+/// A file name that stands for a folder: its own, and what tells it from its namesakes.
+fn file_name_for(tree: &Path) -> String {
+    let key = db::folder_key(tree).to_lowercase();
+    // FNV-1a: short, and the same in every version of Kiln.
+    let hash = key.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3)
+    });
+    let name = tree
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    format!("{name}-{hash:016x}")
 }
 
 /// What a worktree gets from its project, all found out before anything is made.
@@ -114,6 +133,8 @@ struct Made {
     tree: bool,
     linked: bool,
     database: Option<Database>,
+    /// The `.env` as Kiln wrote it.
+    env: Option<String>,
 }
 
 /// The name a worktree of `main` is served as: `feature-checkout.shop.test`.
@@ -126,6 +147,21 @@ fn branch_tip(project: &Path, branch: &str) -> Option<String> {
     git(project, &["rev-parse", "--verify", "--quiet", &name])
         .ok()
         .map(|t| t.trim().to_owned())
+}
+
+/// Refuses a name that is a site or a proxy already.
+fn free_host(store: &kiln_state::StateStore, host: &str) -> Result<(), String> {
+    let sites = crate::web::resolved(store)?.sites;
+    if let Some(taken) = sites.iter().find(|s| s.host.as_str() == host) {
+        return Err(format!(
+            "{host} is already a site, for {}",
+            taken.project.display()
+        ));
+    }
+    if store.proxy(host).map_err(|e| e.to_string())?.is_some() {
+        return Err(format!("{host} is already a proxy of Kiln's"));
+    }
+    Ok(())
 }
 
 fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Plan, String> {
@@ -179,16 +215,8 @@ fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Pl
     let store = crate::web::open_store()?;
     let tld = kiln_runtime::tld(&store).map_err(|e| e.to_string())?;
     crate::web::host_name_under(&host, &tld)?;
+    free_host(&store, &host)?;
     let sites = crate::web::resolved(&store)?.sites;
-    if let Some(taken) = sites.iter().find(|s| s.host.as_str() == host) {
-        return Err(format!(
-            "{host} is already a site, for {}",
-            taken.project.display()
-        ));
-    }
-    if store.proxy(&host).map_err(|e| e.to_string())?.is_some() {
-        return Err(format!("{host} is already a proxy of Kiln's"));
-    }
     let secure = sites
         .iter()
         .any(|s| s.host.as_str() == main && s.alias_of.is_none() && s.secure);
@@ -237,7 +265,8 @@ pub fn add(o: &Add<'_>) -> Result<(), String> {
         return Err(format!("{:?} gives no name for a site", o.branch));
     }
     let dir = folder()?;
-    let busy = Busy::take(&dir, &host_for(&main, &slug(o.branch)))?;
+    let tree = worktree_folder(&project, o.branch);
+    let busy = Busy::take(&dir, &tree)?;
     let cut_off = busy.cut_off;
     let plan = match plan(o, main, project, cut_off) {
         Ok(plan) => plan,
@@ -269,6 +298,7 @@ pub fn add(o: &Add<'_>) -> Result<(), String> {
 fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
     check_out(plan, made)?;
+    db::give_id(&plan.folder)?;
     let own_env = plan.folder.join(".env").exists();
     if own_env && plan.choice != Choice::Shared {
         return Err(format!(
@@ -280,6 +310,8 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
     let url = {
         let _lock = crate::change_lock()?;
         let mut store = crate::web::open_store()?;
+        // Asked again under the lock: one linked since isn't this run's to change or unlink.
+        free_host(&store, &plan.host)?;
         made.linked = true;
         if let Some(php) = &plan.php {
             store.isolate(&plan.host, php).map_err(|e| e.to_string())?;
@@ -305,6 +337,7 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
         let text = env_for(text, &plan.main, &url, laravel, env_database.as_deref());
         std::fs::write(plan.folder.join(".env"), &text)
             .map_err(|e| format!("cannot write {}: {e}", plan.folder.join(".env").display()))?;
+        made.env = Some(text.clone());
         say!("Wrote its .env: {}'s, with its own address.", plan.main);
         notes.extend(still_naming(&text, &plan.main, &plan.host));
         if plan.choice != Choice::Shared {
@@ -321,6 +354,12 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
     if plan.install {
         notes.extend(set_up(plan, made.database.as_ref())?);
     } else {
+        if plan.choice != Choice::Shared {
+            notes.push(format!(
+                "Without its packages Kiln couldn't ask the app whether it uses another database besides. One that {} has under another connection, it shares.",
+                plan.main
+            ));
+        }
         notes.push(match plan.choice {
             Choice::Empty => "Its packages aren't installed and its database has no tables: `composer install`, then `php artisan migrate`.".to_owned(),
             _ => "Its packages aren't installed: `composer install`, and npm if it has a front end.".to_owned(),
@@ -347,7 +386,9 @@ fn check_out(plan: &Plan, made: &mut Made) -> Result<(), String> {
     };
     // Also after a failure: Git keeps a new branch whose checkout failed, and a whole worktree
     // whose post-checkout hook did.
-    made.tree = plan.folder.exists();
+    made.tree = result.is_ok()
+        || worktrees(&plan.project)
+            .is_ok_and(|all| all.iter().any(|(p, _)| same_folder(p, &plan.folder)));
     if plan.makes_branch {
         made.branch = branch_tip(&plan.project, named).map(|tip| (named.to_owned(), tip));
     }
@@ -392,7 +433,7 @@ fn database(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Option<String>, 
             Ok(named.then(|| slashes(&to)))
         }
         (None, choice) => {
-            let scratch = dir.join(format!("{}.sql", plan.host));
+            let scratch = dir.join(format!("{}.sql", file_name_for(&plan.folder)));
             // Left by a run that was cut off.
             let _ = std::fs::remove_file(&scratch);
             let own = db::make_on_server(
@@ -428,18 +469,16 @@ fn set_up(plan: &Plan, own: Option<&Database>) -> Result<Vec<String>, String> {
     let migrate = laravel && plan.choice == Choice::Empty;
     let mut notes = Vec::new();
     if let Some(own) = own.filter(|_| laravel) {
-        // Asked before anything is migrated: a project can choose its database in its own code.
-        match db::used_by_app(tree, &crate::init::php_for(tree)?) {
-            Ok(name) if db::is_it(own, &name) => {}
-            Ok(name) => {
-                return Err(format!(
-                    "{} chooses its database in another way than DB_DATABASE in .env: with {own} there it still uses {name:?}. It can only share {}'s",
-                    plan.main, plan.main
-                ));
-            }
-            Err(e) if migrate => return Err(format!("{e} {without}")),
-            Err(e) => notes.push(format!("Kiln couldn't check that it uses {own}: {e}.")),
-        }
+        // Asked before anything is migrated: a project can choose its database in its own code,
+        // and migrations can be for another connection, whose settings came with the .env.
+        let all = crate::app_databases::of(tree, &crate::init::php_for(tree)?, &[])
+            .map_err(|e| format!("Kiln can't tell which databases it would use: {e} {without}"))?;
+        crate::app_databases::only(own, &all).map_err(|why| {
+            format!(
+                "a worktree of {} can't be kept to a database of its own: {why}. It can only share {}'s",
+                plan.main, plan.main
+            )
+        })?;
     }
     notes
         .extend(crate::init::finish_worktree(tree, migrate).map_err(|e| format!("{e} {without}"))?);
@@ -557,63 +596,131 @@ fn report(plan: &Plan, own: Option<&Database>, notes: &[String]) {
     }));
 }
 
-/// What Kiln writes into a new worktree, as `git status` lists it in a project that doesn't
-/// ignore it.
-const KILNS: &[&str] = &[
-    ".env",
+/// What a new worktree gets in the folders Git ignores, from Kiln, Composer, npm and the app's
+/// first start. The `.env` and an SQLite file are looked at by themselves.
+const KNOWN: &[&str] = &[
     "vendor/",
     "node_modules/",
-    "database/database.sqlite",
     "public/storage",
     "public/build/",
+    "bootstrap/cache/",
+    "storage/framework/",
+    "storage/logs/",
+    // Composer and npm write these in a project without them.
+    "composer.lock",
+    "package-lock.json",
 ];
 
-/// The changes in `status` (`git status --porcelain`) that aren't Kiln's own files.
-fn not_kilns(status: &str) -> Vec<&str> {
-    status
-        .lines()
-        .filter(|l| {
-            !l.trim().is_empty()
-                && !l
-                    .strip_prefix("?? ")
-                    .is_some_and(|f| KILNS.contains(&f.trim()))
+/// Whether two `.env` texts are the same but for the `APP_KEY` Laravel may have made.
+fn same_env(a: &str, b: &str) -> bool {
+    let rest = |text: &str| -> Vec<String> {
+        text.lines()
+            .filter(|l| !l.trim_start().starts_with("APP_KEY="))
+            .map(|l| l.trim_end().to_owned())
+            .collect()
+    };
+    rest(a) == rest(b)
+}
+
+/// What is in a failed worktree in `at` that this run didn't put there.
+///
+/// # Errors
+/// Nobody can tell.
+fn theirs(at: &Path, made: &Made) -> Result<Vec<String>, String> {
+    let own_file = made
+        .database
+        .as_ref()
+        .and_then(Database::file)
+        .and_then(|f| f.file_name())
+        .map(|f| format!("database/{}", f.to_string_lossy()));
+    let mut found = Vec::new();
+    for (state, path) in changes(at, true)? {
+        let new = state == "??" || state == "!!";
+        let ours = if path == ".env" {
+            made.env.as_ref().is_some_and(|env| {
+                std::fs::read_to_string(at.join(".env")).is_ok_and(|now| same_env(env, &now))
+            })
+        } else {
+            KNOWN.iter().any(|k| path.starts_with(k)) || own_file.as_deref() == Some(&path)
+        };
+        if !(new && ours) {
+            found.push(path);
+        }
+    }
+    Ok(found)
+}
+
+/// What Git sees changed in the worktree in `at`, each with its state; with `ignored`, also what
+/// it ignores: a folder as one where a rule names the folder, else file by file.
+///
+/// # Errors
+/// Git can't say, or `at` has lost its `.git`: Git would answer for a repository around it.
+fn changes(at: &Path, ignored: bool) -> Result<Vec<(String, String)>, String> {
+    if !at.join(".git").is_file() {
+        return Err(format!(
+            "{} isn't a worktree any more: its .git file is gone",
+            at.display()
+        ));
+    }
+    let mut args = vec!["status", "--porcelain", "-z"];
+    args.extend(ignored.then_some("--ignored=matching"));
+    Ok(git(at, &args)?
+        .split('\0')
+        .filter(|e| !e.is_empty())
+        // A renamed file's old name comes alone; it counts like any other.
+        .map(|e| match (e.get(..2), e.get(3..)) {
+            (Some(state), Some(path)) => (state.to_owned(), path.to_owned()),
+            _ => (String::new(), e.to_owned()),
         })
-        .map(|l| l.get(3..).unwrap_or(l))
-        .collect()
+        .collect())
 }
 
 /// Takes away what a failed `add` made; what couldn't be, for the user. If something in the
-/// folder isn't Kiln's, everything stays.
+/// folder isn't this run's, or that can't be told, everything stays.
 fn undo(plan: &Plan, made: &Made) -> Vec<String> {
     let tree = &plan.folder;
-    if made.tree
-        && let Ok(status) = git(tree, &["status", "--porcelain"])
-    {
-        let theirs = not_kilns(&status);
-        if !theirs.is_empty() {
-            return vec![format!(
-                "It was kept, as files in it have changed since ({}): `kiln git worktree remove {} {}` takes it away once they are committed or gone.",
-                theirs[..theirs.len().min(5)].join(", "),
-                plan.main,
-                plan.branch
-            )];
-        }
-    }
+    let kept = |why: String| {
+        vec![format!(
+            "It was kept, as {why}: look at {}, then `kiln git worktree remove {} {}` takes it away.",
+            tree.display(),
+            plan.main,
+            plan.branch
+        )]
+    };
     let mut left = Vec::new();
     let key = db::folder_key(tree);
+    if made.tree {
+        let whose = |at: &Path| match theirs(at, made) {
+            Ok(files) if files.is_empty() => Ok(()),
+            Ok(files) => Err(format!(
+                "files in it aren't Kiln's ({})",
+                files[..files.len().min(5)].join(", ")
+            )),
+            Err(e) => Err(format!("Kiln can't tell whose the files in it are: {e}")),
+        };
+        if let Err(why) = whose(tree) {
+            return kept(why);
+        }
+        // Out of the way first: a program that has a file there open stops it here, with
+        // everything still in place; then looked at again, as nobody can write there now.
+        let aside = match move_aside(tree) {
+            Ok(aside) => aside,
+            Err(e) => return kept(e),
+        };
+        if let Err(why) = whose(&aside).and_then(|()| forget_in_git(&plan.project, tree)) {
+            return kept(match put_back(&aside, tree) {
+                Ok(()) => why,
+                Err(e) => format!("{why}; {e}"),
+            });
+        }
+        if let Err(e) = delete(&aside) {
+            left.push(e);
+        }
+    }
     if made.linked
         && let Err(e) = unlink(std::slice::from_ref(&plan.host))
     {
         left.push(format!("{} couldn't be unlinked: {e}.", plan.host));
-    }
-    if made.tree {
-        // Forced only here: what is in it was checked above, and is this run's.
-        let path = tree.to_string_lossy();
-        if let Err(e) = git(&plan.project, &["worktree", "remove", "--force", &path]) {
-            left.push(format!("{} couldn't be removed: {e}.", tree.display()));
-        } else if !clear_links(tree) {
-            left.push(format!("{} couldn't be emptied.", tree.display()));
-        }
     }
     if let Some((branch, tip)) = &made.branch
         && branch_tip(&plan.project, branch).as_ref() == Some(tip)
@@ -635,6 +742,66 @@ fn undo(plan: &Plan, made: &Made) -> Vec<String> {
     left
 }
 
+/// Where a worktree waits while it is taken away: beside its place, under a name no parked
+/// folder serves.
+fn aside_of(tree: &Path) -> PathBuf {
+    let name = tree
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    tree.with_file_name(format!(".{name}.kiln-removing"))
+}
+
+/// Moves a worktree out of its place, whole. Windows does that only when no program has
+/// anything in it open, and deleting then can't stop half way.
+///
+/// # Errors
+/// It is in use; everything is where it was.
+fn move_aside(tree: &Path) -> Result<PathBuf, String> {
+    let aside = aside_of(tree);
+    if aside.exists() {
+        return Err(format!(
+            "{} is in the way, left from an earlier removal: look at it and delete it",
+            aside.display()
+        ));
+    }
+    kiln_sys::rename_replace(tree, &aside).map_err(|e| {
+        format!(
+            "{} is in use: a program has a file or folder in it open (an editor, a terminal, a running command). Close it and try again ({e})",
+            tree.display()
+        )
+    })?;
+    Ok(aside)
+}
+
+fn put_back(aside: &Path, tree: &Path) -> Result<(), String> {
+    kiln_sys::rename_replace(aside, tree).map_err(|e| {
+        format!(
+            "it is in {} now, as it couldn't be moved back: {e}",
+            aside.display()
+        )
+    })
+}
+
+/// Has Git forget the worktree whose folder has been moved out of `tree`. Git still refuses one
+/// that is locked.
+fn forget_in_git(project: &Path, tree: &Path) -> Result<(), String> {
+    git(project, &["worktree", "remove", &tree.to_string_lossy()]).map(|_| ())
+}
+
+/// Deletes a worktree that was moved aside and looked at. Links go themselves, never what they
+/// lead to: Git left them, and with them the folder, behind ([I-124]).
+///
+/// [I-124]: ../../../docs/issues.md#i-124
+fn delete(aside: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(aside).map_err(|e| {
+        format!(
+            "Not all of it could be deleted ({e}): what is left is in {}, and can go.",
+            aside.display()
+        )
+    })
+}
+
 /// Stops serving `hosts` and forgets their PHP pins and extra names.
 fn unlink(hosts: &[String]) -> Result<(), String> {
     let _lock = crate::change_lock()?;
@@ -651,42 +818,15 @@ fn unlink(hosts: &[String]) -> Result<(), String> {
     Ok(())
 }
 
-/// Git leaves a folder that holds a junction, such as Laravel's `public/storage`, and says it
-/// removed it ([I-124]). Takes the links themselves away, never what they lead to, and the
-/// folders that are then empty. Any other file stays, and with it its folders. True once
-/// `dir` is gone.
-///
-/// [I-124]: ../../../docs/issues.md#i-124
-fn clear_links(dir: &Path) -> bool {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return !dir.exists();
-    };
-    for entry in entries.filter_map(Result::ok) {
-        let path = entry.path();
-        let Ok(kind) = entry.file_type() else {
-            continue;
-        };
-        if kind.is_symlink() {
-            // A junction or a folder's link goes as a folder, a file's as a file.
-            let _ = std::fs::remove_dir(&path).or_else(|_| std::fs::remove_file(&path));
-        } else if kind.is_dir() {
-            clear_links(&path);
-        }
-    }
-    std::fs::remove_dir(dir).is_ok()
-}
-
-/// What happens to a worktree's database when it goes.
+/// What happens to the database Kiln made for a worktree, on a server, when the worktree goes.
 enum Fate {
-    /// Nothing of its own.
+    /// There is none.
     None,
     /// The server keeps it.
     Kept(Database),
     /// To be deleted once the worktree is gone; its snapshot.
     Deleted(Database, PathBuf),
-    /// An SQLite file, copied out to where it is now.
-    MovedOut { from: PathBuf, to: PathBuf },
-    /// Kiln made it, and it isn't on its server any more.
+    /// It isn't on its server any more.
     Gone(Database),
 }
 
@@ -711,11 +851,19 @@ pub fn remove(site: &str, branch: &str, delete: bool) -> Result<(), String> {
         ));
     }
     let dir = folder()?;
-    let busy = Busy::take(&dir, &host_for(&main, &slug(branch)))?;
+    let busy = Busy::take(&dir, &tree)?;
     let cut_off = busy.cut_off;
-    let result = take_away(&main, &project, &tree, branch, delete);
+    // Another one may have taken it away while this one read the list.
+    let still = worktrees(&project)?
+        .iter()
+        .any(|(p, b)| b.as_deref() == Some(branch) && p.components().eq(tree.components()));
+    let result = if still {
+        take_away(&main, &project, &tree, branch, delete)
+    } else {
+        Err(format!("{main} has no worktree on {branch}"))
+    };
     if result.is_ok() || !cut_off {
-        let _ = std::fs::remove_file(dir.join(format!("{}.sql", host_for(&main, &slug(branch)))));
+        let _ = std::fs::remove_file(dir.join(format!("{}.sql", file_name_for(&tree))));
         busy.done();
     }
     result
@@ -726,34 +874,20 @@ fn take_away(
     project: &Path,
     tree: &Path,
     branch: &str,
-    delete: bool,
+    delete_database: bool,
 ) -> Result<(), String> {
+    // An earlier removal was cut off with the worktree out of its place.
+    let aside = aside_of(tree);
+    if !tree.exists() && aside.join(".git").is_file() {
+        put_back(&aside, tree)?;
+    }
     let key = db::folder_key(tree);
     // Deleted by hand, it only has to be forgotten.
-    let there = tree.is_dir();
-    if there && dirty(tree)? {
-        let status = git(tree, &["status", "--porcelain"])?;
-        let files: Vec<&str> = status.lines().filter_map(|l| l.get(3..)).take(5).collect();
-        return Err(format!(
-            "{} has uncommitted changes ({}): commit or stash them first; Kiln doesn't remove them",
-            tree.display(),
-            files.join(", ")
-        ));
+    let there = tree.exists();
+    if there {
+        refuse_if_working(tree)?;
     }
     let store = crate::web::open_store()?;
-    let running: Vec<String> = store
-        .services()
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|s| s.project.as_deref().is_some_and(|p| same_folder(p, tree)))
-        .map(|s| s.name)
-        .collect();
-    if let Some(first) = running.first() {
-        return Err(format!(
-            "{} run in it: `kiln service remove {first}` first",
-            running.join(", ")
-        ));
-    }
     let links: Vec<SiteRecord> = store
         .sites()
         .map_err(|e| e.to_string())?
@@ -761,41 +895,69 @@ fn take_away(
         .filter(|s| db::folder_key(&s.root) == key)
         .collect();
     let hosts: Vec<String> = links.iter().map(|s| s.host.clone()).collect();
-    let pins = store.isolations().map_err(|e| e.to_string())?;
-    let owned = db::made_for(&store, tree);
+    // Of a folder that is gone nobody can tell whether its worktree was the one recorded.
+    let record = if there {
+        db::record_for(&store, tree)
+    } else {
+        db::recorded(&store, tree)
+    };
+    let parked = store.parked().map_err(|e| e.to_string())?;
     drop(store);
 
-    let fate = decide(tree, there, owned, delete)?;
-    unlink(&hosts)?;
-    if let Err(e) = git(project, &["worktree", "remove", &tree.to_string_lossy()]) {
-        // Served again as it was, and a copy made of what is still there isn't needed.
-        relink(&links, &pins)?;
-        if let Fate::MovedOut { from, to } = &fate
-            && from.is_file()
-        {
-            let _ = std::fs::remove_file(to);
+    let ours = record.as_ref().map(|r| r.database.clone());
+    let delete_file = delete_database && ours.as_ref().is_some_and(|d| d.file().is_some());
+    let fate = decide(tree, there, record, delete_database)?;
+
+    let mut kept = Vec::new();
+    if there {
+        let aside = move_aside(tree)?;
+        let out = (|| {
+            // Again, now that nobody can write there.
+            refuse_if_working(&aside)?;
+            let own = ours.as_ref().and_then(Database::file);
+            let own = own
+                .and_then(|f| f.strip_prefix(tree).ok())
+                .map(|f| aside.join(f));
+            kept = copy_out(&aside, tree, own.as_deref(), delete_file)?;
+            forget_in_git(project, tree)
+        })();
+        if let Err(e) = out {
+            for k in &kept {
+                let _ = std::fs::remove_file(&k.to);
+            }
+            put_back(&aside, tree).map_err(|again| format!("{e}; {again}"))?;
+            return Err(format!("{e}. Nothing was removed"));
         }
-        return Err(format!("{e}. The worktree is still served."));
+        // From here on it is gone: what follows is said, and stops nothing.
+        if let Err(e) = unlink(&hosts) {
+            say!("Note: {} still served: {e}.", hosts.join(", "));
+        }
+        if let Err(e) = delete(&aside) {
+            say!("Note: {e}");
+        }
+    } else {
+        forget_in_git(project, tree)?;
+        unlink(&hosts)?;
     }
-    if there && !clear_links(tree) {
-        say!(
-            "Note: {} isn't empty yet: a program may still use something in it. Delete it when nothing does.",
-            tree.display()
-        );
-    }
-    // Its folder may be in a parked one, which served it under its own name too.
-    if there && !hosts.is_empty() {
+    // Its folder may be in a parked one, which served it under its own name.
+    if hosts.is_empty() && parked.iter().any(|p| tree.parent() == Some(p)) {
         let _lock = crate::change_lock()?;
-        let store = crate::web::open_store()?;
-        let parked = store.parked().map_err(|e| e.to_string())?;
-        if parked.iter().any(|p| tree.parent() == Some(p)) {
-            crate::web::apply_site_change(&store)?;
-        }
+        crate::web::apply_site_change(&crate::web::open_store()?)?;
     }
     say!(
         "Removed the worktree in {}; the branch {branch} stays.",
         tree.display()
     );
+    for k in &kept {
+        if k.snapshot {
+            say!(
+                "Deleted its database; a snapshot is kept: {}.",
+                k.to.display()
+            );
+        } else {
+            say!("Its database {} is kept as {}.", k.name, k.to.display());
+        }
+    }
     let said = settle(&fate);
     {
         let _lock = crate::change_lock()?;
@@ -805,10 +967,12 @@ fn take_away(
         "path": tree,
         "branch": branch,
         "site": main,
+        "files": kept.iter().map(|k| json!({
+            "name": k.name, "state": if k.snapshot { "deleted" } else { "kept" }, "to": k.to,
+        })).collect::<Vec<_>>(),
         "database": match &fate {
             Fate::None => serde_json::Value::Null,
             Fate::Kept(d) => json!({"state": "kept", "on": d.on, "name": d.name}),
-            Fate::MovedOut { to, .. } => json!({"state": "kept", "on": db::SQLITE, "name": to}),
             Fate::Gone(d) => json!({"state": "gone", "on": d.on, "name": d.name}),
             Fate::Deleted(d, snapshot) => json!({
                 "state": if said.is_ok() { "deleted" } else { "kept" },
@@ -819,47 +983,88 @@ fn take_away(
     said
 }
 
-/// Works out what happens to the worktree's database, and keeps a snapshot or a copy, before
-/// anything is taken away. Only one Kiln made for this worktree is ever deleted.
-fn decide(tree: &Path, there: bool, owned: Option<Database>, delete: bool) -> Result<Fate, String> {
-    if delete && owned.is_none() {
-        return Err(
-            "Kiln made no database for this worktree, so it won't delete one: leave out --delete-database".into(),
-        );
+/// Refuses to take a worktree away while it has something to lose, or something runs in it.
+fn refuse_if_working(tree: &Path) -> Result<(), String> {
+    let changed: Vec<String> = changes(tree, false)?.into_iter().map(|(_, p)| p).collect();
+    if !changed.is_empty() {
+        return Err(format!(
+            "{} has uncommitted changes ({}): commit or stash them first; Kiln doesn't remove them",
+            tree.display(),
+            changed[..changed.len().min(5)].join(", ")
+        ));
     }
-    // An SQLite file in the folder would go with it, whoever made it.
-    let made = owned.as_ref().and_then(Database::file);
-    if there && let Some(file) = sqlite_in(tree, made)? {
-        let kilns = made.is_some_and(|f| db::folder_key(f) == db::folder_key(&file));
-        if kilns && (delete || asked(&file.display().to_string())) {
-            let snapshot = snapshot_sqlite(tree, &file)?;
-            return Ok(Fate::Deleted(Database::sqlite(&file), snapshot));
+    // Git keeps a submodule's own commits in the worktree's folder of its own, and would delete
+    // them with it.
+    let git_folder = git(tree, &["rev-parse", "--absolute-git-dir"])?;
+    if Path::new(git_folder.trim()).join("modules").is_dir() {
+        return Err(format!(
+            "{} has submodules of its own, whose commits would go with it: remove it with Git once they are pushed",
+            tree.display()
+        ));
+    }
+    let running: Vec<String> = crate::web::open_store()?
+        .services()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| s.project.as_deref().is_some_and(|p| same_folder(p, tree)))
+        .map(|s| s.name)
+        .collect();
+    match running.first() {
+        None => Ok(()),
+        Some(first) => Err(format!(
+            "{} run in it: `kiln service remove {first}` first",
+            running.join(", ")
+        )),
+    }
+}
+
+/// Works out what happens to the database Kiln made for the worktree on a server, and keeps a
+/// snapshot, before anything is taken away. Only one Kiln made for this worktree, and that is
+/// still the one it made, is ever deleted.
+fn decide(
+    tree: &Path,
+    there: bool,
+    record: Option<db::Record>,
+    delete: bool,
+) -> Result<Fate, String> {
+    let Some(record) = record else {
+        if delete {
+            return Err(
+                "Kiln made no database for this worktree, so it won't delete one: leave out --delete-database".into(),
+            );
         }
-        let to = beside(tree);
-        db::copy_sqlite(&file, &to).map_err(|e| {
-            format!("{e}; the worktree wasn't removed, as its database would go with it")
-        })?;
-        return Ok(Fate::MovedOut { from: file, to });
-    }
-    // One of its own in the folder that holds nothing has nothing to keep.
-    let Some(own) = owned.filter(|d| d.file().is_none()) else {
         return Ok(Fate::None);
     };
-    let others = db::others_using(&own, tree)?;
-    if !others.is_empty() {
-        if delete {
+    let own = record.database.clone();
+    if own.file().is_some() {
+        return Ok(Fate::None);
+    }
+    let sure = || {
+        if !there {
             return Err(format!(
-                "{own} is used by {} too, so Kiln won't delete it: leave out --delete-database",
-                others.join(", ")
+                "the worktree's folder is gone, so Kiln can't tell whether {own} was made for it"
             ));
         }
+        if !record.is_still_there() {
+            return Err(format!(
+                "{own} isn't the one Kiln made any more: it was made again since"
+            ));
+        }
+        let others = db::others_using(&own, tree)?;
+        if !others.is_empty() {
+            return Err(format!("{own} is used by {} too", others.join(", ")));
+        }
+        Ok(())
+    };
+    if delete {
+        if !db::is_there(&own)? {
+            return Ok(Fate::Gone(own));
+        }
+        sure().map_err(|why| {
+            format!("{why}, so Kiln won't delete it: leave out --delete-database, and `kiln db drop {} {}` if you want it gone", own.on, own.name)
+        })?;
+    } else if sure().is_err() || !asked(&own.to_string()) {
         return Ok(Fate::Kept(own));
-    }
-    if !(delete || asked(&own.to_string())) {
-        return Ok(Fate::Kept(own));
-    }
-    if !db::is_there(&own)? {
-        return Ok(Fate::Gone(own));
     }
     let snapshot = crate::snapshot::before_replacing(&own.on, &own.name).map_err(|e| {
         format!(
@@ -868,6 +1073,99 @@ fn decide(tree: &Path, there: bool, owned: Option<Database>, delete: bool) -> Re
         )
     })?;
     Ok(Fate::Deleted(own, snapshot))
+}
+
+/// An SQLite database copied out of a worktree before it goes.
+struct CopiedOut {
+    /// Its path in the worktree.
+    name: String,
+    to: PathBuf,
+    /// Kept as a snapshot, as its deletion was asked for.
+    snapshot: bool,
+}
+
+/// Copies every SQLite database out of a worktree waiting in `aside`, whoever made it and
+/// whatever any setting says: Git ignores them, and they would go without a word. Beside `tree`,
+/// its place; Kiln's `own` to the snapshots, if it is to be deleted.
+fn copy_out(
+    aside: &Path,
+    tree: &Path,
+    own: Option<&Path>,
+    delete_own: bool,
+) -> Result<Vec<CopiedOut>, String> {
+    let mut files = Vec::new();
+    databases_in(aside, true, &mut files)?;
+    let mut lost = Vec::new();
+    for file in files {
+        // One Git has is on the branch.
+        let name = file.strip_prefix(aside).unwrap_or(&file);
+        let name = name.to_string_lossy().replace('\\', "/");
+        if git(aside, &["ls-files", "--error-unmatch", "--", &name]).is_err() {
+            lost.push((file, name));
+        }
+    }
+    let alone = lost.len() == 1;
+    let mut out: Vec<CopiedOut> = Vec::new();
+    for (file, name) in lost {
+        let snapshot = delete_own && own.is_some_and(|o| same_folder(o, &file));
+        let to = if snapshot {
+            snapshot_of(tree)
+        } else {
+            beside(tree, (!alone).then_some(file.as_path()))
+        };
+        if let Err(e) = to
+            .and_then(|to| db::copy_sqlite(&file, &to).map(|()| to))
+            .map(|to| {
+                out.push(CopiedOut {
+                    name: name.clone(),
+                    to,
+                    snapshot,
+                });
+            })
+        {
+            for done in &out {
+                let _ = std::fs::remove_file(&done.to);
+            }
+            return Err(format!(
+                "its database {name} would go with it, and couldn't be copied out first ({e}): move it yourself"
+            ));
+        }
+    }
+    Ok(out)
+}
+
+/// Every SQLite database under `dir`, by what is in the file. Not in the packages, and links
+/// aren't followed.
+fn databases_in(dir: &Path, top: bool, found: &mut Vec<PathBuf>) -> Result<(), String> {
+    use std::io::Read;
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", dir.display());
+    for entry in std::fs::read_dir(dir).map_err(cannot)? {
+        let entry = entry.map_err(cannot)?;
+        let (path, name) = (entry.path(), entry.file_name());
+        let kind = entry.file_type().map_err(cannot)?;
+        if kind.is_symlink() {
+            continue;
+        }
+        if kind.is_dir() {
+            if name != "node_modules" && !(top && (name == "vendor" || name == ".git")) {
+                databases_in(&path, false, found)?;
+            }
+            continue;
+        }
+        let mut head = Vec::new();
+        std::fs::File::open(&path)
+            .and_then(|f| f.take(16).read_to_end(&mut head))
+            .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+        let named = path
+            .extension()
+            .is_some_and(|x| x.eq_ignore_ascii_case("sqlite") || x.eq_ignore_ascii_case("sqlite3"));
+        // One that says it is a database and doesn't look like one, encrypted for example, is
+        // found too: it can't be copied, and stops the removal.
+        if head == b"SQLite format 3\0" || (named && !head.is_empty()) {
+            found.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// On a terminal, whether to delete the worktree's database as well; no otherwise.
@@ -890,13 +1188,10 @@ fn settle(fate: &Fate) -> Result<(), String> {
             own.on,
             own.name
         ),
-        Fate::MovedOut { to, .. } => say!("Its database is kept as {}.", to.display()),
         Fate::Deleted(own, snapshot) => {
-            if own.file().is_none() {
-                let _lock = crate::change_lock()?;
-                db::drop_on_server(own)
-                    .map_err(|e| format!("the worktree is gone, but its database isn't: {e}"))?;
-            }
+            let _lock = crate::change_lock()?;
+            db::drop_on_server(own)
+                .map_err(|e| format!("the worktree is gone, but its database isn't: {e}"))?;
             say!(
                 "Deleted its database {own}; a snapshot is kept: {}.",
                 snapshot.display()
@@ -906,60 +1201,31 @@ fn settle(fate: &Fate) -> Result<(), String> {
     Ok(())
 }
 
-fn relink(
-    links: &[SiteRecord],
-    pins: &std::collections::BTreeMap<String, String>,
-) -> Result<(), String> {
-    let _lock = crate::change_lock()?;
-    let mut store = crate::web::open_store()?;
-    for link in links {
-        store.put_site(link).map_err(|e| e.to_string())?;
-        if let Some(pin) = pins.get(&link.host) {
-            store.isolate(&link.host, pin).map_err(|e| e.to_string())?;
-        }
+/// Where a worktree's SQLite database is kept: beside its folder, under its name; with the
+/// file's own as well when there are several. Never over another.
+fn beside(tree: &Path, file: Option<&Path>) -> Result<PathBuf, String> {
+    let name = |p: Option<&std::ffi::OsStr>| {
+        p.map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let mut name_of = name(tree.file_name());
+    if let Some(file) = file {
+        name_of = format!("{name_of}-{}", name(file.file_stem()));
     }
-    crate::web::apply_site_change(&store)
+    free(|n| tree.with_file_name(format!("{name_of}{n}.sqlite")))
 }
 
-/// The SQLite database inside `tree` that would go with it: the one its `.env` uses, or the
-/// one Kiln `made` there, whatever the `.env` says by now. Only one that holds anything.
-fn sqlite_in(tree: &Path, made: Option<&Path>) -> Result<Option<PathBuf>, String> {
-    let used = std::fs::read_to_string(tree.join(".env"))
-        .ok()
-        .and_then(|env| crate::init::sqlite_file(tree, &env));
-    let key = db::folder_key(tree);
-    let mut found: Vec<PathBuf> = used
-        .into_iter()
-        .chain(made.map(Path::to_path_buf))
-        .filter(|f| std::fs::metadata(f).is_ok_and(|m| m.is_file() && m.len() > 0))
-        .filter(|f| Path::new(&db::folder_key(f)).starts_with(&key))
-        .collect();
-    found.dedup_by_key(|f| db::folder_key(f));
-    match found.as_slice() {
-        [one, two] => Err(format!(
-            "it holds two SQLite databases, {} and {}, which would go with it: move the one you want to keep, or delete the other",
-            one.display(),
-            two.display()
-        )),
-        _ => Ok(found.pop()),
-    }
+/// The first of `path`'s names, without a number and then with `-2` and on, that is free.
+fn free(path: impl Fn(&str) -> PathBuf) -> Result<PathBuf, String> {
+    std::iter::once(String::new())
+        .chain((2..1000).map(|n| format!("-{n}")))
+        .map(|n| path(&n))
+        .find(|p| !p.exists())
+        .ok_or_else(|| "there is no free name for it".to_owned())
 }
 
-/// Where a worktree's SQLite database is kept: beside its folder, under its name.
-fn beside(tree: &Path) -> PathBuf {
-    let name = tree
-        .file_name()
-        .map(|n| n.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    let first = tree.with_file_name(format!("{name}.sqlite"));
-    if !first.exists() {
-        return first;
-    }
-    let stamp = crate::snapshot::stamp_of(time::OffsetDateTime::now_utc());
-    tree.with_file_name(format!("{name}-{stamp}.sqlite"))
-}
-
-fn snapshot_sqlite(tree: &Path, file: &Path) -> Result<PathBuf, String> {
+/// Where the snapshot of a worktree's own SQLite database goes.
+fn snapshot_of(tree: &Path) -> Result<PathBuf, String> {
     let dir = snapshots_folder().ok_or("cannot determine Kiln's data folder")?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
     let name = tree
@@ -967,10 +1233,7 @@ fn snapshot_sqlite(tree: &Path, file: &Path) -> Result<PathBuf, String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let stamp = crate::snapshot::stamp_of(time::OffsetDateTime::now_utc());
-    let to = dir.join(format!("{name}--{stamp}.sqlite"));
-    db::copy_sqlite(file, &to)
-        .map_err(|e| format!("couldn't keep a snapshot first, so nothing was removed: {e}"))?;
-    Ok(to)
+    free(|n| dir.join(format!("{name}--{stamp}{n}.sqlite")))
 }
 
 #[cfg(test)]
@@ -1025,17 +1288,11 @@ mod tests {
     }
 
     #[test]
-    fn only_files_kiln_wrote_let_a_failed_worktree_be_taken_away() {
-        assert_eq!(
-            not_kilns("?? .env\n?? vendor/\n?? node_modules/\n"),
-            [""; 0]
-        );
-        assert_eq!(
-            not_kilns("?? .env\n M app/User.php\n?? notes.txt\n"),
-            ["app/User.php", "notes.txt"]
-        );
-        // A tracked .env changed since isn't Kiln's to throw away.
-        assert_eq!(not_kilns(" M .env\n"), [".env"]);
+    fn an_env_is_as_kiln_wrote_it_whatever_key_laravel_made() {
+        let env = "A=1\nAPP_KEY=\nB=2\n";
+        assert!(same_env(env, "A=1\r\nAPP_KEY=base64:x=\r\nB=2\r\n"));
+        assert!(!same_env(env, "A=1\nAPP_KEY=\nB=3\n"));
+        assert!(!same_env(env, "A=1\nAPP_KEY=\nB=2\nC=mine\n"));
     }
 
     #[test]
@@ -1060,37 +1317,41 @@ mod tests {
         }
         #[cfg(unix)]
         std::os::unix::fs::symlink(&outside, &link).unwrap();
-        assert!(clear_links(&tree));
+        delete(&tree).unwrap();
         assert!(!tree.exists());
         assert!(outside.join("data.txt").is_file());
-        // A file that is still there stays, with its folder.
-        std::fs::create_dir_all(tree.join("a")).unwrap();
-        std::fs::write(tree.join("a").join("b.txt"), "x").unwrap();
-        assert!(!clear_links(&tree));
-        assert!(tree.join("a").join("b.txt").is_file());
     }
 
     #[test]
     fn one_kiln_at_a_time_works_on_a_worktree() {
         let dir = tempfile::tempdir().unwrap();
-        let first = Busy::take(dir.path(), "x.shop.test").unwrap();
+        let first = Busy::take(dir.path(), &dir.path().join("shop-x")).unwrap();
         assert!(!first.cut_off);
-        assert!(Busy::take(dir.path(), "x.shop.test").is_err());
-        Busy::take(dir.path(), "y.shop.test").unwrap().done();
+        assert!(Busy::take(dir.path(), &dir.path().join("shop-x")).is_err());
+        Busy::take(dir.path(), &dir.path().join("shop-y"))
+            .unwrap()
+            .done();
         // Its kiln was killed: the lock goes with it, the file stays and says so.
         drop(first);
-        let next = Busy::take(dir.path(), "x.shop.test").unwrap();
+        let next = Busy::take(dir.path(), &dir.path().join("shop-x")).unwrap();
         assert!(next.cut_off);
         next.done();
-        assert!(!Busy::take(dir.path(), "x.shop.test").unwrap().cut_off);
+        assert!(
+            !Busy::take(dir.path(), &dir.path().join("shop-x"))
+                .unwrap()
+                .cut_off
+        );
     }
 
     #[test]
     fn a_kept_sqlite_file_goes_beside_the_folder_and_over_nothing() {
         let dir = tempfile::tempdir().unwrap();
         let tree = dir.path().join("shop-x");
-        assert_eq!(beside(&tree), dir.path().join("shop-x.sqlite"));
+        let to = |file: Option<&Path>| beside(&tree, file).unwrap();
+        assert_eq!(to(None), dir.path().join("shop-x.sqlite"));
         std::fs::write(dir.path().join("shop-x.sqlite"), "").unwrap();
-        assert_ne!(beside(&tree), dir.path().join("shop-x.sqlite"));
+        assert_eq!(to(None), dir.path().join("shop-x-2.sqlite"));
+        let file = Path::new("database").join("tenant.sqlite");
+        assert_eq!(to(Some(&file)), dir.path().join("shop-x-tenant.sqlite"));
     }
 }

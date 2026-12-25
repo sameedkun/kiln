@@ -13,6 +13,7 @@ use kiln_platform::hosts;
 #[macro_use]
 mod out;
 mod app;
+mod app_databases;
 mod apply;
 mod coexist;
 mod config;

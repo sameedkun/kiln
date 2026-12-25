@@ -303,11 +303,18 @@ pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), Str
     let (record, provider, dirs) = running(name)?;
     // Readable before anything is dropped.
     File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    let mark = crate::worktree_db::mark(&crate::worktree_db::Database {
+        on: name.to_owned(),
+        name: database.to_owned(),
+    });
     provider
         .drop_database(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot empty {database}: {e}"))?;
-    load(name, file, Some(database))
+    let loaded = load(name, file, Some(database));
+    // Made again by Kiln, it is still whose it was.
+    crate::worktree_db::replaced(name, database, mark.as_deref())?;
+    loaded
 }
 
 /// `from` copied into `to`, a database just made on the same server, through `file`, which is

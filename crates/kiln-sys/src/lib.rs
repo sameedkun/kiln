@@ -3,12 +3,14 @@
 //! plain Rust types and `std::io::Result`.
 
 pub mod background;
+mod identity;
 mod replace;
 pub mod session;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod win;
 
+pub use identity::file_id;
 pub use replace::{rename_replace, replace_file, write_replacing};
 #[cfg(target_os = "linux")]
 #[allow(unsafe_code)]

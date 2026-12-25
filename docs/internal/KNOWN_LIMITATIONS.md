@@ -36,8 +36,9 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 - A worktree with its own database still shares Redis, the mail catcher and other services with its
   project, and no queue, scheduler or Vite is started for it.
 - A worktree can't have its own database when the project sets `DB_URL`, commits its `.env`, logs in to
-  its server as an account of its own, or uses WordPress. Only the default connection's database is
-  changed: a project with several keeps the others.
+  its server as an account of its own, uses WordPress, or has a second connection that leads to a database
+  that is there, also one it doesn't use. With `--no-install` the second connection isn't looked for.
+- Composer's own scripts run before Kiln asks the app about its databases.
 - `composer.lock` decides a worktree's packages; pnpm, Yarn and Bun are named, not run.
 - `kiln new` and `kiln init` still hold the change lock while Composer runs.
 - `composer.json` and `.php-version` don't choose the PHP version; `kiln.toml` and `kiln isolate` do.

@@ -47,7 +47,8 @@ If something fails, such as Composer, Kiln takes away what it made and says why.
 | `copy` | Its own, with everything your site has now | Working with real data. Run `kiln run feature-checkout.shop artisan migrate` if the branch adds migrations |
 
 `empty` and `copy` work with MySQL, MariaDB, PostgreSQL and SQLite. When a project can't have a
-second database, Kiln says why, for example because its `.env` sets `DB_URL`.
+second database, Kiln says why: for example because its `.env` sets `DB_URL`, or because it also uses a
+database on another connection, which the worktree would then share.
 
 Two worktrees with their own databases still share Redis with your site, and the mail catcher. If your
 cache, sessions or queue use Redis, give the worktree another `REDIS_PREFIX` in its `.env`.
@@ -65,8 +66,9 @@ kiln git worktree remove shop feature/checkout
 ```
 
 - With uncommitted changes, nothing is removed. Commit them first.
+- With a file in it open in some program, nothing is removed either. Close the editor or terminal there.
 - The branch stays. What Git ignores in the folder goes with it: its `.env`, uploads.
-- **Its database stays**, and Kiln names it. In a terminal it asks whether to delete it too. An SQLite
-  file is put beside the folder, as `shop-feature-checkout.sqlite`.
+- **Its database stays**, and Kiln names it. In a terminal it asks whether to delete it too. Every
+  SQLite database in the folder is put beside it, as `shop-feature-checkout.sqlite`.
 - `--delete-database` deletes it. Kiln keeps a snapshot first, and tells you where. It only ever
   deletes a database it made for this worktree, and not while another site uses it.

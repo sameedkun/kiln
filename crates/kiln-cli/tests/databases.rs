@@ -431,6 +431,66 @@ fn worktrees_have_databases_of_their_own() {
     assert_eq!(server.kilns_sql(rows), "main\nB\nmain");
 }
 
+/// A database's name doesn't make it Kiln's: dropped and made again outside Kiln it is the
+/// user's. Rolled back by Kiln, which makes it again itself, it is still the worktree's.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_worktrees_database_made_again_by_someone_else_is_never_deleted() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.kilns_sql("CREATE DATABASE shop; CREATE TABLE shop.users (name TEXT);");
+    let shop = Project::within(server.root(), &env_on(&server));
+    let args = [
+        "git", "worktree", "add", "shop", "r", "--new", "--db", "copy",
+    ];
+    shop.kiln_ok(&args);
+    shop.kiln_ok(&["db", "snapshot", "mysql-9.7", "shop_r"]);
+    let list = shop.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    let snapshot = list
+        .split_whitespace()
+        .find(|w| w.starts_with("shop_r--"))
+        .unwrap();
+    shop.kiln_ok(&[
+        "--json",
+        "--confirmed",
+        "db",
+        "rollback",
+        "mysql-9.7",
+        snapshot,
+    ]);
+    let drop_r = [
+        "git",
+        "worktree",
+        "remove",
+        "shop",
+        "r",
+        "--delete-database",
+    ];
+    server.kilns_sql(
+        "DROP DATABASE shop_r; CREATE DATABASE shop_r; CREATE TABLE shop_r.mine (id INT);",
+    );
+    let (ok, out) = shop.kiln(&drop_r);
+    assert!(!ok && out.contains("made again since"), "{out}");
+    assert!(shop.beside("shop-r").join(".env").exists());
+    shop.kiln_ok(&drop_r[..5]);
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop_r"), "mine");
+    server.kilns_sql("DROP DATABASE shop_r;");
+    shop.kiln_ok(&["git", "worktree", "add", "shop", "r", "--db", "copy"]);
+    let list = shop.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    let snapshot = list
+        .split_whitespace()
+        .find(|w| w.starts_with("shop_r--"))
+        .unwrap();
+    shop.kiln_ok(&[
+        "--json",
+        "--confirmed",
+        "db",
+        "rollback",
+        "mysql-9.7",
+        snapshot,
+    ]);
+    shop.kiln_ok(&drop_r);
+}
+
 /// A database that can't be copied: the worktree, its branch, its site and the half-made
 /// database are all gone again.
 #[test]
