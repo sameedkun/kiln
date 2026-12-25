@@ -1970,6 +1970,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-24 | **A worktree no longer takes its project's other names** ([I-122](issues.md#i-122)): `admin.test` stays with `shop.test`. |
 | 2026-12-25 | **0.1.4**: the data-loss fixes and `kiln migrate`. Copies from DBngin's own MySQL 8.4.2 to Kiln's 9.7 tried: `tests/databases.rs` takes another tool's programs for the source. The name stays Kiln. |
 | 2026-12-25 | **Moving databases in the app** ([ADR 0099](adr/0099-moving-databases-in-the-app.md)): Services → "Move databases in…" finds other tools' servers, copies the databases chosen, shows how each ended, and points the sites at the copies. The copy is one job kilnd keeps, so leaving the page or closing the window doesn't stop it. `--as shop=shop_2` can be given for each database. A dialog whose command failed now stays open with what was typed. Tested on real MySQL servers, in app tests, and through kilnd's API in the Scenario; the screens were looked at with a fake daemon, not yet in the installed app. |
+| 2026-12-25 | **"Go to…" works** (Ctrl+K): it finds pages, sites and services, opens a site in the browser, and starts, stops and restarts services. It was drawn in the title bar from the start and did nothing. "Attach" is "Connect" in the app, as on the Migrate page. |
 
 ## How to update this file
 

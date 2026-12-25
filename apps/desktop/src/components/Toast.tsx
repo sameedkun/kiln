@@ -130,7 +130,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       {children}
       {host ? (
         createPortal(
-          <div role="status" aria-live="polite" className="flex flex-col items-center gap-2 px-6 pb-4">
+          <div role="status" aria-live="polite" className="flex flex-col items-center gap-2 px-6 pb-4 empty:p-0">
             {items}
           </div>,
           host,

@@ -263,7 +263,7 @@ describe("a dialog whose command failed", () => {
     await userEvent.click(await screen.findByRole("button", { name: "Connect to MariaDB on port 3307" }));
     await userEvent.type(screen.getByRole("textbox", { name: "User" }), "app");
     await userEvent.type(screen.getByLabelText("Password"), "wrong");
-    await userEvent.click(screen.getByRole("button", { name: "Attach" }));
+    await userEvent.click(screen.getByRole("button", { name: "Connect" }));
     expect(await screen.findByText(/couldn't log in/)).toBeTruthy();
     // The password went staged, never as an argument.
     expect(commands()[0].args).toEqual(["service", "attach", "mariadb", "--port", "3307", "--user", "app", "--password-staged", "ab"]);

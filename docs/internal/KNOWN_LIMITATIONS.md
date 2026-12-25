@@ -46,5 +46,4 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## The app
 
-- "Go to…" (Ctrl+K) in the title bar does nothing yet.
 - No SQL queries, and no detail of a single request beyond its time and status.
