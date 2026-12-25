@@ -685,9 +685,9 @@ describe("Tinker (ADR 0079)", () => {
       events: [],
     });
     shell(<SitePage host="shop.test" go={() => {}} />);
-    await userEvent.click(await screen.findByRole("tab", { name: "Tinker" }));
+    await userEvent.click(await screen.findByRole("tab", { name: "Commands" }));
     await userEvent.type(screen.getByLabelText("PHP to run in shop.test's app"), "User::count()");
-    await userEvent.click(screen.getByRole("button", { name: "Run" }));
+    await userEvent.click(screen.getByRole("button", { name: "Run the code" }));
     expect(await screen.findByText("= 42")).toBeTruthy();
     expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["tinker", "shop.test", "User::count()"], mode: "apply" });
   });

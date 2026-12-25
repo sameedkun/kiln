@@ -10,7 +10,8 @@ kiln requests shop
 ```
 
 The figures come from the web server's own log, and say since when. Kiln shows a request's time and
-status. It doesn't show the database queries behind it yet.
+status. To see the database queries behind one, and the line of your code each comes from, turn on recording:
+[Find slow queries](queries.md).
 
 ## Logs
 
@@ -26,6 +27,20 @@ terminal, the first command lists them and the second shows one:
 kiln logs
 kiln logs php
 ```
+
+## The queue
+
+For a Laravel site, the **Queue** tab says how many jobs wait, whether Kiln runs a worker for them, and which
+jobs failed. Open one for its whole error. **Run again** puts it back on its queue, and **Delete…** asks first,
+as a deleted job can't be run again.
+
+```powershell
+kiln queue show shop
+kiln queue retry shop all
+```
+
+Jobs that wait need a worker: start **Queue worker** under **Dev processes** on the Overview tab. With
+`QUEUE_CONNECTION=sync` there is no queue, and jobs run in the request that makes them.
 
 ## Dumps
 
@@ -75,8 +90,8 @@ kiln run shop pest --coverage
 
 ## Commands and Tinker
 
-The **Commands** tab runs Artisan, Composer and the project's own tools with the site's PHP version. The **Tinker**
-tab runs a piece of PHP inside a Laravel app. In a terminal:
+The **Commands** tab runs Artisan, Composer and the project's own tools with the site's PHP version. **Tinker**,
+below them, runs a piece of PHP inside a Laravel app. In a terminal:
 
 ```powershell
 kiln run shop --list

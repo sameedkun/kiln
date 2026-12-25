@@ -19,13 +19,14 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## Copying databases
 
-- A running copy can't be cancelled. If kilnd is started again meanwhile, the app can't say how the copy
+- If kilnd is started again meanwhile, the app can't say how the copy
   ended, and its result is forgotten.
 - The app copies from attached servers. Between two of Kiln's own, such as MySQL 8.4 to 9.7, the
   terminal does it.
 - DBngin's stopped servers are listed from a file DBngin doesn't document. Copying with DBngin's own
   MySQL 8.4.2 programs was tried; its other servers, Herd's and XAMPP's weren't.
-- Herd's stopped servers can't be seen. Containers are found by their published port only.
+- Herd's stopped servers can't be seen. A container is found by its image's name, or on
+  the usual ports; copying out of a real one hasn't been tried.
 - A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
   copied to MySQL. It goes to a MariaDB service.
 - Accounts, rights and server settings aren't copied. The text of views and routines isn't compared.
@@ -47,8 +48,6 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
   worktree can be removed.
 - A WordPress worktree isn't ready when it is made: `wp-config.php` isn't copied, and Bedrock's `WP_HOME`
   still names the project's site.
-- `kiln new` and `kiln init` still hold the change lock while Composer runs.
-- `composer.json` and `.php-version` don't choose the PHP version; `kiln.toml` and `kiln isolate` do.
 - One site per folder. A repository with several apps is linked folder by folder.
 - Rust, Go and Python apps are reached through `kiln proxy`, started by hand.
 
@@ -67,7 +66,8 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## The app
 
-- No SQL queries, and no detail of a single request beyond its time and status.
+- The queries of a request are recorded for Laravel sites on Windows only, and for web requests, not
+  commands or queue workers. Other sites show a request's time and status.
 - Unlinking a site, unparking a folder and removing a proxy can't be undone from History: they are Kiln's own
   records, not changes to the PC. Linking the folder again brings a site back without its HTTPS and other names.
 - The design gallery's screens are the drawings of November 2026, not the app. The dev harness shows the app.

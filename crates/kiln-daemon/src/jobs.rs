@@ -97,21 +97,34 @@ pub fn outcome(last: Option<Value>, exit: Option<i32>, stderr: &str) -> Outcome 
     }
 }
 
-/// A way to stop a running job from another thread ([ADR 0084] §4): only `kiln run` jobs
-/// get one, since their `kiln` puts what it starts in a kill-on-close job, and stopping it
-/// mid-way changes nothing of Kiln's.
+/// A way to stop a running job from another thread. Two kinds of job have one:
+///
+/// - `kiln run` ([ADR 0084] §4) is ended: it puts what it starts in a kill-on-close job, and
+///   stopping it mid-way changes nothing of Kiln's.
+/// - A copy of databases ([ADR 0109]) is only asked, and takes away what it was making.
 ///
 /// [ADR 0084]: ../../../docs/adr/0084-site-commands.md
+/// [ADR 0109]: ../../../docs/adr/0109-stopping-a-copy.md
 #[derive(Debug, Default)]
 pub struct Stop {
+    /// Asked through its standard input, which it was given for that.
+    asks: bool,
+    input: Mutex<Option<std::process::ChildStdin>>,
     child: Mutex<Option<Arc<Mutex<std::process::Child>>>>,
     stopped: AtomicBool,
 }
 
 impl Stop {
-    /// Ends the job's `kiln` (and, through its job object, what it started).
+    /// Ends the job's `kiln` (and, through its job object, what it started), or asks it to end.
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::SeqCst);
+        if self.asks {
+            let mut input = self.input.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(mut input) = input.take() {
+                let _ = std::io::Write::write_all(&mut input, b"\n");
+            }
+            return;
+        }
         if let Some(child) = self
             .child
             .lock()
@@ -122,7 +135,7 @@ impl Stop {
         }
     }
 
-    fn was_stopped(&self) -> bool {
+    pub(crate) fn was_stopped(&self) -> bool {
         self.stopped.load(Ordering::SeqCst)
     }
 }
@@ -164,6 +177,9 @@ pub fn run_stoppable(
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         command.creation_flags(CREATE_NO_WINDOW);
     }
+    if stop.is_some_and(|s| s.asks) {
+        command.stdin(Stdio::piped()).env("KILN_STOP_ON_STDIN", "1");
+    }
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => return Outcome::error(&format!("cannot run {}: {e}", kiln.display()), None),
@@ -178,8 +194,10 @@ pub fn run_stoppable(
             String::from_utf8_lossy(&kept).into_owned()
         })
     });
+    let input = child.stdin.take();
     let child = Arc::new(Mutex::new(child));
     if let Some(stop) = stop {
+        *stop.input.lock().unwrap_or_else(PoisonError::into_inner) = input;
         *stop.child.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&child));
         if stop.was_stopped() {
             stop.stop(); // asked before it started
@@ -202,7 +220,8 @@ pub fn run_stoppable(
     let timed_out = watchdog.join().unwrap_or(false);
     let status = child.lock().unwrap_or_else(PoisonError::into_inner).wait();
     let said = stderr.and_then(|t| t.join().ok()).unwrap_or_default();
-    if stop.is_some_and(Stop::was_stopped) {
+    // One that was asked says itself how it ended.
+    if stop.is_some_and(|s| s.was_stopped() && !s.asks) {
         return Outcome::error("stopped", None);
     }
     if timed_out {
@@ -226,7 +245,7 @@ struct Job {
     events: Vec<Value>,
     dropped: usize,
     finished: Option<Value>,
-    /// For a `kiln run` job: how to stop it.
+    /// For one that can be stopped: how.
     stop: Option<Arc<Stop>>,
 }
 
@@ -260,7 +279,15 @@ impl Jobs {
         let mut inner = self.lock();
         inner.0 += 1;
         let id = inner.0;
-        let args_are_run = args.first().is_some_and(|a| a == "run");
+        let is =
+            |words: &[&str]| args.iter().zip(words).filter(|(a, w)| a == *w).count() == words.len();
+        let copies = is(&["migrate", "databases"]) && mode == Mode::Apply;
+        let stop = (copies || is(&["run"])).then(|| {
+            Arc::new(Stop {
+                asks: copies,
+                ..Stop::default()
+            })
+        });
         inner.1.push_back(Job {
             id,
             args,
@@ -269,12 +296,12 @@ impl Jobs {
             events: Vec::new(),
             dropped: 0,
             finished: None,
-            stop: (args_are_run).then(|| Arc::new(Stop::default())),
+            stop,
         });
         id
     }
 
-    /// A `kiln run` job's stop handle, while it runs.
+    /// The stop handle of a job that has one, while it runs.
     #[must_use]
     pub fn stop_handle(&self, id: u64) -> Option<Arc<Stop>> {
         self.lock()
@@ -284,7 +311,7 @@ impl Jobs {
             .and_then(|j| j.stop.clone())
     }
 
-    /// `jobs.stop`: stops a running `kiln run` job.
+    /// `jobs.stop`: stops a running job that can be.
     ///
     /// # Errors
     /// No such job, it has ended, or it isn't one that can be stopped.
@@ -300,7 +327,7 @@ impl Jobs {
         }
         let stop = job.stop.clone().ok_or_else(|| {
             format!(
-                "job {id} (kiln {}) can't be stopped: only `kiln run` jobs can, as stopping a change half-way could leave it half-made",
+                "job {id} (kiln {}) can't be stopped: only `kiln run` jobs and copies of databases can, as stopping a change half-way could leave it half-made",
                 job.args.first().map_or("", String::as_str)
             )
         })?;
@@ -438,7 +465,7 @@ mod tests {
         assert!(
             jobs.stop(change)
                 .unwrap_err()
-                .contains("only `kiln run` jobs can")
+                .contains("only `kiln run` jobs and copies")
         );
         assert!(jobs.stop(99).unwrap_err().contains("no job 99"));
         // Asked before its kiln started: it is stopped as soon as it does.
@@ -448,6 +475,51 @@ mod tests {
         jobs.finish(run, json!({"ok": false}));
         assert!(jobs.stop(run).unwrap_err().contains("has ended"));
         assert!(jobs.stop_handle(run).is_none());
+    }
+
+    /// A copy of databases is asked, not ended: it has something to take away first. Its preview
+    /// makes nothing, so there is nothing to stop.
+    #[test]
+    fn a_copy_is_asked_to_stop_and_says_itself_how_it_ended() {
+        let jobs = Jobs::default();
+        let args = |a: &str| a.split(' ').map(str::to_owned).collect::<Vec<_>>();
+        let copy = "migrate databases old mysql-9.7 -- shop";
+        let shown = jobs.add(args(copy), Mode::Preview, "now".into());
+        assert!(jobs.stop_handle(shown).is_none());
+        let sites = jobs.add(args("migrate sites"), Mode::Apply, "now".into());
+        assert!(jobs.stop_handle(sites).is_none());
+        let job = jobs.add(args(copy), Mode::Apply, "now".into());
+        let stop = jobs.stop_handle(job).unwrap();
+        // Something that waits for a line, and then ends well with an answer of its own.
+        let dir = tempfile::tempdir().unwrap();
+        let kiln = if cfg!(windows) {
+            let file = dir.path().join("kiln.cmd");
+            let text =
+                "@set /p x=\r\n@echo {\"type\":\"result\",\"ok\":true,\"data\":\"taken away\"}\r\n";
+            std::fs::write(&file, text).unwrap();
+            file
+        } else {
+            let file = dir.path().join("kiln");
+            let text = "#!/bin/sh\nread x\necho '{\"type\":\"result\",\"ok\":true,\"data\":\"taken away\"}'\n";
+            std::fs::write(&file, text).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let run = std::fs::Permissions::from_mode(0o755);
+                std::fs::set_permissions(&file, run).unwrap();
+            }
+            file
+        };
+        let handle = Arc::clone(&stop);
+        let asker = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            handle.stop();
+        });
+        let limit = Duration::from_secs(20);
+        let end = run_stoppable(&kiln, &[], false, limit, Some(&stop), &mut |_| {});
+        asker.join().unwrap();
+        assert!(stop.was_stopped());
+        assert_eq!(end.last["data"], "taken away", "{end:?}");
     }
 
     /// A long copy tells of its progress more than [`MAX_EVENTS`] times: whoever asks later

@@ -22,7 +22,7 @@ export function Tabs({ tabs, current, onSelect, children }: { tabs: Tab[]; curre
   };
   return (
     <>
-      <div ref={list} role="tablist" onKeyDown={keys} className="mb-5 flex gap-1 border-b border-line">
+      <div ref={list} role="tablist" onKeyDown={keys} className="mb-5 flex gap-1 border-b max-[960px]:gap-0 border-line">
         {tabs.map((t) => {
           const selected = t.id === current;
           return (
@@ -35,8 +35,8 @@ export function Tabs({ tabs, current, onSelect, children }: { tabs: Tab[]; curre
               aria-controls={`${id}-panel`}
               tabIndex={selected ? 0 : -1}
               onClick={() => onSelect(t.id)}
-              className={`relative -mb-px h-9 rounded-t-md px-3 text-[13px] font-medium ${
-                selected ? "text-text after:absolute after:inset-x-3 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ember" : "text-text-2 hover:text-text"
+              className={`relative -mb-px h-9 rounded-t-md px-3 text-[13px] font-medium max-[960px]:px-2 ${
+                selected ? "text-text after:absolute after:inset-x-3 max-[960px]:after:inset-x-2 after:bottom-0 after:h-0.5 after:rounded-full after:bg-ember" : "text-text-2 hover:text-text"
               }`}
             >
               {t.label}

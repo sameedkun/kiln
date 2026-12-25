@@ -1498,3 +1498,92 @@ kiln uninstall [OPTIONS]
 - `-y, --yes`: Do not ask for confirmation (the plan is still printed)
 - `--delete-data`: Also delete the services' data (databases, caught mail). Without it, uninstall refuses while there is any
 - `--keep-data`: Copy the services' data to `Kiln data (<date>)` in your home folder, then uninstall
+
+## Other commands
+
+### `kiln queue`
+
+A Laravel site's queue: how many jobs wait, and which failed.
+
+#### `kiln queue show`
+
+How many jobs wait, and the newest that failed; with an id, that one's whole error.
+
+```text
+kiln queue show [OPTIONS] <SITE> [ID]
+```
+
+- `<SITE>`: The site, e.g. shop
+- `[ID]`: A failed job's id
+
+#### `kiln queue retry`
+
+Put a failed job back on its queue, where a worker runs it again.
+
+```text
+kiln queue retry [OPTIONS] <SITE> <ID>
+```
+
+- `<SITE>`: The site, e.g. shop
+- `<ID>`: A failed job's id, or `all`
+
+#### `kiln queue forget`
+
+Delete a failed job. It can't be run again after.
+
+```text
+kiln queue forget [OPTIONS] <SITE> <ID>
+```
+
+- `<SITE>`: The site, e.g. shop
+- `<ID>`: A failed job's id, or `all`
+- `--yes`: Don't ask
+
+### `kiln queries`
+
+The database queries of each request to a Laravel site being recorded: how many, how long, where in your code they came from, and which repeat.
+
+```text
+kiln queries [OPTIONS] <SITE> [REQUEST]
+```
+
+- `<SITE>`: The site, e.g. shop
+- `[REQUEST]`: One request in full, by its id from the list
+
+### `kiln record`
+
+Record what a Laravel site's requests do, for `kiln queries`. Off until you turn it on.
+
+#### `kiln record on`
+
+Record each request to a Laravel site from now on: its queries, calls to other servers, jobs. Only that site's requests cost a little more; the project isn't changed.
+
+```text
+kiln record on [OPTIONS] <SITE>
+```
+
+#### `kiln record off`
+
+Stop recording. What was recorded stays.
+
+```text
+kiln record off [OPTIONS] <SITE>
+```
+
+#### `kiln record clear`
+
+Delete what was recorded of a site.
+
+```text
+kiln record clear [OPTIONS] <SITE>
+```
+
+### `kiln completion`
+
+Print what makes your shell complete Kiln's commands with Tab. In PowerShell, add to your profile: `kiln completion powershell | Out-String | Invoke-Expression`.
+
+```text
+kiln completion [OPTIONS] <SHELL>
+```
+
+- `<SHELL>`: powershell, bash, zsh, fish or elvish \[possible values: bash, elvish, fish, powershell, zsh\]

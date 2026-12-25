@@ -123,6 +123,7 @@ pub fn remove(site: &str, names: &[String]) -> Result<(), String> {
         all.remove(&main);
     }
     save(&mut store, &all)?;
+    crate::queries::forget_gone(&mut store)?;
     say!("`kiln hosts sync` takes the names out of the hosts file.");
     crate::web::apply_site_change(&store)
 }

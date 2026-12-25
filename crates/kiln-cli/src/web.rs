@@ -481,10 +481,9 @@ pub fn restart_php(store: &StateStore, version: &str) -> Result<(), String> {
         pools: running
             .pools
             .iter()
-            // Its debug worker too: its php.ini is the PHP's, written again (ADR 0061).
-            .filter(|p| {
-                p.id != version && p.id != format!("{version}{}", kiln_web::DEBUG_POOL_SUFFIX)
-            })
+            // Its debug and recording workers too: their php.ini is the PHP's, written again
+            // (ADR 0061, 0105).
+            .filter(|p| p.id.split('+').next() != Some(version))
             .cloned()
             .collect(),
     };
@@ -655,6 +654,7 @@ pub fn unpark(path: Option<PathBuf>) -> Result<(), String> {
         "Unparked {}. Its folders are untouched; `kiln hosts sync` removes their names.",
         folder.display()
     );
+    crate::queries::forget_gone(&mut store)?;
     apply_site_change(&store)
 }
 
@@ -691,6 +691,7 @@ pub fn unlink(name: &str) -> Result<(), String> {
             say!("Its other names went with it: {}.", names.join(", "));
         }
     }
+    crate::queries::forget_gone(&mut store)?;
     // A secured parked site was pinned as a link (ADR 0015 §8); it falls back to parked.
     if let Some(site) = resolved(&store)?.sites.iter().find(|s| s.host == host) {
         say!(
@@ -965,11 +966,11 @@ pub fn sites() -> Result<(), String> {
             _ if !site.driver.uses_php() => "-".to_owned(),
             Some(v) => {
                 let version = v.php.as_ref().map_or("none", |p| p.version.as_str());
-                let what = if v.from_project { "kiln.toml" } else { "pin" };
+                let what = v.asked_by.map_or("pin", kiln_runtime::Asked::name);
                 match (&v.pinned, v.fell_back) {
                     (Some(pin), true) => format!("{version} ({what} {pin} missing)"),
-                    (Some(_), false) if v.from_project => format!("{version} (kiln.toml)"),
-                    (Some(_), false) => format!("{version} (pinned)"),
+                    (Some(_), false) if what == "pin" => format!("{version} (pinned)"),
+                    (Some(_), false) => format!("{version} ({what})"),
                     (None, _) => version.to_owned(),
                 }
             }
@@ -1177,7 +1178,8 @@ fn sites_data(
                     json!({
                         "version": v.php.as_ref().map(|p| p.version.clone()),
                         "pinned": v.pinned,
-                        "from_project": v.from_project,
+                        "from_project": v.asked_by == Some(kiln_runtime::Asked::KilnToml),
+                        "asked_by": v.asked_by.map(kiln_runtime::Asked::name),
                         "fell_back": v.fell_back,
                     })
                 });

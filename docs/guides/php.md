@@ -37,8 +37,16 @@ To give your team the same version, write it in the project's [`kiln.toml`](kiln
 version = "8.3"
 ```
 
-`kiln isolate` wins over `kiln.toml`, and `kiln.toml` wins over the default. `kiln unisolate shop` goes
-back. Kiln doesn't choose from `composer.json` or `.php-version`.
+The first of these that names a version counts:
+
+1. `kiln isolate`, or the choice on the site's page. `kiln unisolate shop` takes it back.
+2. The project's `kiln.toml`.
+3. The project's `.php-version`.
+4. Its `composer.json`, but only when it doesn't allow your default. Kiln then uses the newest PHP you have
+   that it does allow.
+5. Your default.
+
+`kiln which` in the project's folder says which one it was. Kiln never installs a PHP by itself.
 
 ## In a terminal
 
@@ -51,6 +59,14 @@ Kiln's folder first on your own PATH, and asks before it does. `kiln undo` takes
 
 If you get another PHP or Composer, `kiln which` says what runs in a folder and why. Windows puts the PATH
 of the whole PC before your own, so a PHP installed for everyone still comes first.
+
+For Tab to complete Kiln's commands in PowerShell, add this line to your profile (`notepad $PROFILE`):
+
+```powershell
+kiln completion powershell | Out-String | Invoke-Expression
+```
+
+It also knows `bash`, `zsh`, `fish` and `elvish`.
 
 You can also run a project's own commands without the shims:
 

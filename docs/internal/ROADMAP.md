@@ -8,9 +8,9 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 0 | **Discovery**: the code read, claims checked, a baseline, these documents | done 2026-12-24 | 605 Rust tests passed on `main` before any change |
 | 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
 | 2 | **Moving in** | databases done, in the terminal and the app; sites next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
-| 3 | **Parallel work**: worktrees and agents | done 2026-12-25, but for `kiln new` and `kiln init` holding the lock | two agents work on two branches with their own site and database, and neither can touch the main one |
+| 3 | **Parallel work**: worktrees and agents | done 2026-12-25 | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | done 2026-12-26 ([ADR 0103](../adr/0103-the-app-finished.md)) | every finding of the design review is fixed or refused with a reason |
-| 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
+| 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
 | 8 | **Documentation site, logo, 1.0** | the site is made, not online yet | |
@@ -22,7 +22,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] The app's Migrate page: find, choose, preview, progress, result, sites
       ([ADR 0099](../adr/0099-moving-databases-in-the-app.md))
 - [ ] Herd's sites: parked folders, links, HTTPS, PHP versions
-- [ ] Docker and Podman containers by name, not only by their port
+- [x] Docker and Podman containers by name, not only by their port ([ADR 0108](../adr/0108-databases-in-containers.md))
 - [ ] Redis and MongoDB data; SQLite files
 
 ## 3. Parallel work
@@ -33,7 +33,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] MCP: worktrees, databases, snapshots, sites, tests ([ADR 0100](../adr/0100-what-assistants-may-do.md))
 - [x] MCP: what an assistant may do, by kind of change, and a record of what it did
 - [x] A worktree's checkout, copy and installs outside the change lock, so one agent doesn't hold up another
-- [ ] The same for `kiln new` and `kiln init`
+- [x] The same for `kiln new` and `kiln init` ([I-151](../issues.md#i-151))
 
 Worktrees come before Herd's sites only if agents turn out to matter more to the first users.
 

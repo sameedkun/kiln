@@ -7,6 +7,7 @@ import type {
   AppSettings,
   CopyItem,
   CopyPlan,
+  FailedJob,
   Instance,
   JobEvent,
   JobFinished,
@@ -245,6 +246,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   let nextJob = 1;
   let nextOp = 100;
   const jobs = new Map<number, JobRecord & { events: JobEvent[] }>();
+  // A Laravel app's own queue (ADR 0107).
+  let waitingJobs = 4;
+  let failedJobs: FailedJob[] = [
+    { id: "6f0c2a4e-0000-4000-8000-000000000003", job: "App\\Jobs\\SendInvoice", connection: "database", queue: "mail", at: Date.now() / 1000 - 600, error: "Symfony\\Component\\Mailer\\Exception\\TransportException: Connection could not be established with host \"smtp.example.com:587\"" },
+    { id: "6f0c2a4e-0000-4000-8000-000000000002", job: "App\\Jobs\\ResizePhoto", connection: "database", queue: "default", at: Date.now() / 1000 - 7_400, error: "RuntimeException: The file \"products/1042.webp\" isn't an image" },
+    { id: "6f0c2a4e-0000-4000-8000-000000000001", job: "App\\Jobs\\SendInvoice", connection: "database", queue: "mail", at: Date.now() / 1000 - 90_000, error: "Illuminate\\Database\\Eloquent\\ModelNotFoundException: No query results for model [App\\Models\\Order]." },
+  ];
   // What Kiln's servers hold, by server; the copies come here.
   const held: Record<string, { name: string; bytes: number; used_by: string[] }[]> = { "mysql-9.7": [{ name: "shopchan", bytes: 48_234_496, used_by: ["shopchan.test"] }] };
   const using: Record<string, string> = scenario === "demo" ? {} : { "shopchan.test": "shopchan" };
@@ -252,6 +260,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   const query = new URLSearchParams(location.search);
 
   /** `kiln migrate databases` (ADR 0097), with one of each way to end. */
+  let stopAsked = false;
   const migrate = (args: string[]): Script => {
     const [, , from, to] = args;
     const names = args.slice(args.indexOf("--") + 1);
@@ -272,20 +281,29 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       plan,
       play: async (say, wait) => {
         const report: CopyItem[] = [];
+        stopAsked = false;
         for (const t of chosen) await say({ type: "item", item: { database: t.name, to: as(t), bytes: t.bytes, state: "waiting" } });
         for (const t of chosen) {
           const at = { database: t.name, to: as(t), bytes: t.bytes };
+          if (stopAsked) {
+            const left: CopyItem = { ...at, state: "skipped", why: ["you stopped it"] };
+            await say({ type: "item", item: left });
+            report.push(left);
+            continue;
+          }
           for (const [state, verb] of [["reading", "Reading"], ["loading", "Loading"], ["checking", "Checking"]] as const) {
             await say({ type: "item", item: { ...at, state } });
             for (let i = 1; i <= 6; i++) {
+              if (stopAsked) break;
               await wait(query.has("copying") ? 1500 : 160);
               await say({ type: "progress", label: `${verb} ${t.name}`, done: (t.bytes * i) / 6, total: t.bytes });
             }
             if (t.ends === "fails" && state === "loading") break;
           }
           const sites = Object.keys(using).filter((h) => using[h] === t.name);
-          const end: CopyItem =
-            t.ends === "fails"
+          const end: CopyItem = stopAsked
+            ? { ...at, state: "failed", sites, why: `you stopped it\nNothing of it was kept on ${to}.` }
+            : t.ends === "fails"
               ? { ...at, state: "failed", sites, why: "mysql failed (exit code: 1):\nERROR 1146 (42S02) at line 214: Table 'crm.customers' doesn't exist\nNothing of it was kept on mysql-9.7." }
               : t.ends === "differs"
                 ? { ...at, state: "copied", sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
@@ -337,6 +355,16 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     };
     if (a === "hosts" && b === "sync") return hostsSync();
     if (a === "migrate") return migrate(args);
+    if (a === "queue") {
+      const gone = () => {
+        const back = failedJobs.filter((f) => args[3] === "all" || f.id === args[3]);
+        if (b === "retry") waitingJobs += back.length;
+        failedJobs = failedJobs.filter((f) => !back.includes(f));
+      };
+      if (b === "retry") return { apply: gone };
+      const which = args[3] === "all" ? `its ${failedJobs.length} failed jobs` : `the failed job ${failedJobs.find((f) => f.id === args[3])?.job}`;
+      return { preview: { summary: `Delete ${which} of ${c}`, changes: [{ target: `${c}'s failed jobs`, before: which, after: null }] }, question: `Delete ${which}? A deleted job can't be run again.`, apply: gone };
+    }
     if (a === "service" && b === "attach") {
       const name = flag("--name") ?? `${c}-${flag("--port")}`;
       if (flag("--user") === "nobody") return { fail: `Kiln couldn't log in to 127.0.0.1:${flag("--port")} as nobody: Access denied for user 'nobody'@'localhost'` };
@@ -608,6 +636,10 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
               { name: "old projects", engine: "mysql", kind: "mysql", version: "5.7.44", port: 3308, running: false },
             ],
             dbngin_error: null,
+            containers: [
+              { name: "blog-db-1", in: "Docker", kind: "mariadb", image: "mariadb:11.8", running: false, port: null },
+              { name: "api-postgres", in: "Docker", kind: "postgres", image: "postgres:17", running: true, port: null },
+            ],
             stopped: [{ name: "MariaDB", kind: "MariaDB" }],
             tools: [],
           };
@@ -649,6 +681,44 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       database: { on: "mysql-9.7", name: "shop" },
       shared_only: null,
     }),
+    // Recording (ADR 0105): on for a site named in &recording, with one request of each kind.
+    "queries.get": ({ host, request }) => {
+      const now = Math.floor(Date.now() / 1000);
+      const one = (id: string, ago: number, uri: string, status: number, took: number, queries: number, more = {}) => ({ id, at: now - ago, method: "GET", uri, route: null, action: null, status, ms: took, queries, sql_ms: took / 3, repeated: 0, slow: 0, http: 0, error: null, ...more });
+      const requests = [
+        one("a1", 4, "/orders", 200, 412.4, 63, { action: "App\\Http\\Controllers\\OrderController@index", repeated: 58, sql_ms: 231.7, slow: 1 }),
+        one("a2", 9, "/", 200, 38.2, 4),
+        one("a3", 31, "/checkout?step=2", 500, 121.9, 7, { error: "Illuminate\\Database\\QueryException" }),
+        one("a4", 47, "/api/rates", 200, 640.1, 1, { http: 1 }),
+      ];
+      if (!request) return { host, recording: query.has("recording"), available: true, requests: query.has("recording") ? requests : [] };
+      return {
+        ...requests.find((r) => r.id === request)!,
+        advice:
+          request === "a1"
+            ? ["The same query ran 58 times (88.4 ms) from app/Http/Controllers/OrderController.php:31: load it all before the loop, as with() does for a relation", "A query took 134.2 ms, from resources/views/orders/index.blade.php"]
+            : [],
+        memory: 23_068_672,
+        more: 0,
+        groups: [
+          { sql: "select * from `sessions` where `id` = ? limit 1", from: null, on: "mysql", count: 1, ms: 1.2, slowest_ms: 1.2 },
+          { sql: "select * from `orders` where `shop_id` = ? order by `created_at` desc limit 60", from: { file: "app/Http/Controllers/OrderController.php", line: 24 }, on: "mysql", count: 1, ms: 6.3, slowest_ms: 6.3 },
+          { sql: "select * from `customers` where `customers`.`id` = ? limit 1", from: { file: "app/Http/Controllers/OrderController.php", line: 31 }, on: "mysql", count: 58, ms: 88.4, slowest_ms: 2.9 },
+          { sql: "select count(*) as aggregate from `order_lines` inner join `products` on `products`.`id` = `order_lines`.`product_id` where `order_lines`.`order_id` in (?…) and `products`.`archived_at` is null", from: { file: "resources/views/orders/index.blade.php", line: null }, on: "mysql", count: 1, ms: 134.2, slowest_ms: 134.2 },
+        ],
+        calls: request === "a4" ? [{ method: "GET", url: "https://api.example.com/v1/rates", status: 200, ms: 588.3, from: { file: "app/Services/Rates.php", line: 18 } }] : [],
+        cache: { hits: 3, misses: 1 },
+        jobs: request === "a1" ? ["App\\Jobs\\SyncStock"] : [],
+      };
+    },
+    "queue.get": ({ host, job }) => {
+      if (job) {
+        const f = failedJobs.find((x) => x.id === job)!;
+        return { ...f, exception: `${f.error} in D:\\Code\\shopchan\\app\\Jobs\\SendInvoice.php:42\nStack trace:\n#0 app\\Jobs\\SendInvoice.php(31): App\\Services\\Mailer->send(Object(App\\Mail\\Invoice))\n#1 vendor\\laravel\\framework\\src\\Illuminate\\Container\\BoundMethod.php(36): App\\Jobs\\SendInvoice->handle()` };
+      }
+      const worker = w.instances.find((i) => i.kind === "queue" && i.project === SHOP);
+      return { host, connection: "database", driver: "database", queues: [{ queue: "default", jobs: waitingJobs }, { queue: "mail", jobs: 1 }], queue_error: null, failed_total: failedJobs.length, failed: failedJobs, failed_error: null, worker: worker ? (worker.enabled ?? true) : null };
+    },
     "requests.get": ({ host }) => ({
       log: `${DIR}\\logs\\access.log`,
       sites: [{ host, count: 42, failures: 1, median_ms: 18, p95_ms: 160, since: Date.now() / 1000 - 86_400, slowest: [], hours: Array.from({ length: 24 }, (_, i) => (i > 18 ? 6 : 0)), failing_hours: Array(24).fill(0), statuses: { "2xx": 40, "3xx": 1, "4xx": 0, "5xx": 1 } }],
@@ -663,10 +733,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       if (!found) throw `no job ${job}`;
       return found;
     },
-    "jobs.stop": () => ({ stopped: true }),
+    "jobs.stop": () => {
+      stopAsked = true;
+      return { stopped: true };
+    },
     "jobs.start": ({ args, mode }) => {
       const id = nextJob++;
-      jobs.set(id, { job: id, args: args as string[], mode: mode as "preview" | "apply", started: new Date().toISOString(), running: true, finished: null, events: [] });
+      jobs.set(id, { job: id, args: args as string[], mode: mode as "preview" | "apply", started: new Date().toISOString(), running: true, stoppable: (args as string[])[0] === "migrate" && mode === "apply", finished: null, events: [] });
       // After the answer, as kilnd does: the page subscribes before it asks.
       setTimeout(() => play(id, args as string[], mode as "preview" | "apply"), 0);
       return { job: id };

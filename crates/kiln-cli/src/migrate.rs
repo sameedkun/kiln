@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kiln_migrate::Engine;
 use kiln_migrate::contents::{self, Contents};
 use kiln_migrate::plan::{self, Database, Fit, Server, Target};
 use kiln_migrate::rewrite::{Changes, Portable};
@@ -196,9 +197,14 @@ impl Item {
         })
     }
 
-    /// The report of one that wasn't tried.
+    /// The report of one that can't be copied.
     fn skipped(&self) -> Value {
-        json!({"database": self.database.name, "to": self.to, "state": "skipped", "why": self.fit.blockers})
+        self.left_out(&self.fit.blockers)
+    }
+
+    /// The report of one that wasn't tried.
+    fn left_out(&self, why: &[String]) -> Value {
+        json!({"database": self.database.name, "to": self.to, "state": "skipped", "why": why})
     }
 }
 
@@ -266,6 +272,7 @@ pub fn databases(
         return Ok(());
     }
 
+    crate::stop::listen();
     let users = crate::service::database_users(&source.record);
     let mut report = Vec::new();
     let mut unwell = 0;
@@ -276,6 +283,13 @@ pub fn databases(
         crate::out::item(&item.skipped());
     }
     for item in &ready {
+        if crate::stop::asked() {
+            unwell += 1;
+            let left = item.left_out(&[crate::stop::WHY.to_owned()]);
+            crate::out::item(&left);
+            report.push(left);
+            continue;
+        }
         let outcome = copy(&source, &dest, item, &dir, keep_dumps);
         if !matches!(outcome, Outcome::Verified(_)) {
             unwell += 1;
@@ -291,6 +305,11 @@ pub fn databases(
     }
     report.extend(blocked.iter().map(Item::skipped));
     crate::out::data(json!({"from": from, "to": to, "databases": report}));
+    if crate::stop::asked() {
+        return Err(format!(
+            "stopped, as you asked: what was copied before stays, and {from} is as it was"
+        ));
+    }
     if unwell > 0 {
         return Err(format!(
             "{unwell} of {} not copied and verified; {from} is as it was",
@@ -477,8 +496,10 @@ fn copy_through(
     item.begins("reading", &format!("Reading {name}"));
     dump_to(&from.dump(name)?, file, name, item.database.bytes)?;
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
-    let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, f));
-    let loaded = contents::read(engine, open().map_err(unreadable)?).map_err(unreadable)?;
+    let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, Heeding(f)));
+    let loaded = contents::read(engine, open().map_err(unreadable)?);
+    crate::stop::check()?;
+    let loaded = loaded.map_err(unreadable)?;
     if !loaded.complete {
         return Err(format!("the dump of {name} ended early"));
     }
@@ -534,6 +555,10 @@ fn copy_through(
     });
     let changes = match result {
         Ok(changes) => changes,
+        // What broke off is the stop's doing, whichever program said it first.
+        Err(_) if crate::stop::asked() => {
+            return Err(undo(dest, &item.to, note, crate::stop::WHY));
+        }
         Err(e) => return Err(undo(dest, &item.to, note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
@@ -552,28 +577,43 @@ fn copy_through(
         );
     }
 
+    Ok(compare(dest, dest_engine, item, &loaded, file))
+}
+
+/// Reads a copy back from its server, and compares it with what was `loaded` into it, which is in
+/// `file`.
+fn compare(dest: &Side, engine: Engine, item: &Item, loaded: &Contents, file: &Path) -> Outcome {
+    let to = dest.endpoint();
+    let total = std::fs::metadata(file).map_or(0, |m| m.len());
     let label = format!("Checking {}", item.to);
     item.begins("checking", &label);
     let copied = to
         .dump(&item.to)
-        .and_then(|launch| read_dump(&launch, dest_engine, &label, total));
-    Ok(match copied {
+        .and_then(|launch| read_dump(&launch, engine, &label, total));
+    match copied {
         Ok(copied) => {
-            let mut differences = contents::differences(&loaded, &copied);
+            let mut differences = contents::differences(loaded, &copied);
             // Both were read the same way: what Kiln didn't see in one it didn't in the other.
             // The server's own list says whether it saw every table.
-            differences.extend(contents::unseen(&item.database.tables, &loaded));
+            differences.extend(contents::unseen(&item.database.tables, loaded));
             if differences.is_empty() {
                 Outcome::Verified(copied)
             } else {
                 Outcome::Different(differences, file.to_owned())
             }
         }
+        Err(_) if crate::stop::asked() => Outcome::Different(
+            vec![format!(
+                "it wasn't compared with the original: {}",
+                crate::stop::WHY
+            )],
+            file.to_owned(),
+        ),
         Err(e) => Outcome::Different(
             vec![format!("Kiln couldn't read the copy back: {e}")],
             file.to_owned(),
         ),
-    })
+    }
 }
 
 fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
@@ -713,6 +753,11 @@ fn dump_to(launch: &Launch, file: &Path, name: &str, bytes: u64) -> Result<(), S
     let every = (bytes / 50).max(4_194_304);
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         std::thread::sleep(Duration::from_millis(100));
+        if let Err(why) = crate::stop::check() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
+        }
         let now = std::fs::metadata(file).map_or(0, |m| m.len());
         if crate::out::json() && now >= last + every {
             last = now;
@@ -763,6 +808,16 @@ fn read_dump(
     }
 }
 
+/// A file whose reading ends once a stop is asked for: a big dump takes minutes to go through.
+struct Heeding<R>(R);
+
+impl<R: Read> Read for Heeding<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        crate::stop::check().map_err(std::io::Error::other)?;
+        self.0.read(buf)
+    }
+}
+
 /// A file being read, with its progress shown.
 struct Counted<'a, R> {
     from: R,
@@ -788,6 +843,7 @@ impl<'a, R> Counted<'a, R> {
 
 impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        crate::stop::check().map_err(std::io::Error::other)?;
         let n = self.from.read(buf)?;
         self.done += n as u64;
         // The total can be another dump's size, near this one's: never more than all of it.
@@ -844,8 +900,130 @@ fn greeting_on(port: u16) -> Option<String> {
     greeting(&bytes[..n])
 }
 
+/// The programs that run containers, and what asks them for a list.
+const CONTAINERS: [(&str, &str); 2] = [("Docker", "docker"), ("Podman", "podman")];
+
+/// How long one may take to answer. Docker's waits for its engine when that is just starting.
+const CONTAINER_WAIT: Duration = Duration::from_secs(6);
+
+/// The database servers in containers, with whose they are: none where neither program is
+/// installed, or its engine isn't running.
+fn containers() -> Vec<(&'static str, kiln_migrate::containers::Container)> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    // Both at once: one whose engine is away can take its time.
+    let asked: Vec<_> = CONTAINERS
+        .iter()
+        .filter_map(|(name, program)| Some((*name, crate::apply::which_on(&path, program)?)))
+        .map(|(name, exe)| (name, std::thread::spawn(move || list_containers(&exe))))
+        .collect();
+    asked
+        .into_iter()
+        .flat_map(|(name, list)| {
+            let text = list.join().ok().flatten().unwrap_or_default();
+            kiln_migrate::containers::read(&text)
+                .into_iter()
+                .map(move |c| (name, c))
+        })
+        .collect()
+}
+
+fn list_containers(exe: &Path) -> Option<String> {
+    let mut command = Command::new(exe);
+    command
+        .args(["ps", "--all", "--format", kiln_migrate::containers::FORMAT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let text = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let began = std::time::Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if began.elapsed() > CONTAINER_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    text.join().ok()
+}
+
+/// The ports something on this PC listens on, for programs on it.
+fn listening() -> BTreeSet<u16> {
+    crate::coexist::Listeners::now()
+        .all()
+        .iter()
+        .filter(|(addr, _)| addr.ip().is_loopback() || addr.ip().is_unspecified())
+        .map(|(addr, _)| addr.port())
+        .collect()
+}
+
+/// `docker` may talk to an engine on another PC, whose ports aren't this one's: a login sent there
+/// would go to whatever has that port here. Only one that something here listens on counts.
+fn only_here(
+    containers: &mut [(&'static str, kiln_migrate::containers::Container)],
+    listening: &BTreeSet<u16>,
+) {
+    for (_, c) in containers {
+        c.port = c.port.filter(|port| listening.contains(port));
+    }
+}
+
+/// Names the servers that run in containers, and adds those that nothing but their list tells:
+/// Docker answers on any port, and only the usual ones say what is behind.
+fn name_containers(
+    found: &mut Vec<Found>,
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+    attached_as: impl Fn(u16) -> Option<String>,
+) {
+    for (whose, c) in containers.iter().filter(|(_, c)| c.running) {
+        let Some(port) = c.port else { continue };
+        let program = format!("the container {:?} ({whose})", c.name);
+        if let Some(there) = found.iter_mut().find(|f| f.port == port) {
+            // A server of its own on the port isn't the container's.
+            if there.image.as_deref().and_then(kind_of_program).is_none() {
+                there.program = program;
+                there.kind = there.kind.or(Some(kind_of(c.engine)));
+            }
+            continue;
+        }
+        found.push(Found {
+            kind: Some(kind_of(c.engine)),
+            port,
+            version: (c.engine != Engine::Postgres)
+                .then(|| greeting_on(port))
+                .flatten(),
+            program,
+            image: None,
+            attached: attached_as(port),
+        });
+    }
+    found.sort_by_key(|f| f.port);
+}
+
+fn kind_of(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Mysql => "mysql",
+        Engine::Mariadb => "mariadb",
+        Engine::Postgres => "postgres",
+    }
+}
+
 /// The database servers listening on this PC, other than Kiln's.
-fn servers() -> Result<Vec<Found>, String> {
+fn servers(
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+) -> Result<Vec<Found>, String> {
     let store = crate::web::open_store()?;
     let attached = crate::external::all(&store);
     let attached_as = |port| {
@@ -899,7 +1077,7 @@ fn servers() -> Result<Vec<Found>, String> {
             attached: attached_as(port),
         });
     }
-    found.sort_by_key(|f| f.port);
+    name_containers(&mut found, containers, attached_as);
     Ok(found)
 }
 
@@ -916,9 +1094,51 @@ fn dbngin(
     }
 }
 
+fn containers_json(
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+) -> Vec<Value> {
+    containers
+        .iter()
+        .map(|(whose, c)| {
+            json!({
+                "name": c.name,
+                "in": whose,
+                "kind": kind_of(c.engine),
+                "image": c.image,
+                "running": c.running,
+                "paused": c.paused,
+                "port": c.port,
+            })
+        })
+        .collect()
+}
+
+/// The containers that can't be copied from as they are, and what to do about it.
+fn say_unreachable(containers: &[(&'static str, kiln_migrate::containers::Container)]) {
+    for (whose, c) in containers {
+        let what = format!("{} (the container {:?}, {whose})", c.engine.name(), c.name);
+        let program = whose.to_lowercase();
+        if c.paused {
+            say!(
+                "  {what} is paused: `{program} unpause {}` to copy from it",
+                c.name
+            );
+        } else if !c.running {
+            say!(
+                "  {what} is stopped: `{program} start {}` to copy from it",
+                c.name
+            );
+        } else if c.port.is_none() {
+            say!("  {what} can't be reached from this PC: publish its port here to copy from it");
+        }
+    }
+}
+
 /// `kiln migrate scan`: what other tools run here, read-only.
 pub fn scan() -> Result<(), String> {
-    let servers = servers()?;
+    let mut containers = containers();
+    only_here(&mut containers, &listening());
+    let servers = servers(&containers)?;
     let stopped: Vec<_> = crate::coexist::system_services()
         .into_iter()
         .filter(|s| !s.running && matches!(s.kind, "MySQL" | "MariaDB" | "PostgreSQL"))
@@ -952,6 +1172,7 @@ pub fn scan() -> Result<(), String> {
                 "running": runs(s),
             })).collect::<Vec<_>>(),
             "dbngin_error": dbngin_error,
+            "containers": containers_json(&containers),
             "stopped": stopped.iter().map(|s| json!({"name": s.name, "kind": s.kind})).collect::<Vec<_>>(),
             "tools": tools.iter().map(|(t, dir)| json!({"name": t.name(), "folder": dir})).collect::<Vec<_>>(),
         }));
@@ -1004,6 +1225,7 @@ pub fn scan() -> Result<(), String> {
             s.port
         );
     }
+    say_unreachable(&containers);
     if let Some(e) = &dbngin_error {
         say!("DBngin is installed, but {e}. Its running servers are listed above all the same.");
     }
@@ -1013,13 +1235,76 @@ pub fn scan() -> Result<(), String> {
             say!("  {} in {}", tool.name(), dir.display());
         }
     }
-    say!("If a server is missing (Herd's, a container), start it in its own app and scan again.");
+    say!("If a server is missing (Herd's, or one in WSL), start it in its own app and scan again.");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_containers_name_replaces_dockers_and_never_a_servers_own() {
+        let server = |port, image: Option<&str>| Found {
+            kind: image.map(|_| "mysql"),
+            port,
+            version: None,
+            program: "something".into(),
+            image: image.map(PathBuf::from),
+            attached: None,
+        };
+        let container = |name: &str, engine, running, port| {
+            let c = kiln_migrate::containers::Container {
+                name: name.into(),
+                image: "x".into(),
+                engine,
+                running,
+                paused: false,
+                port,
+            };
+            ("Docker", c)
+        };
+        let mut found = vec![
+            server(1, Some("com.docker.backend.exe")),
+            server(2, Some("mysqld.exe")),
+        ];
+        found[0].kind = None;
+        let all = [
+            container("shop-db", Engine::Postgres, true, Some(1)),
+            container("theirs", Engine::Mysql, true, Some(2)),
+            container("more", Engine::Postgres, true, Some(3)),
+            container("hidden", Engine::Mysql, true, None),
+            container("old", Engine::Mysql, false, Some(4)),
+        ];
+        name_containers(&mut found, &all, |port| (port == 3).then(|| "mine".into()));
+        // An engine on another PC: its ports are nobody's here.
+        let mut far = all.clone();
+        only_here(&mut far, &BTreeSet::from([2]));
+        let ports: Vec<_> = far.iter().map(|(_, c)| c.port).collect();
+        assert_eq!(ports, [None, Some(2), None, None, None]);
+        let seen: Vec<_> = found
+            .iter()
+            .map(|f| (f.port, f.kind, f.program.as_str(), f.attached.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    1,
+                    Some("postgres"),
+                    "the container \"shop-db\" (Docker)",
+                    None
+                ),
+                (2, Some("mysql"), "something", None),
+                (
+                    3,
+                    Some("postgres"),
+                    "the container \"more\" (Docker)",
+                    Some("mine")
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn a_servers_greeting_names_its_version() {

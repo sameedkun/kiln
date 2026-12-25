@@ -8,6 +8,7 @@
 //   …&dns=on                                       names without the hosts file (ADR 0078) already on
 //   …&web=stopped                                  the web server stopped (P4H-01)
 //   …&page=site:shopchan.test                      opens on a page
+//   …&page=site:shopchan.test&recording            its Queries tab has requests
 //   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server
 //   …&update                                       a newer Kiln, PHP and MySQL are out
 //   …&delay=2000                                   every read takes that long; &fail=sites.list: that one fails

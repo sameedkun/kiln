@@ -4,6 +4,7 @@
 //! This crate is the part that needs no server, so that all of it is tested without one:
 //!
 //! - [`plan`]: whether a source fits a destination, and what the user should know first.
+//! - [`containers`]: the servers `docker ps` and `podman ps` list.
 //! - [`contents`]: what a dump holds, table by table, read as a stream.
 //! - [`rewrite`]: the few lines of a dump that can't be loaded elsewhere as they are.
 //!
@@ -11,6 +12,7 @@
 //!
 //! [ADR 0097]: ../../../docs/adr/0097-copying-databases.md
 
+pub mod containers;
 pub mod contents;
 pub mod plan;
 pub mod rewrite;

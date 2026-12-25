@@ -875,6 +875,7 @@ fn unlink(hosts: &[String]) -> Result<(), String> {
         store.unisolate(host).map_err(|e| e.to_string())?;
         crate::domain::forget(&mut store, host)?;
     }
+    crate::queries::forget_gone(&mut store)?;
     if any {
         crate::web::apply_site_change(&store)?;
     }
