@@ -39,6 +39,9 @@ export function Settings({ tab, setUp, go }: { tab?: string; setUp: () => void; 
         {current === "data" && (
           <>
             <Section title="From other tools">
+              <SettingRow title="Move sites in from Herd" control={<Button size="sm" onClick={() => go("migrate:sites")}>Open…</Button>}>
+                Sets up Herd's folders, sites, HTTPS, PHP versions and proxies in Kiln. Herd stays as it is.
+              </SettingRow>
               <SettingRow title="Move databases in" control={<Button size="sm" onClick={() => go("migrate")}>Open…</Button>}>
                 Copies databases from DBngin, Herd, XAMPP or another server on this PC, and checks each copy.
               </SettingRow>

@@ -14,6 +14,7 @@ This page says which matter most, and what is open. It doesn't repeat them.
 | What does a project say about itself? | [0027](../adr/0027-project-config-kiln-toml.md) |
 | When is data deleted? | [0049](../adr/0049-data-safety.md), [0086](../adr/0086-automatic-snapshots.md) |
 | How are databases copied? | [0097](../adr/0097-copying-databases.md) |
+| How do Herd's sites come over? | [0101](../adr/0101-moving-sites-from-herd.md) |
 | When does Kiln run a project's own command? | [0102](../adr/0102-sites-that-serve-themselves.md) |
 
 ## Settled in this round

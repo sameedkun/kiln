@@ -1984,6 +1984,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-26 | **A site's queue** ([ADR 0107](adr/0107-the-queue.md)): `kiln queue show`, `retry` and `forget`, and a Queue tab: what waits, whether Kiln runs a worker for it, and the jobs that failed. Tinker is under Commands now. |
 | 2026-12-26 | **0.1.5 published.** |
 | 2026-12-26 | **Queries per request** ([ADR 0105](adr/0105-queries-per-request.md)): `kiln record`, `kiln queries` and a site's Queries tab show what a Laravel page asks the database, the line it comes from, loops and slow ones. Checked on Laravel 13: the same pages with it as without. [Guide](guides/queries.md) |
+| 2026-12-26 | **Herd's sites into Kiln** ([ADR 0101](adr/0101-moving-sites-from-herd.md)): `kiln migrate sites`, and in the app Sites → "Move sites in from Herd…" and onboarding. It reads Herd's own files, shows what each parked folder, link, secured site, PHP version and proxy becomes and what can't come over, and asks. Other names of a project become names of its one site. Nothing in Herd, in a project or already in Kiln is changed, a second run does only what is missing, and `--undo` takes it back. Checked on a made-up Herd (`tests/herd.rs`, and served over HTTPS in the Scenario) and on one real Herd 2.4 into a throwaway Kiln: its files were the same before and after. No site there had a PHP version of its own, so that part is untried. The screens were looked at with a fake daemon. A guide: [moving-from-herd.md](guides/moving-from-herd.md). |
 
 ## How to update this file
 

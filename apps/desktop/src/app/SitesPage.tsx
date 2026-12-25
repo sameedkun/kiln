@@ -1,4 +1,4 @@
-import { Add16Regular, ArrowDownload16Regular, Delete16Regular, Folder16Regular, Globe20Regular, Link16Regular, LockClosed12Regular, MoreHorizontal16Regular, Open16Regular } from "@fluentui/react-icons";
+import { Add16Regular, ArrowDownload16Regular, ArrowImport16Regular, Delete16Regular, Folder16Regular, Globe20Regular, Link16Regular, LockClosed12Regular, MoreHorizontal16Regular, Open16Regular } from "@fluentui/react-icons";
 import { useState } from "react";
 import { Button } from "../components/Button";
 import { FrameworkMark } from "../components/FrameworkMark";
@@ -265,6 +265,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
             { label: "Link a folder…", icon: <Link16Regular />, groupStart: true, onSelect: link },
             { label: "Park a folder of projects…", icon: <Folder16Regular />, onSelect: park },
             { label: "Proxy to a port…", icon: <Globe20Regular className="size-4" />, groupStart: true, onSelect: () => setAdding({ kind: "proxy" }) },
+            { label: "Move sites in from Herd…", icon: <ArrowImport16Regular />, groupStart: true, onSelect: () => go("migrate:sites") },
           ]}
         />
       }

@@ -12,6 +12,7 @@
 //   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server
 //   …&update                                       a newer Kiln, PHP and MySQL are out
 //   …&delay=2000                                   every read takes that long; &fail=sites.list: that one fails
+//   …&page=migrate:sites                           moving Herd's sites in; &herd=none: no Herd; &herd=slow: a long download
 //   …#tray                                         the tray popup
 //
 // In the console, `kilnDev.world` is the fake daemon's state and `kilnDev.changed()` tells

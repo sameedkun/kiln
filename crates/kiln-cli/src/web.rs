@@ -563,16 +563,6 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     };
     let host = host_name(&name)?;
     let mut store = open_store()?;
-    if let Some(proxy) = store.proxy(host.as_str()).map_err(|e| e.to_string())? {
-        return Err(format!(
-            "{host} is a proxy to {}; `kiln unproxy {name}` first",
-            proxy.target
-        ));
-    }
-    if secure {
-        ca_files()?;
-    }
-    let previous = store.site(host.as_str()).map_err(|e| e.to_string())?;
     // What the name led to until now, a parked folder too: its app goes with it.
     let led_to = resolved(&store)?
         .sites
@@ -580,14 +570,8 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
         .find(|s| s.host == host && s.alias_of.is_none())
         .map(|s| s.project)
         .filter(|project| *project != root);
-    store
-        .put_site(&SiteRecord {
-            host: host.to_string(),
-            root: root.clone(),
-            secure,
-        })
-        .map_err(|e| e.to_string())?;
-    match &previous {
+    let previous = put_link(&mut store, &host, &root, secure)?;
+    match previous {
         Some(old) if old.root != root => say!(
             "Re-linked {host}: {} (was {}).",
             root.display(),
@@ -614,6 +598,33 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     let left = crate::site_app::leave(&mut store, |project| led_to.as_deref() == Some(project));
     apply_site_change(&store)?;
     left
+}
+
+/// Links `host` to the folder `root`, and nothing else; the link it had before.
+pub(crate) fn put_link(
+    store: &mut StateStore,
+    host: &HostName,
+    root: &Path,
+    secure: bool,
+) -> Result<Option<SiteRecord>, String> {
+    if let Some(proxy) = store.proxy(host.as_str()).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "{host} is a proxy to {}; `kiln unproxy {host}` first",
+            proxy.target
+        ));
+    }
+    if secure {
+        ca_files()?;
+    }
+    let previous = store.site(host.as_str()).map_err(|e| e.to_string())?;
+    store
+        .put_site(&SiteRecord {
+            host: host.to_string(),
+            root: root.to_owned(),
+            secure,
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(previous)
 }
 
 /// The folder to park or unpark: `path`, or the current folder.

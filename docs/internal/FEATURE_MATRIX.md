@@ -19,6 +19,7 @@ Windows itself.
 | **Projects** | | | | |
 | A project file | part: no workers or document root | `kiln-sites/src/manifest.rs` | yes | yes |
 | A cloned project set up | yes | `init.rs` | yes | yes |
+| Brought over from Herd | yes, in the app and the terminal, and taken back | `kiln-coexist/src/herd.rs`, `herd_plan.rs`, `migrate_sites.rs`, `MigrateSites.tsx` | ? | |
 | Several apps in a repository | no | | ? | ? |
 | **Services** | | | | |
 | Databases, search, mail, storage | yes: 13 | `kiln-services` | about 40 | 9, in Pro |
@@ -59,5 +60,5 @@ Sources: Lerd's [features](https://lerd.sh/features/) and
 
 ## What it says to do
 
-For a Laravel team leaving Herd: databases (done), then its sites, then queries. For agents working
+For a Laravel team leaving Herd: databases and its sites (done), then queries. For agents working
 side by side: worktrees that work when made, a database for each, and the MCP tools to make them (done).

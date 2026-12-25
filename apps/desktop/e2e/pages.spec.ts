@@ -18,6 +18,7 @@ const pages: { at: string; tabs?: string[]; ready: string }[] = [
   { at: "site:shop.test", tabs: ["Overview", "Requests", "Queue", "Commands"], ready: "mysql-9.7" },
   { at: "home", ready: "Everything's running" },
   { at: "sites", ready: "shop.test" },
+  { at: "migrate:sites", ready: "Set up 6 in Kiln" },
   { at: "services", ready: "mysql-9.7" },
   { at: "service:mysql-9.7", tabs: ["Overview", "Databases", "Snapshots", "Logs", ".env", "Tools"], ready: "Sites that use it" },
   { at: "php", ready: "PHP 8.5.1" },

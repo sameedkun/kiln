@@ -69,7 +69,7 @@ export const noCopy: CopyState = { items: [], step: 0 };
 export function copyStep(state: CopyState, e: JobEvent): CopyState {
   if (e.type === "progress") return { ...state, step: e.total ? Math.min(1, (e.done ?? 0) / e.total) : 0 };
   if (e.type !== "item" || !e.item) return state;
-  const item = e.item;
+  const item = e.item as CopyItem;
   const known = state.items.some((i) => i.database === item.database);
   return { step: 0, items: known ? state.items.map((i) => (i.database === item.database ? { ...i, ...item } : i)) : [...state.items, item] };
 }
@@ -186,8 +186,8 @@ export function MigratePage({ go }: { go: (page: string) => void }) {
   );
 }
 
-const lead = "m-0 mb-6 max-w-[68ch] text-[13px] text-text-2";
-const empty = "border-b border-line px-1 py-4 text-[13px] text-text-2";
+export const lead = "m-0 mb-6 max-w-[68ch] text-[13px] text-text-2";
+export const empty = "border-b border-line px-1 py-4 text-[13px] text-text-2";
 const serverCols = "minmax(200px,1.4fr) minmax(160px,1fr) 200px";
 
 /** The first step: the servers other tools have here, each connected with its login. */
@@ -523,11 +523,12 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
   );
 }
 
-const Notes = ({ lines }: { lines: string[] }) => (
+export const Notes = ({ lines }: { lines: string[] }) => (
   <span className="flex min-w-0 flex-col gap-0.5 text-[12.5px] text-text-2">
     {lines.map((l) => (
       <span key={l} className="break-words">
-        {l.charAt(0).toUpperCase() + l.slice(1)}
+        {/* A site's name stays as it is written. */}
+        {l.split(" ", 1)[0].includes(".") ? l : l.charAt(0).toUpperCase() + l.slice(1)}
       </span>
     ))}
   </span>

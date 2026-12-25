@@ -17,7 +17,10 @@ removes another tool.** If you don't like it, [uninstall it](uninstalling.md) an
 
 ## Your projects
 
-Your projects stay in the folders they are in. Park the same folder in Kiln:
+**From Herd,** `kiln migrate sites` brings your parked folders, links, HTTPS, PHP versions and proxies over in one
+go, and takes them back if you change your mind: [Move from Herd](moving-from-herd.md).
+
+From another tool, your projects stay in the folders they are in. Park the same folder in Kiln:
 
 ```powershell
 kiln park D:\Code
@@ -57,7 +60,8 @@ Keep the old tool's data until you are sure.
 
 ## What was tried
 
-Kiln has been run beside Laravel Herd on Windows 11, with both serving sites. Copying databases with
+Kiln has been run beside Laravel Herd on Windows 11, with both serving sites, and Herd's sites were brought over
+from a real Herd. Copying databases with
 DBngin's MySQL programs was tried and works. Moving from Herd's own databases, XAMPP, Laragon and
 WampServer goes the same way but hasn't been tried. If something is different there, please
 [say so](https://github.com/sameedkun/kiln/issues).

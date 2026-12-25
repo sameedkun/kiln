@@ -8,6 +8,8 @@ import type {
   CopyItem,
   CopyPlan,
   FailedJob,
+  HerdItem,
+  HerdPlan,
   Instance,
   JobEvent,
   JobFinished,
@@ -39,6 +41,8 @@ interface World {
   login: "app" | "daemon" | "other" | "none";
   history: Operation[];
   notifications: { id: number; at: number; kind: string; title: string; body: string }[];
+  /** Names that came over from Herd and don't resolve yet. */
+  migrated?: string[];
 }
 
 /** This Kiln, and a newer one when asked now or the page is opened with `?update`. */
@@ -46,6 +50,19 @@ const kilnUpdate = (now: boolean) => {
   const newer = now || new URLSearchParams(location.search).has("update");
   return { version: "0.1.2", checking: true, latest: newer ? "v0.1.3" : "v0.1.2", update: newer, can_install: true, error: null, page: "https://github.com/sameedkun/kiln/releases" };
 };
+
+/** What Herd serves here, made up: some of each kind, and one that can't come. */
+const herdItem = (kind: HerdItem["kind"], id: string, more: Partial<HerdItem> = {}): HerdItem => ({ id, kind, folder: null, target: null, names: [], https: false, php: null, lacks_php: null, https_waits: false, state: "ready", does: [], notes: [], why: [], ...more });
+const herds = (): HerdItem[] => [
+  herdItem("folder", "D:\\Projects", { names: ["bakery.test", "clinic.test", "library.test", "museum.test", "theatre.test"], does: ["its 5 projects become sites"] }),
+  herdItem("folder", "C:\\Users\\dev\\Herd", { does: ["each project put in it becomes a site"] }),
+  herdItem("site", "bakery.test", { https: true, names: ["api.bakery.test", "admin.bakery.test"], does: ["HTTPS", "also as api.bakery.test, admin.bakery.test"], notes: ["admin.bakery.test gets HTTPS too, which Herd didn't give it"] }),
+  herdItem("site", "legacy.test", { folder: "D:\\Old\\legacy", lacks_php: "7.4", does: ["opens D:\\Old\\legacy"] }),
+  herdItem("site", "clinic.test", { names: ["portal.clinic.test"], php: "8.5", does: ["PHP 8.5", "also as portal.clinic.test"] }),
+  herdItem("proxy", "storybook.test", { target: "http://localhost:6006", does: ["goes on to http://localhost:6006"] }),
+  herdItem("site", "archive.test", { state: "blocked", why: ["its folder D:\\Projects\\archive is gone"] }),
+  herdItem("site", "shopchan.test", { state: "blocked", why: ["Kiln already serves shopchan.test from D:\\Code\\shopchan"] }),
+];
 
 /** The databases of the other tools' servers, and what happens to each when it is copied. */
 interface Theirs {
@@ -203,7 +220,7 @@ function world(scenario: Scenario, dns: boolean): World {
 }
 
 /** Every name Kiln serves: what the hosts file would need. */
-const names = (w: World) => [...w.sites.map((s) => s.host), ...w.proxies.map((p) => p.host)];
+const names = (w: World) => [...w.sites.map((s) => s.host), ...w.proxies.map((p) => p.host), ...(w.migrated ?? [])];
 const resolves = (w: World, host: string) => w.settings.wildcard_dns === true || w.hosts.includes(host);
 const block = (list: string[]) => (list.length ? list.map((n) => `127.0.0.1 ${n}`).join("\n") : null);
 
@@ -326,6 +343,54 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     };
   };
 
+  // Herd's sites (ADR 0101). `?herd=none`: not on this PC; `?herd=slow`: a download to look at.
+  let herd = herds();
+  const herdPlan = (): HerdPlan => {
+    if (query.get("herd") === "none") return { herd: null, items: [], can_undo: false };
+    const items = w.ca.exists ? herd : herd.map((i) => (i.https && i.state === "ready" ? { ...i, https: false, https_waits: true } : i));
+    return {
+      herd: { folder: "C:\\Users\\dev\\.config\\herd", tld: "test" },
+      items,
+      can_undo: herd.some((i) => i.state === "have"),
+      notes: ["Herd's sites run on PHP 8.4 unless they have one of their own, and Kiln's on 8.5.1: `kiln php install 8.4`, then `kiln php default 8.4` makes them the same"],
+      php_missing: herd.some((i) => i.lacks_php) ? ["7.4"] : [],
+      https_waits: items.some((i) => i.https_waits),
+    };
+  };
+  const migrateSites = (args: string[]): Script => {
+    if (args.includes("--undo"))
+      return {
+        preview: { summary: "Take what was brought over from Laravel Herd out of Kiln.", changes: [{ target: "Brought over from Herd", before: "storybook.test: proxy\napi.bakery.test: extra name\nbakery.test: site\nD:\\Projects: parked folder", after: null }] },
+        question: "Take these out of Kiln?",
+        apply: () => {
+          herd = herds();
+        },
+      };
+    const all = herd.filter((i) => i.state === "ready").map((i) => i.id);
+    const chosen = args.includes("--") ? args.slice(args.indexOf("--") + 1) : all;
+    // Without its folder, another name goes: something the full plan didn't say.
+    const plan = herdPlan();
+    const alone = chosen.includes("clinic.test") && !chosen.includes("D:\\Projects");
+    return {
+      plan: { ...plan, items: plan.items.filter((i) => chosen.includes(i.id)), notes: [...(plan.notes ?? []), ...(alone ? ["old-clinic.test stops being a site in Kiln (today it opens D:\\Projects\\clinic)"] : [])] },
+      preview: { summary: "Bring Laravel Herd's sites into Kiln.", changes: [] },
+      question: `Bring these ${chosen.length} into Kiln?`,
+      play: async (say, wait) => {
+        if (args.includes("--install-php"))
+          for (let i = 1; i <= 8; i++) {
+            await wait(query.get("herd") === "slow" ? 2500 : 200);
+            await say({ type: "progress", label: "Downloading php-7.4.33-nts-Win32-vc15-x64.zip", done: i * 3_400_000, total: 27_200_000 });
+          }
+        const items: HerdItem[] = herd.filter((i) => chosen.includes(i.id)).map((i) => (i.id === "legacy.test" && !args.includes("--install-php") ? { ...i, state: "failed", partly: true, why: ["PHP 7.4 isn't installed; run `kiln php install 7.4` first"] } : { ...i, state: "done" }));
+        for (const item of items) await say({ type: "item", item });
+        herd = herd.map((i) => (chosen.includes(i.id) ? { ...i, state: "have", lacks_php: null } : i));
+        const missing = w.settings.wildcard_dns ? [] : items.flatMap((i) => (i.kind === "folder" ? i.names : [i.id, ...i.names]));
+        w.migrated = missing;
+        return { data: { items, names_missing: missing, https_waits: false, address: "https://bakery.test:8443/" }, error: items.some((i) => i.state !== "done") ? "1 not brought over, or not all of it; Herd is as it was" : undefined };
+      },
+    };
+  };
+
   const note = (method: string, params: Record<string, unknown>) => emit("kiln-event", { method, params });
   const changed = () => note("state.changed", {});
   const record = (kind: string, description: string) => w.history.unshift({ id: nextOp++, at_ms: Date.now(), state: "in effect", kind, description });
@@ -362,6 +427,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       return i >= 0 ? args[i + 1] : undefined;
     };
     if (a === "hosts" && b === "sync") return hostsSync();
+    if (a === "migrate" && b === "sites") return migrateSites(args);
     if (a === "migrate") return migrate(args);
     if (a === "queue") {
       const gone = () => {
@@ -645,6 +711,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         ? theirs.map((t) => ({ name: t.name, bytes: t.bytes, used_by: Object.keys(using).filter((h) => using[h] === t.name && !Object.values(held).flat().some((d) => d.used_by.includes(h))) }))
         : (held[String(name)] ?? []),
     }),
+    "migrate.sites": herdPlan,
     "migrate.scan": () => {
       const attached = (port: number) => w.instances.find((i) => i.external && i.main_port === port)?.name ?? null;
       return query.has("blank")

@@ -136,6 +136,12 @@ fn ask(question: &Value) -> bool {
     }
 }
 
+/// Whether this run may change anything without another question: not the preview the app asks for.
+#[must_use]
+pub fn may_act() -> bool {
+    !json() || CONFIRMED.load(Ordering::SeqCst)
+}
+
 /// The data a read command answers with, sent in its final `result`.
 pub fn data(value: Value) {
     *DATA.lock().unwrap_or_else(PoisonError::into_inner) = Some(value);

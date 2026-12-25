@@ -28,6 +28,7 @@ mod external;
 mod footprint;
 mod git;
 mod groups;
+mod herd_plan;
 mod history;
 mod init;
 mod lock;
@@ -36,6 +37,7 @@ mod mcp;
 mod mcp_log;
 mod mcp_made;
 mod migrate;
+mod migrate_sites;
 mod new;
 mod node;
 mod pecl;
@@ -535,6 +537,24 @@ enum MigrateAction {
         /// Keep the .sql files the copies were made from.
         #[arg(long)]
         keep_dumps: bool,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Bring Laravel Herd's sites into Kiln, after showing what will happen: parked folders, links,
+    /// HTTPS, PHP versions and proxies. Herd and your projects stay as they are.
+    Sites {
+        /// Only these: a parked folder's path, or a site or proxy by name (default: everything).
+        what: Vec<String>,
+        /// Only show what would happen.
+        #[arg(long, conflicts_with_all = ["undo", "yes"])]
+        plan: bool,
+        /// Install the PHP versions these sites use and Kiln doesn't have.
+        #[arg(long, conflicts_with = "undo")]
+        install_php: bool,
+        /// Take what was brought over out of Kiln again.
+        #[arg(long, conflicts_with = "what")]
+        undo: bool,
         /// Do not ask for confirmation.
         #[arg(long, short)]
         yes: bool,
@@ -1491,7 +1511,11 @@ fn changes_state(command: &Command) -> bool {
             | Command::Queue { .. }
             // A big database takes many minutes. It changes nothing of Kiln's state, and has a
             // lock of its own for each database it makes (ADR 0097).
-            | Command::Migrate { .. }
+            | Command::Migrate {
+                action: MigrateAction::Scan
+                    | MigrateAction::Databases { .. }
+                    | MigrateAction::Sites { plan: true, .. },
+            }
             // A test run or queue:work lasts minutes or hours; it reads Kiln's state once and
             // changes nothing of Kiln's (ADR 0084).
             | Command::Run { .. }
@@ -1933,6 +1957,19 @@ fn run_migrate(action: MigrateAction) -> Result<(), String> {
             keep_dumps,
             yes,
         } => migrate::databases(&from, &to, &names, &rename, keep_dumps, yes),
+        MigrateAction::Sites {
+            what,
+            plan,
+            install_php,
+            undo,
+            yes,
+        } => migrate_sites::run(&migrate_sites::Options {
+            what,
+            plan,
+            install_php,
+            undo,
+            yes,
+        }),
     }
 }
 

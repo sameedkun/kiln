@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use kiln_platform::hosts::{BEGIN_MARKER, END_MARKER};
 
 pub mod dbngin;
+pub mod herd;
 
 /// HTTP ports `kiln web start` tries, in order, when the user hasn't chosen one.
 pub const HTTP_PORTS: [u16; 5] = [80, 8080, 8000, 8081, 8888];

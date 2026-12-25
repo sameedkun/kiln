@@ -33,6 +33,7 @@ export default [
     title: "Moving to Kiln",
     pages: [
       ["moving-to-kiln", "From another tool"],
+      ["moving-from-herd", "Move from Herd"],
       ["moving-databases", "Move your databases"],
     ],
   },

@@ -793,15 +793,7 @@ pub fn isolate(version: &str, site: Option<String>) -> Result<(), String> {
             "{host}'s kiln.toml asks for PHP {wanted}; this pin overrides it on this machine (`kiln unisolate` goes back to it)."
         );
     }
-    let installed = kiln_runtime::installed(&store).map_err(|e| e.to_string())?;
-    let Some(php) = kiln_runtime::pick(&installed, version) else {
-        return Err(format!(
-            "PHP {version} isn't installed; run `kiln php install {version}` first"
-        ));
-    };
-    store
-        .isolate(&host, version.trim())
-        .map_err(|e| e.to_string())?;
+    let php = put_pin(&mut store, &host, version)?;
     say!(
         "{host} now uses PHP {} (pinned to {}).",
         php.version,
@@ -811,6 +803,24 @@ pub fn isolate(version: &str, site: Option<String>) -> Result<(), String> {
         say!("It follows the newest installed {}.x.", version.trim());
     }
     crate::web::apply_site_change(&store)
+}
+
+/// Pins `host` to an installed PHP version, and nothing else; the PHP it runs then.
+pub(crate) fn put_pin(
+    store: &mut StateStore,
+    host: &str,
+    version: &str,
+) -> Result<PhpRecord, String> {
+    let installed = kiln_runtime::installed(store).map_err(|e| e.to_string())?;
+    let Some(php) = kiln_runtime::pick(&installed, version) else {
+        return Err(format!(
+            "PHP {version} isn't installed; run `kiln php install {version}` first"
+        ));
+    };
+    store
+        .isolate(host, version.trim())
+        .map_err(|e| e.to_string())?;
+    Ok(php.clone())
 }
 
 /// `kiln unisolate [site]`.
