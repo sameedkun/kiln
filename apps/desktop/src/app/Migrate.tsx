@@ -187,6 +187,9 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
   const stopped = [
     ...(scan.data?.dbngin ?? []).filter((s) => s.kind && !s.running).map((s) => ({ key: `dbngin-${s.name}-${s.port}`, name: s.name, what: `${kindName(s.kind)} ${s.version}, port ${s.port}`, start: "Start it in DBngin" })),
     ...(scan.data?.stopped ?? []).map((s) => ({ key: `service-${s.name}`, name: s.name, what: `${s.kind}, a Windows service`, start: "Start it in Windows' Services" })),
+    ...(scan.data?.containers ?? [])
+      .filter((c) => !c.running || c.port === null)
+      .map((c) => ({ key: `container-${c.in}-${c.name}`, name: c.name, what: `${kindName(c.kind)}, a ${c.in} container`, start: c.running ? "Publish its port on this PC" : `Start it in ${c.in}` })),
     ...away.map((i) => ({ key: `away-${i.name}`, name: i.name, what: `${kindName(i.kind)}, port ${mainPort(i)}`, start: "Start it in its own app" })),
   ];
   const actions = (
@@ -207,7 +210,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
           {scan.error && <p className="text-[13px] text-bad">{scan.error}</p>}
           <Section title="Running on this PC">
             {!scan.data && !scan.error && <li className={empty}>Looking for database servers…</li>}
-            {scan.data && servers.length === 0 && <li className={empty}>None but Kiln's own. Start the server in DBngin, Herd or XAMPP, then scan again.</li>}
+            {scan.data && servers.length === 0 && <li className={empty}>None but Kiln's own. Start the server in DBngin, Herd, XAMPP or Docker, then scan again.</li>}
             {servers.map((s) => (
               <Row key={s.port} columns={serverCols}>
                 <RowName sub={s.program}>
@@ -232,7 +235,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
             ))}
           </Section>
           {stopped.length > 0 && (
-            <Section title="Stopped">
+            <Section title="Not reachable now">
               {stopped.map((s) => (
                 <Row key={s.key} columns={serverCols}>
                   <RowName>{s.name}</RowName>
@@ -243,7 +246,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
             </Section>
           )}
           {scan.data?.dbngin_error && <p className="m-0 max-w-[68ch] text-[13px] text-text-2">DBngin is installed, but {scan.data.dbngin_error}. Its running servers are listed all the same.</p>}
-          {scan.data && <p className="m-0 max-w-[68ch] text-xs text-text-3">Kiln can only see Herd's servers and containers while they run.</p>}
+          {scan.data && <p className="m-0 max-w-[68ch] text-xs text-text-3">Kiln can only see Herd's servers while they run.</p>}
         </>,
         actions,
       )}

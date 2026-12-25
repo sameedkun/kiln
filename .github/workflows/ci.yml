@@ -81,6 +81,12 @@ jobs:
             caddy="$HOME/.local/share/kiln/bin/kiln-caddy"
           fi
           KILN_TEST_CADDY="$caddy" cargo test -p kiln-web --locked --test caddy -- --nocapture
+      # What the real programs print; GitHub's Linux machines have both (ADR 0108).
+      - name: databases in Docker and Podman
+        if: runner.os == 'Linux'
+        run: |
+          cargo build -p kiln-cli --bin kiln --locked -q
+          bash tests/ci/containers.sh target/debug/kiln
 
   # The desktop app's frontend (ADR 0050, 0051): types, unit tests including contrast
   # measured from the design values, a build that makes no network calls, and the design

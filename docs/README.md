@@ -122,6 +122,7 @@ working name). Start here.
 | [0105](adr/0105-queries-per-request.md) | The queries of each request to a Laravel site, recorded when asked by workers of its own, with the line they came from and without their values; the project isn't changed | accepted |
 | [0106](adr/0106-php-version-files.md) | A site's PHP also comes from its `.php-version`, and from `composer.json` when the default doesn't meet it | accepted |
 | [0107](adr/0107-the-queue.md) | A Laravel site's queue, asked of the app itself: what waits, whether anything runs it, what failed; run again, or deleted after asking | accepted |
+| [0108](adr/0108-databases-in-containers.md) | Databases in Docker and Podman, found by the container's name from what both programs list; copied through their port like any other server | accepted |
 
 ## Conventions
 

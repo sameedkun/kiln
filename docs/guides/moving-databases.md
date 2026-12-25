@@ -13,7 +13,8 @@ been tried yet, so look at the result before you rely on it.
 Start the old server in its own app. In Kiln, open **Services → Add a service → Move databases in…** (it is also in
 Settings, and in the set-up's Projects step).
 
-1. **Find.** Kiln lists the database servers running on this PC, and DBngin's stopped ones. Press
+1. **Find.** Kiln lists the database servers running on this PC, those in Docker and Podman by the
+   container's name, and what is stopped. Press
    **Connect…** beside yours and give its login. It is `root` (`postgres` for PostgreSQL) without a
    password, as these tools ship. If yours isn't listed, start it and press **Scan again**, or use
    **Add one by hand…** with its port.

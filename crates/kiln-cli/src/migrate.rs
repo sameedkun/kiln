@@ -15,6 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::Duration;
 
+use kiln_migrate::Engine;
 use kiln_migrate::contents::{self, Contents};
 use kiln_migrate::plan::{self, Database, Fit, Server, Target};
 use kiln_migrate::rewrite::{Changes, Portable};
@@ -844,8 +845,109 @@ fn greeting_on(port: u16) -> Option<String> {
     greeting(&bytes[..n])
 }
 
+/// The programs that run containers, and what asks them for a list.
+const CONTAINERS: [(&str, &str); 2] = [("Docker", "docker"), ("Podman", "podman")];
+
+/// How long one may take to answer. Docker's waits for its engine when that is just starting.
+const CONTAINER_WAIT: Duration = Duration::from_secs(6);
+
+/// The database servers in containers, with whose they are: none where neither program is
+/// installed, or its engine isn't running.
+fn containers() -> Vec<(&'static str, kiln_migrate::containers::Container)> {
+    let path = std::env::var("PATH").unwrap_or_default();
+    // Both at once: one whose engine is away can take its time.
+    let asked: Vec<_> = CONTAINERS
+        .iter()
+        .filter_map(|(name, program)| Some((*name, crate::apply::which_on(&path, program)?)))
+        .map(|(name, exe)| (name, std::thread::spawn(move || list_containers(&exe))))
+        .collect();
+    asked
+        .into_iter()
+        .flat_map(|(name, list)| {
+            let text = list.join().ok().flatten().unwrap_or_default();
+            kiln_migrate::containers::read(&text)
+                .into_iter()
+                .map(move |c| (name, c))
+        })
+        .collect()
+}
+
+fn list_containers(exe: &Path) -> Option<String> {
+    let mut command = Command::new(exe);
+    command
+        .args(["ps", "--all", "--format", kiln_migrate::containers::FORMAT])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(CREATE_NO_WINDOW);
+    }
+    let mut child = command.spawn().ok()?;
+    let mut out = child.stdout.take()?;
+    let text = std::thread::spawn(move || {
+        let mut bytes = Vec::new();
+        let _ = out.read_to_end(&mut bytes);
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let began = std::time::Instant::now();
+    while child.try_wait().ok()?.is_none() {
+        if began.elapsed() > CONTAINER_WAIT {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    text.join().ok()
+}
+
+/// Names the servers that run in containers, and adds those that nothing but their list tells:
+/// Docker answers on any port, and only the usual ones say what is behind.
+fn name_containers(
+    found: &mut Vec<Found>,
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+    attached_as: impl Fn(u16) -> Option<String>,
+) {
+    for (whose, c) in containers.iter().filter(|(_, c)| c.running) {
+        let Some(port) = c.port else { continue };
+        let program = format!("the container {:?} ({whose})", c.name);
+        if let Some(there) = found.iter_mut().find(|f| f.port == port) {
+            // A server of its own on the port isn't the container's.
+            if there.image.as_deref().and_then(kind_of_program).is_none() {
+                there.program = program;
+                there.kind = there.kind.or(Some(kind_of(c.engine)));
+            }
+            continue;
+        }
+        found.push(Found {
+            kind: Some(kind_of(c.engine)),
+            port,
+            version: (c.engine != Engine::Postgres)
+                .then(|| greeting_on(port))
+                .flatten(),
+            program,
+            image: None,
+            attached: attached_as(port),
+        });
+    }
+    found.sort_by_key(|f| f.port);
+}
+
+fn kind_of(engine: Engine) -> &'static str {
+    match engine {
+        Engine::Mysql => "mysql",
+        Engine::Mariadb => "mariadb",
+        Engine::Postgres => "postgres",
+    }
+}
+
 /// The database servers listening on this PC, other than Kiln's.
-fn servers() -> Result<Vec<Found>, String> {
+fn servers(
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+) -> Result<Vec<Found>, String> {
     let store = crate::web::open_store()?;
     let attached = crate::external::all(&store);
     let attached_as = |port| {
@@ -899,7 +1001,7 @@ fn servers() -> Result<Vec<Found>, String> {
             attached: attached_as(port),
         });
     }
-    found.sort_by_key(|f| f.port);
+    name_containers(&mut found, containers, attached_as);
     Ok(found)
 }
 
@@ -916,9 +1018,44 @@ fn dbngin(
     }
 }
 
+fn containers_json(
+    containers: &[(&'static str, kiln_migrate::containers::Container)],
+) -> Vec<Value> {
+    containers
+        .iter()
+        .map(|(whose, c)| {
+            json!({
+                "name": c.name,
+                "in": whose,
+                "kind": kind_of(c.engine),
+                "image": c.image,
+                "running": c.running,
+                "port": c.port,
+            })
+        })
+        .collect()
+}
+
+/// The containers that can't be copied from as they are, and what to do about it.
+fn say_unreachable(containers: &[(&'static str, kiln_migrate::containers::Container)]) {
+    for (whose, c) in containers {
+        let what = format!("{} (the container {:?}, {whose})", c.engine.name(), c.name);
+        let program = whose.to_lowercase();
+        if !c.running {
+            say!(
+                "  {what} is stopped: `{program} start {}` to copy from it",
+                c.name
+            );
+        } else if c.port.is_none() {
+            say!("  {what} has no port on this PC: publish its port to copy from it");
+        }
+    }
+}
+
 /// `kiln migrate scan`: what other tools run here, read-only.
 pub fn scan() -> Result<(), String> {
-    let servers = servers()?;
+    let containers = containers();
+    let servers = servers(&containers)?;
     let stopped: Vec<_> = crate::coexist::system_services()
         .into_iter()
         .filter(|s| !s.running && matches!(s.kind, "MySQL" | "MariaDB" | "PostgreSQL"))
@@ -952,6 +1089,7 @@ pub fn scan() -> Result<(), String> {
                 "running": runs(s),
             })).collect::<Vec<_>>(),
             "dbngin_error": dbngin_error,
+            "containers": containers_json(&containers),
             "stopped": stopped.iter().map(|s| json!({"name": s.name, "kind": s.kind})).collect::<Vec<_>>(),
             "tools": tools.iter().map(|(t, dir)| json!({"name": t.name(), "folder": dir})).collect::<Vec<_>>(),
         }));
@@ -1004,6 +1142,7 @@ pub fn scan() -> Result<(), String> {
             s.port
         );
     }
+    say_unreachable(&containers);
     if let Some(e) = &dbngin_error {
         say!("DBngin is installed, but {e}. Its running servers are listed above all the same.");
     }
@@ -1013,13 +1152,70 @@ pub fn scan() -> Result<(), String> {
             say!("  {} in {}", tool.name(), dir.display());
         }
     }
-    say!("If a server is missing (Herd's, a container), start it in its own app and scan again.");
+    say!("If a server is missing (Herd's, or one in WSL), start it in its own app and scan again.");
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_containers_name_replaces_dockers_and_never_a_servers_own() {
+        let server = |port, image: Option<&str>| Found {
+            kind: image.map(|_| "mysql"),
+            port,
+            version: None,
+            program: "something".into(),
+            image: image.map(PathBuf::from),
+            attached: None,
+        };
+        let container = |name: &str, engine, running, port| {
+            let c = kiln_migrate::containers::Container {
+                name: name.into(),
+                image: "x".into(),
+                engine,
+                running,
+                port,
+            };
+            ("Docker", c)
+        };
+        let mut found = vec![
+            server(1, Some("com.docker.backend.exe")),
+            server(2, Some("mysqld.exe")),
+        ];
+        found[0].kind = None;
+        let all = [
+            container("shop-db", Engine::Postgres, true, Some(1)),
+            container("theirs", Engine::Mysql, true, Some(2)),
+            container("more", Engine::Postgres, true, Some(3)),
+            container("hidden", Engine::Mysql, true, None),
+            container("old", Engine::Mysql, false, Some(4)),
+        ];
+        name_containers(&mut found, &all, |port| (port == 3).then(|| "mine".into()));
+        let seen: Vec<_> = found
+            .iter()
+            .map(|f| (f.port, f.kind, f.program.as_str(), f.attached.as_deref()))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                (
+                    1,
+                    Some("postgres"),
+                    "the container \"shop-db\" (Docker)",
+                    None
+                ),
+                (2, Some("mysql"), "something", None),
+                (
+                    3,
+                    Some("postgres"),
+                    "the container \"more\" (Docker)",
+                    Some("mine")
+                ),
+            ]
+        );
+    }
 
     #[test]
     fn a_servers_greeting_names_its_version() {
