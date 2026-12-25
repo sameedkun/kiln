@@ -1,0 +1,47 @@
+---
+layout: base.njk
+permalink: /index.html
+title: "Kiln: a local development environment for Windows"
+description: Kiln serves your projects at names like https://shop.test on Windows, with the PHP and Node versions, databases and other services they need. Free and open source.
+---
+<main id="content" class="front" tabindex="-1">
+  <section class="opening">
+    <h1>Your projects at real names, on your own PC</h1>
+    <p class="lead">Kiln is a local development environment for Windows. It serves your projects at names like
+      <code>https://shop.test</code>, each with its own PHP and Node version, and runs the databases, mail catcher
+      and queue workers they need. No Docker and no WSL.</p>
+    <p class="actions"><a class="main-action" href="{{ site.github }}/releases/latest">Download for Windows</a>
+      <a href="{{ site.base }}installing/">How to install it</a></p>
+    <p class="quiet">Free and open source (Apache-2.0). 64-bit Windows 11.</p>
+  </section>
+  <p class="shot">{% picture "home.png", "Kiln's Home page, with four sample sites and five running services" %}</p>
+  <div class="columns">
+    <section>
+      <h2>Who it is for</h2>
+      <p>People who write Laravel and other PHP projects on Windows, and today use Herd, Laragon, XAMPP or a set of
+        things installed by hand. Node projects get a name and HTTPS too.</p>
+      <p>If you work on several branches at once, or let an AI assistant work beside you, each branch can have
+        <a href="{{ site.base }}parallel-work/">its own address and database</a>.</p>
+    </section>
+    <section>
+      <h2>What to know first</h2>
+      <p><strong>Kiln is an alpha.</strong> Its author uses it every day on Windows 11, but it is young. Keep backups
+        of databases you care about.</p>
+      <p>The installer isn't code-signed yet, so Windows warns about it, and Smart App Control blocks it.
+        <a href="{{ site.base }}installing/">Installing</a> says what you will see.</p>
+      <p>Every change Kiln makes to your PC is listed, and can be undone.</p>
+    </section>
+    <section>
+      <h2>Where to go next</h2>
+      <ul>
+        <li><a href="{{ site.base }}first-run/">First run</a>: from the installer to an open site</li>
+        <li><a href="{{ site.base }}moving-to-kiln/">Coming from another tool</a>, and how to try Kiln beside it</li>
+        <li><a href="{{ site.base }}services/">Databases and services</a></li>
+        <li><a href="{{ site.base }}commands/">Every command</a></li>
+        <li><a href="{{ site.base }}troubleshooting/">When something doesn't work</a></li>
+      </ul>
+    </section>
+  </div>
+  <p class="quiet end">Kiln is an independent project, not affiliated with Laravel, Herd or the other products named here.
+    It keeps no account and sends no telemetry, and this site loads nothing from anywhere else.</p>
+</main>

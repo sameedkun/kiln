@@ -6,7 +6,6 @@ kiln=$1
 dir=$(mktemp -d)
 echo 'extern int pause(void); int main(void) { return pause(); }' > "$dir/w.c"
 gcc -static -o "$dir/w" "$dir/w.c"
-home=$(mktemp -d)
 status=0
 for engine in docker podman; do
   command -v "$engine" > /dev/null || { echo "::error::no $engine on this runner"; exit 1; }
@@ -16,8 +15,7 @@ for engine in docker podman; do
   "$engine" run -d --name "kiln-$engine-hidden" localhost/kiln/postgres:17 /w > /dev/null
   "$engine" create --name "kiln-$engine-old" -p 15433:5432 localhost/kiln/postgres:17 /w > /dev/null
   "$engine" ps --all
-  # A state of its own, so that nothing of the runner's is read or written.
-  answer=$(XDG_CONFIG_HOME="$home/c" XDG_DATA_HOME="$home/d" XDG_STATE_HOME="$home/s" "$kiln" --json migrate scan | tail -1)
+  answer=$("$kiln" --json migrate scan | tail -1)
   expect() {
     jq -e --arg e "$engine" "$1" <<< "$answer" > /dev/null || { echo "::error::$engine: $2"; status=1; }
   }
@@ -26,6 +24,8 @@ for engine in docker podman; do
   expect '.data.containers | map(select(.name == "kiln-\($e)-old")) | .[0] | .running == false' 'the stopped one'
   expect '.data.servers | map(select(.port == 13307)) | .[0].program | contains("kiln-\($e)-shop")' 'its name among the servers'
   [ "$status" = 0 ] || jq . <<< "$answer"
+  # Podman waits ten seconds for each otherwise.
+  "$engine" kill "kiln-$engine-shop" "kiln-$engine-hidden" > /dev/null
   "$engine" rm -f "kiln-$engine-shop" "kiln-$engine-hidden" "kiln-$engine-old" > /dev/null
 done
 exit "$status"

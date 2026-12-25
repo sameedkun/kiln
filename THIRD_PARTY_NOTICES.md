@@ -17,7 +17,9 @@ adapted into, this repository. Rust crate dependencies are tracked by `Cargo.loc
 | option-ext (through Tauri's `dirs`) | https://github.com/soc/option-ext | MPL-2.0 | Used unmodified, source on crates.io |
 
 The desktop app's other npm packages are tracked by `apps/desktop/package-lock.json`, and
-`npm audit` runs on CI. Its Rust crates are tracked by `apps/desktop/src-tauri/Cargo.lock` and
+`npm audit` runs on CI. The documentation site's are tracked by `website/package-lock.json` in the same
+way; it bundles the two fonts above, with their licences beside them, and Pagefind (MIT) for its search.
+The app's Rust crates are tracked by `apps/desktop/src-tauri/Cargo.lock` and
 checked by `cargo deny` with `apps/desktop/src-tauri/deny.toml`.
 
 ## Considered, not used
