@@ -119,6 +119,7 @@ working name). Start here.
 | [0099](adr/0099-moving-databases-in-the-app.md) | Moving databases in the app: one job that kilnd keeps and the page finds again, states as data, dialogs that stay open when their command fails | accepted |
 | [0100](adr/0100-what-assistants-may-do.md) | What AI assistants may do through `kiln mcp`: read, work on worktrees and databases of their own, or change the user's; tests only on a database no site uses (`kiln test`); a bounded log of every change and refusal | accepted |
 | [0103](adr/0103-the-app-finished.md) | The desktop app's design, finished: pages start with what they are opened for, Settings in tabs, the set-up in five steps, one form for loading and errors, the keyboard | accepted |
+| [0108](adr/0108-databases-in-containers.md) | Databases in Docker and Podman, found by the container's name from what both programs list; copied through their port like any other server | accepted |
 
 ## Conventions
 

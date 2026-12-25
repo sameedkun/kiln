@@ -22,7 +22,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] The app's Migrate page: find, choose, preview, progress, result, sites
       ([ADR 0099](../adr/0099-moving-databases-in-the-app.md))
 - [ ] Herd's sites: parked folders, links, HTTPS, PHP versions
-- [ ] Docker and Podman containers by name, not only by their port
+- [x] Docker and Podman containers by name, not only by their port ([ADR 0108](../adr/0108-databases-in-containers.md))
 - [ ] Redis and MongoDB data; SQLite files
 
 ## 3. Parallel work

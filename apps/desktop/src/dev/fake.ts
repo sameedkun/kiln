@@ -608,6 +608,10 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
               { name: "old projects", engine: "mysql", kind: "mysql", version: "5.7.44", port: 3308, running: false },
             ],
             dbngin_error: null,
+            containers: [
+              { name: "blog-db-1", in: "Docker", kind: "mariadb", image: "mariadb:11.8", running: false, port: null },
+              { name: "api-postgres", in: "Docker", kind: "postgres", image: "postgres:17", running: true, port: null },
+            ],
             stopped: [{ name: "MariaDB", kind: "MariaDB" }],
             tools: [],
           };

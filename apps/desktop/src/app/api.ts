@@ -148,6 +148,8 @@ export interface MigrateScan {
   servers: { kind: string | null; port: number; version: string | null; program: string; attached: string | null }[];
   dbngin: { name: string; engine: string; kind: string | null; version: string; port: number; running: boolean }[];
   dbngin_error: string | null;
+  /** Those of Docker and Podman (ADR 0108); one that runs with a port is among the servers too. */
+  containers?: { name: string; in: string; kind: string; image: string; running: boolean; port: number | null }[];
   stopped: { name: string; kind: string }[];
   tools: { name: string; folder: string }[];
 }
