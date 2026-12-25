@@ -33,7 +33,7 @@ export interface Site {
   secure: boolean;
   source: "parked" | "link" | "alias";
   parked_in: string | null;
-  php: { version: string | null; pinned: string | null; from_project: boolean; fell_back: boolean } | null;
+  php: { version: string | null; pinned: string | null; from_project: boolean; /** `pin`, `kiln.toml`, `.php-version` or `composer.json` (ADR 0106). */ asked_by?: string | null; fell_back: boolean } | null;
   in_hosts: boolean;
   /** The project's folder (ADR 0055 §1). */
   project: string;
@@ -166,6 +166,8 @@ export interface MigrateScan {
   servers: { kind: string | null; port: number; version: string | null; program: string; attached: string | null }[];
   dbngin: { name: string; engine: string; kind: string | null; version: string; port: number; running: boolean }[];
   dbngin_error: string | null;
+  /** Those of Docker and Podman (ADR 0108); one that runs with a port is among the servers too. */
+  containers?: { name: string; in: string; kind: string; image: string; running: boolean; paused?: boolean; port: number | null }[];
   stopped: { name: string; kind: string }[];
   tools: { name: string; folder: string }[];
 }
@@ -199,6 +201,8 @@ export interface JobRecord {
   mode: "preview" | "apply";
   started: string;
   running: boolean;
+  /** `jobs.stop` works on it: `kiln run`, and a copy of databases (ADR 0109). */
+  stoppable?: boolean;
   finished: JobFinished | null;
   events?: JobEvent[];
 }
@@ -310,6 +314,74 @@ export interface SiteRequests {
   /** Of those, the ones that failed (5xx). */
   failing_hours?: number[];
   statuses?: { "2xx": number; "3xx": number; "4xx": number; "5xx": number };
+}
+/** `queries.get` (ADR 0105): what the recorded requests to a site did. */
+export interface RecordedRequest {
+  id: string;
+  /** Seconds since 1970. */
+  at: number;
+  method: string;
+  uri: string;
+  route: string | null;
+  action: string | null;
+  status: number;
+  ms: number;
+  queries: number;
+  sql_ms: number;
+  /** Queries that ran five times or more, the same from the same line. */
+  repeated: number;
+  slow: number;
+  http: number;
+  /** The class of the exception it ended in. */
+  error: string | null;
+}
+export interface QueriesList {
+  host: string;
+  recording: boolean;
+  /** Kiln can record it: a Laravel site, on Windows. */
+  available: boolean;
+  requests: RecordedRequest[];
+}
+interface Place {
+  file: string;
+  /** None for a Blade view, whose compiled lines aren't its own. */
+  line: number | null;
+}
+/** One request in full. */
+export interface RequestDetail extends RecordedRequest {
+  advice: string[];
+  memory: number;
+  more: number;
+  groups: { sql: string; from: Place | null; on: string; count: number; ms: number; slowest_ms: number }[];
+  calls: { method: string; url: string; status: number; ms: number | null; from: Place | null }[];
+  cache: { hits: number; misses: number };
+  jobs: string[];
+}
+/** A job that failed, as the app's own list has it (ADR 0107). */
+export interface FailedJob {
+  id: string;
+  job: string;
+  connection: string;
+  queue: string;
+  /** Seconds since 1970; 0 when the app doesn't say. */
+  at: number;
+  /** The first line of what went wrong. */
+  error: string;
+}
+export interface SiteQueue {
+  host: string;
+  connection: string;
+  driver: string;
+  queues: { queue: string; jobs: number }[];
+  queue_error: string | null;
+  failed_total: number;
+  /** The newest 50. */
+  failed: FailedJob[];
+  failed_error: string | null;
+  /** The one queue Kiln's worker takes. */
+  worker_queue?: string;
+  /** Kiln's queue worker for it: whether it should run, or null for none. */
+  worker: boolean | null;
 }
 export interface RequestsList {
   log: string;

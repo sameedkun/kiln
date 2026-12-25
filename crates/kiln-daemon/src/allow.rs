@@ -114,8 +114,15 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["config", "restore"], true),
     (&["db", "snapshot-settings"], false),
     (&["tinker"], false),
+    // A Laravel app's own failed jobs (ADR 0107): back on the queue, or deleted, which asks first.
+    (&["queue", "retry"], false),
+    (&["queue", "forget"], true),
     // A site's own command (ADR 0084): artisan, composer or a vendor/bin tool, checked by kiln.
     (&["run"], false),
+    // Which sites' requests are recorded, and forgetting them (ADR 0105).
+    (&["record", "on"], false),
+    (&["record", "off"], false),
+    (&["record", "clear"], false),
     // The user's editor on a site's folder or a file inside it (ADR 0085).
     (&["code"], false),
     (&["editor", "use"], false),

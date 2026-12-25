@@ -879,6 +879,7 @@ fn unlink(hosts: &[String]) -> Result<(), String> {
     }
     // One whose folder was deleted by hand may still have its app (ADR 0102).
     let left = crate::site_app::leave(&mut store, |project| roots.iter().any(|r| r == project));
+    crate::queries::forget_gone(&mut store)?;
     if any {
         crate::web::apply_site_change(&store)?;
     }

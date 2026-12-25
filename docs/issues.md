@@ -1726,6 +1726,13 @@ commits and PRs.
   the two decided the `php` used in that folder depended on their names.
 - **Fix:** a parked folder that is a linked worktree is served by its link only.
 
+### I-151: a new project's Composer and npm held up every other change (fixed)
+
+- **Cause:** `kiln new` and `kiln init` held the change lock from start to end, minutes of which are
+  Composer and npm working in one folder.
+- **Fix:** they let it go while those run, and take it again after. Making a worktree did so already
+  (ADR 0098).
+
 ### I-140: the app promised an undo that doesn't exist (fixed)
 
 - **Found:** the design work of 2026-12-26.
@@ -1748,3 +1755,24 @@ commits and PRs.
 - **Found:** the same work.
 - **Cause:** a service's Tools tab said "sites wired to it are updated". The command doesn't, and says so.
 - **Fix:** the tab says that they keep the old port until they are wired again.
+
+### I-150: a test could have stopped the Kiln in use on the same PC (fixed)
+
+- **Found:** 2026-12-26, when it failed while other tests ran at the same time.
+- **Cause:** the test of the hidden window that hears Windows shutting down looked for the window by
+  its class. Every Kiln program has one, and the first found got the message that Windows is ending.
+- **Effect:** `cargo test` on a PC with Kiln running could make it stop its services, as for a real
+  shutdown. Only for people who build Kiln.
+- **Fix:** it only takes a window of its own process.
+
+### I-152: recording could break or change a site (fixed before it was released)
+
+- **Found:** 2026-12-26, by a review of ADR 0105's first version, on real PHP. Its own tests, on Laravel 13
+  only, passed.
+- **Cause and effect:**
+  - The recorder took itself off PHP's list of class loaders while PHP was going through it. PHP then
+    passed over Composer's, and every page of Laravel 11 and older failed. Laravel 13 asks twice.
+  - PHP 7.4 couldn't read it, and it hid a fatal error from Laravel: a blank page and nothing in the log.
+  - It kept keys that were in an address, and took its file's name from the `Host` a visitor sends.
+  - A removed site's name stayed recorded, for a later site of that name.
+- **Fix:** each of these, and the check now runs on Laravel 8, 11 and 13 with PHP 7.4 to 8.5.

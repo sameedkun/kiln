@@ -30,6 +30,7 @@ mod git;
 mod groups;
 mod history;
 mod init;
+mod lock;
 mod logs;
 mod mcp;
 mod mcp_log;
@@ -42,6 +43,8 @@ mod php;
 mod pool;
 mod project;
 mod proxy;
+mod queries;
+mod queue;
 mod requests;
 mod run;
 mod self_update;
@@ -52,6 +55,7 @@ mod share;
 mod site_app;
 mod site_doctor;
 mod snapshot;
+mod stop;
 mod tinker;
 mod tool;
 mod toolchain;
@@ -62,6 +66,8 @@ mod wordpress;
 mod worktree;
 mod worktree_db;
 mod xdebug;
+
+pub(crate) use lock::change_lock;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -183,6 +189,11 @@ enum Command {
         /// The PHP to run, e.g. `User::count()`.
         code: String,
     },
+    /// A Laravel site's queue: how many jobs wait, and which failed (ADR 0107).
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
+    },
     /// Share a site through a Cloudflare quick tunnel: a public https://….trycloudflare.com
     /// address that reaches it while it's shared (ADR 0076). Anyone with the address can open it.
     Share {
@@ -268,6 +279,25 @@ enum Command {
     Requests {
         /// One site, e.g. shop or shop.test.
         site: Option<String>,
+    },
+    /// The database queries of each request to a Laravel site being recorded: how many, how long,
+    /// where in your code they came from, and which repeat (ADR 0105).
+    Queries {
+        /// The site, e.g. shop.
+        site: String,
+        /// One request in full, by its id from the list.
+        request: Option<String>,
+    },
+    /// Record what a Laravel site's requests do, for `kiln queries`. Off until you turn it on.
+    Record {
+        #[command(subcommand)]
+        action: RecordAction,
+    },
+    /// Print what makes your shell complete Kiln's commands with Tab. In PowerShell, add to your
+    /// profile: `kiln completion powershell | Out-String | Invoke-Expression`.
+    Completion {
+        /// powershell, bash, zsh, fish or elvish.
+        shell: clap_complete::Shell,
     },
     /// What Kiln uses on this PC: memory and CPU per kind of Kiln process, disk use per folder
     /// (ADR 0063). Changes nothing.
@@ -475,6 +505,17 @@ enum ImportFrom {
 }
 
 #[derive(Debug, Subcommand)]
+enum RecordAction {
+    /// Record each request to a Laravel site from now on: its queries, calls to other servers,
+    /// jobs. Only that site's requests cost a little more; the project isn't changed.
+    On { site: String },
+    /// Stop recording. What was recorded stays.
+    Off { site: String },
+    /// Delete what was recorded of a site.
+    Clear { site: String },
+}
+
+#[derive(Debug, Subcommand)]
 enum MigrateAction {
     /// The database servers other tools run on this PC, and how to reach them. Changes nothing.
     Scan,
@@ -496,6 +537,34 @@ enum MigrateAction {
         keep_dumps: bool,
         /// Do not ask for confirmation.
         #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QueueAction {
+    /// How many jobs wait, and the newest that failed; with an id, that one's whole error.
+    Show {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id.
+        id: Option<String>,
+    },
+    /// Put a failed job back on its queue, where a worker runs it again.
+    Retry {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id, or `all`.
+        id: String,
+    },
+    /// Delete a failed job. It can't be run again after.
+    Forget {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id, or `all`.
+        id: String,
+        /// Don't ask.
+        #[arg(long)]
         yes: bool,
     },
 }
@@ -1400,6 +1469,8 @@ fn changes_state(command: &Command) -> bool {
                 action: None | Some(McpAction::Access { level: None }),
             }
             | Command::Requests { .. }
+            | Command::Queries { .. }
+            | Command::Completion { .. }
             | Command::Updates { action: None }
             | Command::Db {
                 // None is the client: a session can last hours, and changes nothing of Kiln's.
@@ -1416,6 +1487,8 @@ fn changes_state(command: &Command) -> bool {
                 ..
             }
             | Command::Tinker { .. }
+            // The app's own jobs, not Kiln's state.
+            | Command::Queue { .. }
             // A big database takes many minutes. It changes nothing of Kiln's state, and has a
             // lock of its own for each database it makes (ADR 0097).
             | Command::Migrate { .. }
@@ -1473,34 +1546,6 @@ fn changes_state(command: &Command) -> bool {
                     | ServiceAction::Updates
             }
     )
-}
-
-/// Takes `<state>/kiln.lock`, waiting (and saying so) while another change holds it.
-fn change_lock() -> Result<Option<std::fs::File>, String> {
-    use std::fs::TryLockError;
-    let Some(dir) = kiln_state::default_state_dir() else {
-        return Ok(None);
-    };
-    std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let path = dir.join("kiln.lock");
-    let file = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(&path)
-        .map_err(|e| format!("cannot open {}: {e}", path.display()))?;
-    match file.try_lock() {
-        Ok(()) => {}
-        Err(TryLockError::WouldBlock) => {
-            say_err!("Waiting for another kiln command (or Kiln's daemon) to finish…");
-            file.lock()
-                .map_err(|e| format!("cannot lock {}: {e}", path.display()))?;
-        }
-        Err(TryLockError::Error(e)) => {
-            return Err(format!("cannot lock {}: {e}", path.display()));
-        }
-    }
-    Ok(Some(file))
 }
 
 /// Exit code when the output's reader went away (128 + SIGPIPE, as for Unix tools).
@@ -1578,7 +1623,7 @@ fn kiln_main() -> ExitCode {
     }
     // One change at a time, whether from another `kiln` or from the daemon (ADR 0026 §1).
     let result = if changes_state(&cli.command) {
-        change_lock().and_then(|_lock| run(cli.command))
+        lock::with_lock(|| run(cli.command))
     } else {
         run(cli.command)
     };
@@ -1869,6 +1914,14 @@ fn run(command: Command) -> Result<(), String> {
     }
 }
 
+fn run_record(action: &RecordAction) -> Result<(), String> {
+    match action {
+        RecordAction::On { site } => queries::record(site, true),
+        RecordAction::Off { site } => queries::record(site, false),
+        RecordAction::Clear { site } => queries::clear(site),
+    }
+}
+
 fn run_migrate(action: MigrateAction) -> Result<(), String> {
     match action {
         MigrateAction::Scan => migrate::scan(),
@@ -1880,6 +1933,23 @@ fn run_migrate(action: MigrateAction) -> Result<(), String> {
             keep_dumps,
             yes,
         } => migrate::databases(&from, &to, &names, &rename, keep_dumps, yes),
+    }
+}
+
+/// `kiln completion <shell>`: the script, as it is, for the shell to read.
+fn completion(shell: clap_complete::Shell) {
+    let mut script = Vec::new();
+    clap_complete::generate(
+        shell,
+        &mut <Cli as clap::CommandFactory>::command(),
+        "kiln",
+        &mut script,
+    );
+    let script = String::from_utf8_lossy(&script);
+    if out::json() {
+        out::data(serde_json::json!({"shell": shell.to_string(), "script": script}));
+    } else {
+        print!("{script}");
     }
 }
 
@@ -1898,10 +1968,14 @@ fn run_node(action: NodeAction) -> Result<(), String> {
 fn is_site_tool(command: &Command) -> bool {
     matches!(
         command,
-        Command::Group { .. }
+        Command::Queries { .. }
+            | Command::Record { .. }
+            | Command::Completion { .. }
+            | Command::Group { .. }
             | Command::Git { .. }
             | Command::Share { .. }
             | Command::Tinker { .. }
+            | Command::Queue { .. }
             | Command::Init { .. }
             | Command::Domain { .. }
             | Command::Run { .. }
@@ -1915,10 +1989,21 @@ fn is_site_tool(command: &Command) -> bool {
 fn run_site_tools(command: Command) -> Result<(), String> {
     debug_assert!(is_site_tool(&command), "{command:?} isn't a site tool");
     match command {
+        Command::Queries { site, request } => queries::queries(&site, request.as_deref()),
+        Command::Record { action } => run_record(&action),
+        Command::Completion { shell } => {
+            completion(shell);
+            Ok(())
+        }
         Command::Group { site, group } => groups::set(&site, group.as_deref()),
         Command::Git { action } => run_git(action),
         Command::Share { site, stop, lan } => share::run(&site, stop, lan),
         Command::Tinker { site, code } => tinker::run(&site, &code),
+        Command::Queue { action } => match action {
+            QueueAction::Show { site, id } => queue::show(&site, id.as_deref()),
+            QueueAction::Retry { site, id } => queue::retry(&site, &id),
+            QueueAction::Forget { site, id, yes } => queue::forget(&site, &id, yes),
+        },
         Command::Init {
             path,
             db,
@@ -2091,6 +2176,25 @@ mod tests {
 
     /// Loading, rolling back and dropping hold the lock, so nothing stops the server under them
     /// (I-115); reading, and a client left open for hours, don't.
+    /// Every shell's script is made, and knows a command and an option.
+    #[test]
+    fn completion_scripts_know_kilns_commands() {
+        use clap::ValueEnum as _;
+        for shell in clap_complete::Shell::value_variants() {
+            let mut script = Vec::new();
+            clap_complete::generate(
+                *shell,
+                &mut <Cli as clap::CommandFactory>::command(),
+                "kiln",
+                &mut script,
+            );
+            let script = String::from_utf8(script).unwrap();
+            for word in ["worktree", "keep-dumps", "isolate"] {
+                assert!(script.contains(word), "{shell}: {word}");
+            }
+        }
+    }
+
     #[test]
     fn a_database_being_changed_holds_the_change_lock() {
         let locks = |args: &[&str]| {

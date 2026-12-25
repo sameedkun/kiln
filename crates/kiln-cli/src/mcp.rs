@@ -187,6 +187,13 @@ fn all_tools() -> Vec<Tool> {
             &[],
         ),
         tool(
+            "kiln_queries",
+            READ,
+            "The database queries of each recorded request to a Laravel site: how many, how long, where in the code they came from, which repeat (N+1), calls to other servers, jobs. Without a request, the newest requests with their ids. The user turns recording on with `kiln record on <site>` or on the site's page.",
+            json!({ "site": text_of("The site, e.g. shop.test"), "request": text_of("One request's id from the list, for its queries in full") }),
+            &["site"],
+        ),
+        tool(
             "kiln_history",
             READ,
             "What Kiln changed on this PC, newest first, with each operation's id.",
@@ -385,6 +392,13 @@ fn command_for(name: &str, args: &Value) -> Result<Vec<String>, String> {
             Some(site) => words(&["requests", plain(site)?]),
             None => words(&["requests"]),
         },
+        "kiln_queries" => {
+            let site = plain(needed(args, "site")?)?;
+            match args["request"].as_str() {
+                Some(id) => words(&["queries", site, plain(id)?]),
+                None => words(&["queries", site]),
+            }
+        }
         "kiln_history" => words(&["history"]),
         "kiln_doctor" => words(&["doctor"]),
         "kiln_worktrees" => words(&["git", "branches", plain(needed(args, "site")?)?]),

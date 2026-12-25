@@ -15,7 +15,7 @@ async function open(page: Page, at: string, scenario = "demo") {
 }
 
 const pages: { at: string; tabs?: string[]; ready: string }[] = [
-  { at: "site:shop.test", tabs: ["Overview", "Requests"], ready: "mysql-9.7" },
+  { at: "site:shop.test", tabs: ["Overview", "Requests", "Queue", "Commands"], ready: "mysql-9.7" },
   { at: "home", ready: "Everything's running" },
   { at: "sites", ready: "shop.test" },
   { at: "services", ready: "mysql-9.7" },

@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
 import { Chips } from "../components/Chips";
+import { Dialog } from "../components/Dialog";
 import { Meter } from "../components/Meter";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
@@ -105,6 +106,19 @@ export function copyVerdict(items: CopyItem[]): string {
   return [verified && `${verified} copied and verified`, different && `${different} copied, not verified`, not && `${not} not copied`].filter(Boolean).join(" · ") || "Nothing was copied";
 }
 
+/** What stopping now leaves, before the user does it. */
+export function stopWords(items: CopyItem[], from: string): string {
+  const at = items.find((i) => begun[i.state] !== undefined && i.state !== "waiting");
+  return [
+    items.some((i) => begun[i.state] === undefined && i.state !== "skipped") && "What is copied stays.",
+    at && (at.state === "checking" ? `${at.to} is loaded and stays, but won't have been compared with the original.` : `What there is of ${at.to} is taken away again.`),
+    items.some((i) => i.state === "waiting") && "The databases that wait aren't begun.",
+    `${from} is as it was.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
 /** Copies whose result the user is done with, by when they started. For as long as the app runs. */
 const put = new Set<string>();
 
@@ -187,6 +201,9 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
   const stopped = [
     ...(scan.data?.dbngin ?? []).filter((s) => s.kind && !s.running).map((s) => ({ key: `dbngin-${s.name}-${s.port}`, name: s.name, what: `${kindName(s.kind)} ${s.version}, port ${s.port}`, start: "Start it in DBngin" })),
     ...(scan.data?.stopped ?? []).map((s) => ({ key: `service-${s.name}`, name: s.name, what: `${s.kind}, a Windows service`, start: "Start it in Windows' Services" })),
+    ...(scan.data?.containers ?? [])
+      .filter((c) => !c.running || c.port === null)
+      .map((c) => ({ key: `container-${c.in}-${c.name}`, name: c.name, what: `${kindName(c.kind)}, a ${c.in} container`, start: c.running ? "Publish its port on this PC" : c.paused ? `Unpause it in ${c.in}` : `Start it in ${c.in}` })),
     ...away.map((i) => ({ key: `away-${i.name}`, name: i.name, what: `${kindName(i.kind)}, port ${mainPort(i)}`, start: "Start it in its own app" })),
   ];
   const actions = (
@@ -207,7 +224,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
           {scan.error && <p className="text-[13px] text-bad">{scan.error}</p>}
           <Section title="Running on this PC">
             {!scan.data && !scan.error && <li className={empty}>Looking for database servers…</li>}
-            {scan.data && servers.length === 0 && <li className={empty}>None but Kiln's own. Start the server in DBngin, Herd or XAMPP, then scan again.</li>}
+            {scan.data && servers.length === 0 && <li className={empty}>None but Kiln's own. Start the server in DBngin, Herd, XAMPP or Docker, then scan again.</li>}
             {servers.map((s) => (
               <Row key={s.port} columns={serverCols}>
                 <RowName sub={s.program}>
@@ -232,7 +249,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
             ))}
           </Section>
           {stopped.length > 0 && (
-            <Section title="Stopped">
+            <Section title="Not reachable now">
               {stopped.map((s) => (
                 <Row key={s.key} columns={serverCols}>
                   <RowName>{s.name}</RowName>
@@ -243,7 +260,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
             </Section>
           )}
           {scan.data?.dbngin_error && <p className="m-0 max-w-[68ch] text-[13px] text-text-2">DBngin is installed, but {scan.data.dbngin_error}. Its running servers are listed all the same.</p>}
-          {scan.data && <p className="m-0 max-w-[68ch] text-xs text-text-3">Kiln can only see Herd's servers and containers while they run.</p>}
+          {scan.data && <p className="m-0 max-w-[68ch] text-xs text-text-3">Kiln can only see Herd's servers while they run.</p>}
         </>,
         actions,
       )}
@@ -522,6 +539,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
   const [end, setEnd] = useState<JobFinished | null>(null);
   const [lost, setLost] = useState(false);
   const [record, setRecord] = useState<JobRecord | null>(null);
+  const [stop, setStop] = useState<"asking" | "stopping" | null>(null);
   useEffect(
     () =>
       followJob(job, {
@@ -570,6 +588,33 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
         </div>
         <p className={lead}>You can leave this page: Kiln goes on, and Services leads back here.{from && ` Leave ${from} and ${to} running, and stop what writes to the databases meanwhile.`}</p>
         {items.length > 0 && <Outcomes items={items} to={to} />}
+        {record?.stoppable && (
+          <Button disabled={stop === "stopping"} onClick={() => setStop("asking")}>
+            {stop === "stopping" ? "Stopping…" : "Stop…"}
+          </Button>
+        )}
+        <Dialog
+          open={stop === "asking"}
+          onClose={() => setStop(null)}
+          title="Stop copying?"
+          footer={
+            <>
+              <Button onClick={() => setStop(null)}>Go on copying</Button>
+              <Button
+                variant="ink"
+                onClick={() => {
+                  setStop("stopping");
+                  // It may have ended meanwhile, which the page then shows.
+                  call("jobs.stop", { job }).catch(() => setStop(null));
+                }}
+              >
+                Stop
+              </Button>
+            </>
+          }
+        >
+          <p className="m-0">{stopWords(items, from)}</p>
+        </Dialog>
       </>
     );
   }

@@ -140,7 +140,8 @@ function options(command) {
   return new Set([...command.options, ...root.options].flatMap(({ name }) => name.match(/--?[a-zA-Z][\w-]*/g) ?? []));
 }
 function checkLine(line, where, whole) {
-  const words = line.match(/'[^']*'|"[^"]*"|\S+/g).slice(1);
+  // What comes after a pipe is another program.
+  const words = line.split(" | ")[0].match(/'[^']*'|"[^"]*"|\S+/g).slice(1);
   let command = root;
   while (words.length) {
     const next = command.commands.find(({ path }) => path.at(-1) === words[0]);

@@ -121,6 +121,11 @@ working name). Start here.
 | [0102](adr/0102-sites-that-serve-themselves.md) | Sites that serve themselves: a Go, Rust, Python or Node app run as a process of its project, only as the user agreed to it, reached at its site's name; no compilers installed | accepted |
 | [0103](adr/0103-the-app-finished.md) | The desktop app's design, finished: pages start with what they are opened for, Settings in tabs, the set-up in five steps, one form for loading and errors, the keyboard | accepted |
 | [0104](adr/0104-documentation-site.md) | The documentation site: made from `docs/guides` with Eleventy and Pagefind, nothing from another host; the command reference written from `kiln --help` and checked on CI; put online only by hand | accepted |
+| [0105](adr/0105-queries-per-request.md) | The queries of each request to a Laravel site, recorded when asked by workers of its own, with the line they came from and without their values; the project isn't changed | accepted |
+| [0106](adr/0106-php-version-files.md) | A site's PHP also comes from its `.php-version`, and from `composer.json` when the default doesn't meet it | accepted |
+| [0107](adr/0107-the-queue.md) | A Laravel site's queue, asked of the app itself: what waits, whether anything runs it, what failed; run again, or deleted after asking | accepted |
+| [0108](adr/0108-databases-in-containers.md) | Databases in Docker and Podman, found by the container's name from what both programs list; copied through their port like any other server | accepted |
+| [0109](adr/0109-stopping-a-copy.md) | A copy of databases can be stopped: it is asked, and ends where nothing is half-made | accepted |
 
 ## Conventions
 

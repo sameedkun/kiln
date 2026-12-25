@@ -118,9 +118,10 @@ processes. The tabs:
 | Logs | Its log, by level, followed live |
 | Dumps | `dump()` output, collected here instead of in the page |
 | .env | Reading and editing its settings, with a backup of each change |
-| Commands | Artisan, Composer and the project's own tools |
+| Commands | Artisan, Composer and the project's own tools; for Laravel, Tinker |
 | Check | What is wrong with this project |
-| Tinker | Running PHP inside a Laravel app |
+| Queries | For Laravel: the database queries of each request, while you record |
+| Queue | For Laravel: jobs that wait, and jobs that failed |
 
 [See what a site does](debugging.md) covers most of them.
 

@@ -102,6 +102,36 @@ describe("a copy's words and figures", () => {
 });
 
 describe("the Migrate page", () => {
+  it("stops when asked, after saying what stays, and shows how each database ended", async () => {
+    answers["jobs.list"] = () => [{ ...record(), stoppable: true, events: undefined }];
+    answers["jobs.get"] = () => ({ ...record([item("shop", "verified", { tables: 3, rows: 7 }), item("blog", "loading"), item("crm", "waiting")]), stoppable: true });
+    answers["jobs.stop"] = () => ({ stopped: true });
+    shell(<MigratePage go={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Stop…" }));
+    expect(screen.getByText(/^What is copied stays\. What there is of blog is taken away again\. The databases that wait aren't begun\. .* is as it was\.$/)).toBeTruthy();
+    expect(asked.some((a) => a.key === "jobs.stop")).toBe(false);
+    await userEvent.click(screen.getByRole("button", { name: "Stop" }));
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.stop")?.args).toEqual({ job: 5 }));
+    expect(screen.getByRole<HTMLButtonElement>("button", { name: "Stopping…" }).disabled).toBe(true);
+  });
+
+  it("says what to do about a container that can't be reached, and nothing about one that can", async () => {
+    const container = { in: "Docker", kind: "postgres", image: "postgres:17", running: true, port: null };
+    answers["migrate.scan"] = () => ({
+      servers: [{ kind: "mysql", port: 3307, version: "8.4.2", program: "the container \"shop-db\" (Docker)", attached: null }],
+      dbngin: [],
+      dbngin_error: null,
+      containers: [{ ...container, name: "shop-db", kind: "mysql", port: 3307 }, { ...container, name: "hidden" }, { ...container, name: "old", in: "Podman", running: false }],
+      stopped: [],
+      tools: [],
+    });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("the container \"shop-db\" (Docker)")).toBeTruthy();
+    expect(screen.queryByText("shop-db")).toBeNull();
+    expect(screen.getByText("Publish its port on this PC")).toBeTruthy();
+    expect(screen.getByText("Start it in Podman")).toBeTruthy();
+  });
+
   it("finds a copy started before the page was opened, follows it, and says how each database ended", async () => {
     answers["jobs.list"] = () => [{ ...record(), events: undefined }];
     answers["jobs.get"] = () => record([item("shop", "waiting"), item("blog", "waiting"), item("crm", "waiting"), item("shop", "verified", { tables: 3, rows: 7 }), item("blog", "loading")]);

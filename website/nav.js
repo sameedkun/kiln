@@ -43,6 +43,7 @@ export default [
       ["ai-assistants", "AI assistants"],
       ["sharing", "Share a site"],
       ["debugging", "See what a site does"],
+      ["queries", "Find slow queries"],
     ],
   },
   {

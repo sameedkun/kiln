@@ -207,16 +207,38 @@ impl WebConfig {
         let upstreams = site
             .php_pool
             .as_ref()
-            .and_then(|id| self.php_pools.get(id))
+            .and_then(|id| {
+                // Without recording workers, the version's others: never the files as they are.
+                self.php_pools
+                    .get(id)
+                    .filter(|upstreams| !upstreams.is_empty())
+                    .or_else(|| self.php_pools.get(version_of(id)))
+            })
             .filter(|upstreams| !upstreams.is_empty());
         // Requests asking for Xdebug go to the PHP's debug worker, if it runs (ADR 0061).
         let debug = site
             .php_pool
             .as_ref()
-            .and_then(|id| self.php_pools.get(&format!("{id}{DEBUG_POOL_SUFFIX}")))
+            .and_then(|id| {
+                self.php_pools
+                    .get(&format!("{}{DEBUG_POOL_SUFFIX}", version_of(id)))
+            })
             .filter(|upstreams| !upstreams.is_empty());
         match upstreams {
-            Some(upstreams) => Handler::php(&site.root, upstreams, debug.map(Vec::as_slice)),
+            Some(upstreams) => {
+                // The recorder names its file by it, not by what a visitor calls the site (ADR 0105).
+                let recorded = site
+                    .php_pool
+                    .as_ref()
+                    .is_some_and(|id| id.ends_with(RECORD_POOL_SUFFIX));
+                let env = recorded.then(|| (RECORD_SITE_ENV, site.host.to_string()));
+                Handler::php(
+                    &site.root,
+                    upstreams,
+                    debug.map(Vec::as_slice),
+                    env.into_iter().collect(),
+                )
+            }
             None => Handler::files(&site.root),
         }
     }
@@ -706,6 +728,8 @@ struct MethodMatcher {
 struct FastCgiTransport {
     protocol: &'static str,
     split_path: Vec<&'static str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: BTreeMap<&'static str, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -721,6 +745,19 @@ pub const PHP_TRY_INTERVAL: Duration = Duration::from_millis(50);
 ///
 /// [ADR 0061]: ../../../docs/adr/0061-xdebug.md
 pub const DEBUG_POOL_SUFFIX: &str = "+xdebug";
+
+/// The workers that record what a site's requests do are the pool `<version>+record` ([ADR 0105]).
+///
+/// [ADR 0105]: ../../../docs/adr/0105-queries-per-request.md
+pub const RECORD_POOL_SUFFIX: &str = "+record";
+
+/// What tells the recorder which site it is, set by the web server.
+const RECORD_SITE_ENV: &str = "KILN_SITE";
+
+/// The PHP version of a pool: `8.4.28` of `8.4.28+record`.
+fn version_of(pool: &str) -> &str {
+    pool.strip_suffix(RECORD_POOL_SUFFIX).unwrap_or(pool)
+}
 
 /// A `Cookie` header carrying an Xdebug trigger: `XDEBUG_SESSION` (browser extensions),
 /// `XDEBUG_TRIGGER`, or the profile and trace modes' `XDEBUG_PROFILE` and `XDEBUG_TRACE`
@@ -832,6 +869,7 @@ impl Handler {
         root: &Path,
         upstreams: &[SocketAddr],
         debug: Option<&[SocketAddr]>,
+        env: BTreeMap<&'static str, String>,
     ) -> Result<Self, ConfigError> {
         let mut routes = vec![
             Route::step(None, Self::Vars { root: utf8(root)? }),
@@ -899,10 +937,10 @@ impl Handler {
             });
             routes.push(Route::step_any(
                 std::iter::once(cookie).chain(queries).collect(),
-                Self::fastcgi(debug),
+                Self::fastcgi(debug, BTreeMap::new()),
             ));
         }
-        routes.push(Route::step(Some(php()), Self::fastcgi(upstreams)));
+        routes.push(Route::step(Some(php()), Self::fastcgi(upstreams, env)));
         routes.push(Route::step(
             None,
             Self::FileServer {
@@ -914,7 +952,7 @@ impl Handler {
     }
 
     /// PHP through `FastCGI` to `upstreams`, as Caddy's `php_fastcgi` does.
-    fn fastcgi(upstreams: &[SocketAddr]) -> Self {
+    fn fastcgi(upstreams: &[SocketAddr], env: BTreeMap<&'static str, String>) -> Self {
         let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         Self::ReverseProxy {
             load_balancing: LoadBalancing {
@@ -930,6 +968,7 @@ impl Handler {
             transport: FastCgiTransport {
                 protocol: "fastcgi",
                 split_path: vec![".php"],
+                env,
             },
             upstreams: upstreams
                 .iter()
@@ -1328,6 +1367,46 @@ mod tests {
         let handler = &site_route["handle"][0];
         assert_eq!(handler["handler"], "subroute");
         handler["routes"].as_array().unwrap()
+    }
+
+    #[test]
+    fn a_recorded_site_has_workers_of_its_own_and_never_serves_its_files_instead() {
+        let mut config = with_php(vec![site("blog", false), site("shop", false)]);
+        let version = config.sites[0].php_pool.clone().unwrap();
+        let pool = format!("{version}{RECORD_POOL_SUFFIX}");
+        config.sites[1].php_pool = Some(pool.clone());
+        let ports = |config: &WebConfig, n: usize| {
+            let value = json(config);
+            let steps = php_steps(&servers(&value)[HTTP_SERVER]["routes"][n]).clone();
+            let last = steps
+                .iter()
+                .rposition(|s| s["handle"][0]["handler"] == "reverse_proxy");
+            last.map(|at| steps[at]["handle"][0]["upstreams"].clone())
+        };
+        let plain = ports(&config, 0).expect("PHP");
+        // Not running, or not yet: PHP's other workers, never its source as text.
+        assert_eq!(ports(&config, 1), Some(plain.clone()));
+        config
+            .php_pools
+            .insert(pool, vec!["127.0.0.1:9301".parse().unwrap()]);
+        assert_eq!(ports(&config, 0), Some(plain));
+        assert_eq!(
+            ports(&config, 1),
+            Some(serde_json::json!([{"dial": "127.0.0.1:9301"}]))
+        );
+        // Kiln's name for it reaches the recorder; other sites get nothing new.
+        let text = json(&config).to_string();
+        assert!(
+            text.contains(r#""env":{"KILN_SITE":"shop.test"}"#),
+            "{text}"
+        );
+        assert!(!text.contains(r#""KILN_SITE":"blog.test""#));
+        // Xdebug's worker is the version's, for a recorded site too.
+        config.php_pools.insert(
+            format!("{version}{DEBUG_POOL_SUFFIX}"),
+            vec!["127.0.0.1:9201".parse().unwrap()],
+        );
+        assert!(json(&config).to_string().matches("127.0.0.1:9201").count() >= 2);
     }
 
     #[test]

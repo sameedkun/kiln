@@ -279,6 +279,84 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
 }
 
+/// What the app does with Stop (ADR 0109), at each of a copy's steps: what was being made is taken
+/// away, what is whole stays, and what comes after isn't begun.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
+    use std::io::{BufRead as _, BufReader, Write as _};
+    use std::process::{Command, Stdio};
+
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    // Some 100 MB, so that each step takes a while.
+    server.sql(
+        "CREATE DATABASE a_small; CREATE TABLE a_small.t (id INT); INSERT INTO a_small.t VALUES (1);
+         CREATE DATABASE big; CREATE TABLE big.t (id INT PRIMARY KEY AUTO_INCREMENT, v LONGTEXT);
+         INSERT INTO big.t (v) VALUES (REPEAT('kiln ', 160000)), (REPEAT('kiln ', 160000));
+         INSERT INTO big.t (v) SELECT v FROM big.t; INSERT INTO big.t (v) SELECT v FROM big.t;
+         INSERT INTO big.t (v) SELECT v FROM big.t; INSERT INTO big.t (v) SELECT v FROM big.t;
+         INSERT INTO big.t (v) SELECT v FROM big.t; INSERT INTO big.t (v) SELECT v FROM big.t;
+         CREATE DATABASE later; CREATE TABLE later.t (id INT);",
+    );
+    for step in ["reading", "loading", "checking"] {
+        let mut copy = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args([
+                "--json",
+                "--confirmed",
+                "migrate",
+                "databases",
+                "theirs",
+                "mysql-9.7",
+            ])
+            .env("APPDATA", server.root().join("Roaming"))
+            .env("LOCALAPPDATA", server.root().join("Local"))
+            .env("KILN_STOP_ON_STDIN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = copy.stdin.take();
+        let mut last = serde_json::Value::Null;
+        for line in BufReader::new(copy.stdout.take().unwrap()).lines() {
+            let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
+            let item = &event["item"];
+            if item["database"] == "big" && item["state"] == step {
+                input.take().unwrap().write_all(b"\n").unwrap();
+            }
+            last = event;
+        }
+        assert!(!copy.wait().unwrap().success(), "{step}: {last}");
+        assert!(
+            last["message"].as_str().unwrap().contains("as you asked"),
+            "{last}"
+        );
+        let state = |name: &str| {
+            let all = last["data"]["databases"].as_array().unwrap();
+            let one = all.iter().find(|d| d["database"] == name).unwrap();
+            one["state"].as_str().unwrap().to_owned()
+        };
+        assert_eq!(state("a_small"), "verified");
+        assert_eq!(state("later"), "skipped", "{step}");
+        let there = server.kilns_sql("SHOW DATABASES");
+        // Loaded whole, it stays, and says that it wasn't compared.
+        let whole = step == "checking";
+        assert_eq!(
+            state("big"),
+            if whole { "copied" } else { "failed" },
+            "{last}"
+        );
+        assert_eq!(there.contains("big"), whole, "{step}: {there}");
+        assert!(!there.contains("later"), "{step}: {there}");
+        let left: Vec<_> = std::fs::read_dir(server.root().join(r"Local\Kiln\migrations"))
+            .unwrap()
+            .map(|f| f.unwrap().file_name())
+            .collect();
+        assert_eq!(left.len(), usize::from(whole), "{step}: {left:?}");
+        server.kilns_sql("DROP DATABASE a_small; DROP DATABASE IF EXISTS big;");
+        assert_eq!(server.sql("SELECT COUNT(*) FROM big.t"), "128");
+    }
+}
+
 /// A dump names its own database in one place: where a trigger was made under another
 /// collation than the database has now. Loaded under another name, that must not reach the
 /// database that has the first one (I-123).

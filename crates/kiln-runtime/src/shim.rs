@@ -242,11 +242,7 @@ fn run_inner(tool: Tool, args: Vec<OsString>) -> Result<i32, String> {
         eprintln!(
             "kiln {}: this site {} PHP {}, which isn't installed; using {} instead",
             tool.name(),
-            if here.php.from_project {
-                "asks (in kiln.toml) for"
-            } else {
-                "is pinned to"
-            },
+            here.php.asked_by.unwrap_or(crate::Asked::Pin).words(),
             here.php.pinned.as_deref().unwrap_or("?"),
             here.php.php.as_ref().map_or("none", |p| p.version.as_str())
         );
@@ -353,7 +349,7 @@ mod tests {
                     sha256: String::new(),
                 }),
                 pinned: None,
-                from_project: false,
+                asked_by: None,
                 fell_back: false,
             },
         }

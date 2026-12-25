@@ -13,7 +13,8 @@ been tried yet, so look at the result before you rely on it.
 Start the old server in its own app. In Kiln, open **Services → Add a service → Move databases in…** (it is also in
 Settings, and in the set-up's Projects step).
 
-1. **Find.** Kiln lists the database servers running on this PC, and DBngin's stopped ones. Press
+1. **Find.** Kiln lists the database servers running on this PC, those in Docker and Podman by the
+   container's name, and what is stopped. Press
    **Connect…** beside yours and give its login. It is `root` (`postgres` for PostgreSQL) without a
    password, as these tools ship. If yours isn't listed, start it and press **Scan again**, or use
    **Add one by hand…** with its port.
@@ -21,7 +22,8 @@ Settings, and in the set-up's Projects step).
    that name, it asks for another one: it never replaces yours. To keep using the old server instead,
    choose **Leave them there** and wire your sites to it.
 3. **Look.** Kiln shows what will be copied, and what can't be and why. Nothing has been made yet.
-4. **Copy.** You can leave the page or close the window meanwhile; Services leads back to it. Keep both
+4. **Copy.** You can leave the page or close the window meanwhile; Services leads back to it. **Stop…** ends
+   it: what is copied stays, and the one it was on is taken away again. Keep both
    servers running.
 5. **Move your sites.** For each site that used a verified copy's original, **Point it at the copy…**
    shows the change to its `.env` and makes it. History can undo it.

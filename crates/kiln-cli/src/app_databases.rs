@@ -190,11 +190,27 @@ pub fn of(
     php: &PhpRecord,
     env: &[(String, String)],
 ) -> Result<Vec<Connection>, String> {
+    let line = ask(folder, php, ASK, env, "KILN-DATABASES:")?;
+    read_answer(&line).ok_or_else(|| "the app didn't say which databases it uses".into())
+}
+
+/// Runs `script` in the Laravel app in `folder`, and gives what it says after `mark`: whatever
+/// else the app prints isn't the answer.
+///
+/// # Errors
+/// The app doesn't start, with the last it said, or doesn't answer in time.
+pub fn ask(
+    folder: &Path,
+    php: &PhpRecord,
+    script: &str,
+    env: &[(String, String)],
+    mark: &str,
+) -> Result<String, String> {
     let mut command = Command::new(php.dir.join(kiln_php::PHP_EXE));
     command
         .args(["-d", "default_socket_timeout=4"])
         .args(["-d", "mysqlnd.net_read_timeout=4"])
-        .args(["-r", ASK])
+        .args(["-r", script])
         .current_dir(folder)
         .envs(env.iter().map(|(k, v)| (k, v)))
         .env("PATH", crate::new::path_with(&php.dir)?)
@@ -227,7 +243,7 @@ pub fn of(
         if began.elapsed() > PATIENCE {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("the app didn't say which databases it uses in time".into());
+            return Err("the app didn't answer in time".into());
         }
         std::thread::sleep(Duration::from_millis(30));
     }
@@ -235,7 +251,8 @@ pub fn of(
         out.join().unwrap_or_default(),
         err.join().unwrap_or_default(),
     );
-    read_answer(&out).ok_or_else(|| {
+    let answer = out.lines().find_map(|l| l.strip_prefix(mark));
+    answer.map(str::to_owned).ok_or_else(|| {
         let said: Vec<&str> = out
             .lines()
             .chain(err.lines())
@@ -248,10 +265,7 @@ pub fn of(
     })
 }
 
-fn read_answer(out: &str) -> Option<Vec<Connection>> {
-    let line = out
-        .lines()
-        .find_map(|l| l.strip_prefix("KILN-DATABASES:"))?;
+fn read_answer(line: &str) -> Option<Vec<Connection>> {
     let all = serde_json::from_str::<Value>(line).ok()?;
     // One that doesn't read is a connection nobody knows about: no answer at all.
     let all: Vec<Connection> = all
@@ -350,7 +364,7 @@ mod tests {
 
     #[test]
     fn an_answer_that_leaves_something_out_is_none() {
-        let line = |s: &str| format!("Deprecated: x\nKILN-DATABASES:{s}\n");
+        let line = str::to_owned;
         let good = r#"{"name":"mysql","default":true,"driver":"mysql","host":"h","port":1,"database":"d","state":"there"}"#;
         assert_eq!(read_answer(&line(&format!("[{good}]"))).unwrap().len(), 1);
         assert_eq!(

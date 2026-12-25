@@ -172,7 +172,9 @@ pub(crate) fn npm(project: &Path, steps: &[&[&str]]) -> bool {
             .args(args)
             .current_dir(project)
             .env("PATH", &path);
-        match crate::out::run_shown(&mut command) {
+        let ran = crate::lock::without_lock(|| crate::out::run_shown(&mut command))
+            .unwrap_or_else(|e| Err(std::io::Error::other(e)));
+        match ran {
             Ok(status) if status.success() => {}
             Ok(status) => {
                 say!(
@@ -306,6 +308,7 @@ pub fn new(
         .map_err(|e| format!("cannot use {}: {e}", parent.display()))?;
     let parent = crate::web::strip_verbatim(parent);
     let project = parent.join(&name);
+    let _mine = crate::lock::set_up_of(&project)?;
     if project.exists() {
         return Err(format!(
             "{} already exists; pick another name or folder",
@@ -402,7 +405,8 @@ pub(crate) fn composer(
         let _ = kiln_sys::win::survive_ctrl_c();
     }
     // Its output is shown; with --json, as notes (ADR 0053 §1).
-    crate::out::run_shown(&mut command).map_err(|e| format!("cannot run Composer: {e}"))
+    crate::lock::without_lock(|| crate::out::run_shown(&mut command))?
+        .map_err(|e| format!("cannot run Composer: {e}"))
 }
 
 /// Composer installed if Kiln has none yet, under the change lock: for a caller that runs
@@ -439,7 +443,7 @@ pub(crate) fn composer_command(
         php: SitePhp {
             php: Some(record.clone()),
             pinned: None,
-            from_project: false,
+            asked_by: None,
             fell_back: false,
         },
     };

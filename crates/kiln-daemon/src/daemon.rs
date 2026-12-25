@@ -328,6 +328,8 @@ impl Daemon {
         "updates.kiln",
         "updates.check_now",
         "requests.get",
+        "queries.get",
+        "queue.get",
         "services.databases",
         "git.branches",
         "services.snapshots",
@@ -884,6 +886,51 @@ impl Daemon {
         }
     }
 
+    /// `queries.get` (ADR 0105): what the requests to a site did, or one of them in full. Only a
+    /// site's name and a request's id reach the command line.
+    fn queries(&self, params: &Value) -> Result<Value, RpcError> {
+        let host = params["host"].as_str().unwrap_or_default();
+        let plain = !host.is_empty()
+            && !host.starts_with(['-', '.'])
+            && host
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-');
+        if !plain {
+            return Err(RpcError::kiln(format!("{host:?} isn't a site's name")));
+        }
+        match params["request"].as_str() {
+            None => self.read(&["queries", host]),
+            Some(id) if !id.is_empty() && id.chars().all(|c| c.is_ascii_hexdigit()) => {
+                self.read(&["queries", host, id])
+            }
+            Some(id) => Err(RpcError::kiln(format!("{id:?} isn't a request's id"))),
+        }
+    }
+
+    /// `queue.get` ([ADR 0107]): a Laravel site's queue and its failed jobs, or with `job` one of
+    /// those in full. Only a site's name and an id reach the command line.
+    ///
+    /// [ADR 0107]: ../../../docs/adr/0107-the-queue.md
+    fn queue(&self, params: &Value) -> Result<Value, RpcError> {
+        let plain = |s: &str, dot: bool| {
+            !s.is_empty()
+                && !s.starts_with(['-', '.'])
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || (dot && c == '.'))
+        };
+        let host = params["host"]
+            .as_str()
+            .ok_or_else(|| RpcError::kiln("params.host (a site) is missing"))?;
+        if !plain(host, true) {
+            return Err(RpcError::kiln(format!("{host:?} isn't a site's name")));
+        }
+        match params["job"].as_str() {
+            Some(id) if plain(id, false) => self.read(&["queue", "show", host, id]),
+            Some(id) => Err(RpcError::kiln(format!("{id:?} isn't a failed job's id"))),
+            None => self.read(&["queue", "show", host]),
+        }
+    }
+
     /// `git.branches` ([ADR 0075]): a site's branches and worktrees. Only a site's name
     /// reaches the command line.
     ///
@@ -1099,7 +1146,7 @@ impl Daemon {
             // A long one is told when it ends (ADR 0087 §1): the user has moved on meanwhile.
             if mode == Mode::Apply && began.elapsed() >= LONG_JOB {
                 let command = format!("kiln {}", args.join(" "));
-                let stopped = outcome.last["message"].as_str() == Some("stopped");
+                let stopped = stop.as_deref().is_some_and(jobs::Stop::was_stopped);
                 let (title, body) = if outcome.ok {
                     (format!("Done: {command}"), "It worked.".to_owned())
                 } else if stopped {
@@ -1274,6 +1321,8 @@ impl Handler for Daemon {
             }
             "logs.tail" => self.log_tail(params),
             "requests.get" => self.requests(params),
+            "queries.get" => self.queries(params),
+            "queue.get" => self.queue(params),
             "services.logs" => self.service_logs(params),
             "services.databases" => self.service_databases(params),
             "services.snapshots" => {
@@ -1301,7 +1350,7 @@ impl Handler for Daemon {
     }
 }
 
-/// `jobs.get`, and `jobs.stop` (ADR 0084 §4: only a `kiln run` job).
+/// `jobs.get`, and `jobs.stop` (ADR 0084 §4, 0109: `kiln run`, and a copy of databases).
 fn job_method(jobs: &Jobs, log: &Log, method: &str, params: &Value) -> Result<Value, RpcError> {
     let id = params["job"]
         .as_u64()

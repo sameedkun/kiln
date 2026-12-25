@@ -22,6 +22,8 @@ import { downLabel, mainPort, serviceState } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
+import { SiteQueries } from "./Queries";
+import { SiteQueue } from "./Queue";
 import { ReadState } from "./ReadState";
 import { framework, frameworkId, unlinkText } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
@@ -39,6 +41,8 @@ function phpWhy(site: Site): string {
   if (!php) return "No PHP: Kiln serves the files as they are.";
   if (!php.version) return "No PHP is installed yet: install one on the PHP page.";
   if (php.pinned && php.fell_back) return `It asks for ${php.pinned}, which isn't installed, so it uses the default.`;
+  if (php.pinned && php.asked_by === "composer.json") return `Its composer.json doesn't allow the default, so it uses ${php.pinned}.`;
+  if (php.pinned && php.asked_by && php.asked_by !== "pin") return `Its ${php.asked_by} asks for ${php.pinned}.`;
   if (php.pinned && php.from_project) return `Its kiln.toml asks for ${php.pinned}.`;
   if (php.pinned) return `Pinned to ${php.pinned} on this PC.`;
   return "The default: neither its kiln.toml nor this page picks another.";
@@ -137,12 +141,13 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
         tabs={[
           { id: "overview", label: "Overview" },
           { id: "requests", label: "Requests" },
+          ...(site.driver === "laravel" ? [{ id: "queries", label: "Queries" }] : []),
           { id: "logs", label: "Logs" },
           ...(site.app ? [] : [{ id: "dumps", label: "Dumps" }]),
+          ...(site.driver === "laravel" ? [{ id: "queue", label: "Queue" }] : []),
           { id: "env", label: ".env" },
           ...(site.php ? [{ id: "commands", label: "Commands" }] : []),
           { id: "check", label: "Check" },
-          ...(site.driver === "laravel" ? [{ id: "tinker", label: "Tinker" }] : []),
         ]}
         current={tab}
         onSelect={setTab}
@@ -151,12 +156,22 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       {site.php && (
         <div hidden={tab !== "commands"}>
           <SiteCommands site={site} />
+          {site.driver === "laravel" && (
+            <section aria-labelledby="tinker" className="mt-8 border-t border-line pt-5">
+              <h2 id="tinker" className="m-0 mb-3 text-sm font-semibold">
+                Tinker
+              </h2>
+              <SiteTinker site={site} />
+            </section>
+          )}
         </div>
       )}
       {tab === "commands" ? null : tab === "check" ? (
         <SiteCheck site={site} />
-      ) : tab === "tinker" ? (
-        <SiteTinker site={site} />
+      ) : tab === "queries" ? (
+        <SiteQueries site={site} />
+      ) : tab === "queue" ? (
+        <SiteQueue site={site} onWorker={() => setTab("overview")} />
       ) : tab === "env" ? (
         <SiteEnv site={site} />
       ) : tab === "requests" ? (
@@ -969,7 +984,7 @@ function SiteTinker({ site }: { site: Site }) {
       />
       <div className="mt-2 flex items-center gap-3">
         <Button variant="ink" disabled={!code.trim() || busy} onClick={go}>
-          {busy ? "Running…" : "Run"}
+          {busy ? "Running…" : "Run the code"}
         </Button>
         <span className="text-xs text-text-3">Ctrl+Enter runs it, with php artisan tinker and the site's PHP. It runs in your app: changes it makes are real.</span>
       </div>
