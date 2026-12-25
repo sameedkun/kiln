@@ -617,7 +617,7 @@ function SiteGit({ site, go }: { site: Site; go: (page: string) => void }) {
       {g.worktrees.map((w) => (
         <Row
           key={w.path}
-          columns="minmax(140px,1fr) minmax(160px,1.6fr) auto"
+          columns="minmax(140px,1fr) minmax(160px,1.6fr) auto auto"
           actions={
             w.branch && (
               <Button variant="quiet" size="sm" aria-label={`Remove the worktree of ${w.branch}`} onClick={() => setRemoving(w)}>

@@ -636,7 +636,19 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     "snapshots.settings": () => ({ auto: true, daily: false, keep: 10 }),
     "editor.get": () => ({ chosen: null, using: "code", found: [{ id: "code", name: "VS Code", exe: "code.exe" }], known: [{ id: "code", name: "VS Code" }] }),
     "ca.status": () => ({ intermediate_days_left: 300 }),
-    "git.branches": ({ host }) => ({ host, current: "main", branches: ["main"], dirty: false, worktrees: [], database: { on: "mysql-9.7", name: "shop" }, shared_only: null }),
+    "git.branches": ({ host }) => ({
+      host,
+      current: "main",
+      branches: ["main", "coupon-field", "fix/checkout"],
+      dirty: false,
+      // One with a database Kiln made for it, one that shares the site's.
+      worktrees: [
+        { path: "D:\\Code\\shopchan-coupon-field", branch: "coupon-field", host: `coupon-field.${host}`, database: { on: "mysql-9.7", name: "shop_coupon_field" } },
+        { path: "D:\\Code\\shopchan-fix-checkout", branch: "fix/checkout", host: `fix-checkout.${host}`, database: null },
+      ],
+      database: { on: "mysql-9.7", name: "shop" },
+      shared_only: null,
+    }),
     "requests.get": ({ host }) => ({
       log: `${DIR}\\logs\\access.log`,
       sites: [{ host, count: 42, failures: 1, median_ms: 18, p95_ms: 160, since: Date.now() / 1000 - 86_400, slowest: [], hours: Array.from({ length: 24 }, (_, i) => (i > 18 ? 6 : 0)), failing_hours: Array(24).fill(0), statuses: { "2xx": 40, "3xx": 1, "4xx": 0, "5xx": 1 } }],
