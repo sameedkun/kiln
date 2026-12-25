@@ -1294,6 +1294,124 @@ Check 'kiln php xdebug off: the debug worker is gone, the cookie gets the plain 
     if ($debug.Count) { throw "a debug worker is left:`n$($debug.CommandLine -join "`n")" }
 }
 
+Say '== Sites that serve themselves (ADR 0102)'
+# A page of a site over HTTPS, checked against Kiln's root only; its body also when it is a 503.
+function SecurePage($url) {
+    $uri = [Uri] $url
+    curl.exe -sS --max-time 60 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" `
+        --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
+}
+# The process listening on a port, whoever started it.
+function ListenerOn($port) { (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess }
+function AppOf($site) { ((& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.sites | Where-Object { $_.host -eq $site }).app }
+# Text as a program's files have it: no byte order mark, which go.mod may not have.
+function PlainFile($path, $text) { [IO.File]::WriteAllText($path, $text.Replace("`r`n", "`n")) }
+
+# Shows it, starts it, and checks it is served at its name, comes back when killed, and stops whole.
+function AppChecks($site, $folder, $command, $says) {
+    $out = Kiln link $site --path $folder --secure
+    Expect $command $out
+    Expect "kiln app start $site" $out
+    $url = [regex]::Match((Kiln sites), "https://$site\.test[^\s]*").Value
+    if (-not $url) { throw "no HTTPS URL in:`n$(Kiln sites)" }
+    # Nothing ran because the folder was linked, and its files aren't served.
+    Expect "$site.test isn't running" (SecurePage $url)
+    $source = SecurePage "$($url.TrimEnd('/'))/secret.txt"
+    if ($source -match 'not for visitors') { throw 'the project''s files are served' }
+    # Shown first: without a yes it stops at its question.
+    $shown = & $Kiln --json app start $site 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 3) { throw "exit code $LASTEXITCODE without a yes:`n$shown" }
+    $global:LASTEXITCODE = 0
+    Expect '"type":"preview"' $shown
+    if ((AppOf "$site.test").state -ne 'stopped') { throw 'it started without a yes' }
+
+    Expect "$site.test runs" (Kiln app start $site --yes)
+    $app = AppOf "$site.test"
+    if ($app.state -ne 'running') { throw "its state is $($app.state)" }
+    Expect $says (SecurePage $url)
+    $wide = Get-NetTCPConnection -State Listen -LocalPort $app.port | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' }
+    if ($wide) { throw "it listens on $($wide.LocalAddress)" }
+    $doctor = Kiln doctor $site
+    Expect '0 problem(s)' $doctor
+
+    # Killed, it is back with another process, at the same address.
+    $first = ListenerOn $app.port
+    Stop-Process -Id $first -Force
+    $deadline = (Get-Date).AddSeconds(60)
+    do { Start-Sleep -Milliseconds 500; $now = ListenerOn $app.port } until (($now -and $now -ne $first) -or (Get-Date) -gt $deadline)
+    if (-not $now -or $now -eq $first) { throw "it didn't come back:`n$(Kiln app logs $site)" }
+    Expect $says (SecurePage $url)
+    # What it printed at both starts.
+    $lines = @((Kiln app logs $site) -split "`n" | Where-Object { $_ -match 'up on' })
+    if ($lines.Count -lt 2) { throw "its log has $($lines.Count) start(s):`n$(Kiln app logs $site)" }
+
+    Kiln app stop $site | Out-Null
+    if (ListenerOn $app.port) { throw 'something still listens on its port after the stop' }
+    Expect "$site.test isn't running" (SecurePage $url)
+    # Agreed to: it starts again without a question. Its site goes, and it goes with it.
+    Kiln service start "app-$site" | Out-Null
+    $deadline = (Get-Date).AddSeconds(60)
+    while ((AppOf "$site.test").state -ne 'running' -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
+    Expect $says (SecurePage $url)
+    Expect "Stopped its app (app-$site) too" (Kiln unlink $site)
+    if (ListenerOn $app.port) { throw 'its app outlived its site' }
+    if ((Kiln service list) -match "app-$site") { throw 'its instance outlived its site' }
+}
+$apps = Join-Path $dir 'apps'
+if (Get-Command go -ErrorAction SilentlyContinue) {
+    Check 'a Go project: its command shown, then served at https://stock.test, back after a kill, its log read, gone with its site' {
+        $folder = Join-Path $apps 'stock'
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        PlainFile (Join-Path $folder 'secret.txt') 'not for visitors'
+        PlainFile (Join-Path $folder 'go.mod') "module stock`n`ngo 1.21`n"
+        PlainFile (Join-Path $folder 'main.go') @'
+package main
+
+import (
+	"fmt"
+	"net/http"
+	"os"
+)
+
+func main() {
+	http.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { fmt.Fprint(w, "stock, from Go") })
+	fmt.Println("up on", os.Getenv("PORT"))
+	panic(http.ListenAndServe("127.0.0.1:"+os.Getenv("PORT"), nil))
+}
+'@
+        AppChecks 'stock' $folder 'go run .' 'stock, from Go'
+    }
+} else { Say 'SKIP a Go project: this runner has no Go' }
+if (Get-Command python -ErrorAction SilentlyContinue) {
+    Check 'a Python project: recognised by its manage.py, run by its own .venv, served at https://ledger.test, back after a kill' {
+        $folder = Join-Path $apps 'ledger'
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        PlainFile (Join-Path $folder 'secret.txt') 'not for visitors'
+        # What Django's runserver does with its address, without installing Django.
+        PlainFile (Join-Path $folder 'manage.py') @'
+# Stands in for django.core.management.
+import http.server
+import sys
+
+
+class Page(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+        self.wfile.write(b"ledger, from Python")
+
+
+command, address = sys.argv[1:]
+assert command == "runserver"
+host, port = address.split(":")
+print("up on", port)
+http.server.ThreadingHTTPServer((host, int(port)), Page).serve_forever()
+'@
+        python -m venv --without-pip (Join-Path $folder '.venv')
+        AppChecks 'ledger' $folder '.venv/Scripts/python.exe manage.py runserver' 'ledger, from Python'
+    }
+} else { Say 'SKIP a Python project: this runner has no Python' }
+
 Say '== kilnd and services (ADR 0048)'
 Check 'services keep running through kiln web stop' {
     Kiln web stop | Out-Null
@@ -1718,6 +1836,27 @@ Check 'the services supervisor crashes: the daemon brings every service back' {
     }
     Expect 'Services restarted by the daemon: 1' $status
     Expect 'Services: 12 of 12 running' $status
+}
+if (Get-Command go -ErrorAction SilentlyContinue) {
+    Check 'a project''s app has a supervisor of its own (ADR 0102): killed, the daemon brings the app back, and the services never notice' {
+        $services = Get-Content "$env:LOCALAPPDATA\Kiln\services\supervisor\supervisor.pid" -TotalCount 1
+        Kiln link stock --path (Join-Path $apps 'stock') --secure | Out-Null
+        Kiln app start stock --yes | Out-Null
+        $app = AppOf 'stock.test'
+        $pidFile = "$env:LOCALAPPDATA\Kiln\processes\supervisor\supervisor.pid"
+        $owner = ListenerOn $app.port
+        Stop-Process -Id ([int](Get-Content $pidFile -TotalCount 1)) -Force
+        $deadline = (Get-Date).AddSeconds(90)
+        do { Start-Sleep -Seconds 1; $now = ListenerOn $app.port } until (($now -and $now -ne $owner) -or (Get-Date) -gt $deadline)
+        if (-not $now -or $now -eq $owner) {
+            Get-Content "$env:LOCALAPPDATA\Kiln\logs\kilnd.log" -Tail 12 -ErrorAction SilentlyContinue | ForEach-Object { Say "     kilnd: $_" }
+            throw 'the app is not back after 90 s'
+        }
+        if ((Get-Content "$env:LOCALAPPDATA\Kiln\services\supervisor\supervisor.pid" -TotalCount 1) -ne $services) { throw 'the services were restarted too' }
+        if ((MailTotal) -ne 2) { throw "Mailpit has $(MailTotal) message(s)" }
+        Kiln unlink stock | Out-Null
+        if (ListenerOn $app.port) { throw 'its app outlived its site' }
+    }
 }
 # A reboot, as far as a runner can have one: every process of Kiln's gone, the services'
 # supervisor leaving its PID file behind, then the daemon starting as it does at login.

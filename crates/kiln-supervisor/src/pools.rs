@@ -86,6 +86,11 @@ pub struct ProgramSpec {
     /// counts as started.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub also_listens: Vec<u16>,
+    /// A project's own app (ADR 0102), whose command may take minutes to build it and may end
+    /// at any time: every early end counts as a failure, with a longer pause before the next
+    /// try, and nothing it started stays behind.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub app: bool,
 }
 
 /// The workers for one PHP build.

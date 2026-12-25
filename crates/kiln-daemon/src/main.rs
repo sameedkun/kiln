@@ -106,10 +106,12 @@ fn main() -> ExitCode {
     std::thread::spawn(move || {
         let mut backoff = Backoff::default();
         let mut service_backoff = Backoff::default();
+        let mut app_backoff = Backoff::default();
         while_the_session_lasts(WATCH_EVERY, || {
             let now = Instant::now();
             watcher.watch(&mut backoff, now);
             watcher.watch_services(&mut service_backoff, now);
+            watcher.watch_apps(&mut app_backoff, now);
             watcher.check_ca(now);
             watcher.check_snapshots(now);
         });
@@ -119,8 +121,10 @@ fn main() -> ExitCode {
     let notifier = Arc::clone(&daemon);
     std::thread::spawn(move || {
         let mut watch = kiln_daemon::notify::Watch::default();
+        let mut app_watch = kiln_daemon::notify::Watch::default();
         while_the_session_lasts(Duration::from_secs(4), || {
             notifier.watch_notices(&mut watch, Instant::now());
+            notifier.watch_app_notices(&mut app_watch, Instant::now());
         });
     });
 

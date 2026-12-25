@@ -3,6 +3,7 @@
 //! - [`driver`]: a project's framework and document root (Laravel → `public/`, …).
 //! - [`resolve`]: links plus the subfolders of parked folders, with precedence rules, and the
 //!   settings and aliases each project's `kiln.toml` adds.
+//! - [`app`]: projects that serve themselves, and the command that runs each (ADR 0102).
 //! - [`manifest`]: `kiln.toml` itself.
 //! - [`herd`]: reading a Laravel Herd `herd.yml`, to migrate it.
 //!
@@ -12,12 +13,13 @@
 //! [ADR 0015]: ../../../docs/adr/0015-parked-folders-and-drivers.md
 //! [ADR 0027]: ../../../docs/adr/0027-project-config-kiln-toml.md
 
+pub mod app;
 pub mod driver;
 pub mod herd;
 pub mod manifest;
 pub mod resolve;
 
-pub use driver::{Driver, detect};
+pub use driver::{Driver, detect, detect_with_file};
 pub use manifest::Manifest;
 pub use resolve::{
     Link, Resolved, Site, Skipped, Source, add_domains, full_name, parked_parent, resolve,

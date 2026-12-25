@@ -870,15 +870,19 @@ fn unlink(hosts: &[String]) -> Result<(), String> {
     let _lock = crate::change_lock()?;
     let mut store = crate::web::open_store()?;
     let mut any = false;
+    let mut roots = Vec::new();
     for host in hosts {
+        roots.extend(store.site(host).map_err(|e| e.to_string())?.map(|s| s.root));
         any |= store.remove_site(host).map_err(|e| e.to_string())?;
         store.unisolate(host).map_err(|e| e.to_string())?;
         crate::domain::forget(&mut store, host)?;
     }
+    // One whose folder was deleted by hand may still have its app (ADR 0102).
+    let left = crate::site_app::leave(&mut store, |project| roots.iter().any(|r| r == project));
     if any {
         crate::web::apply_site_change(&store)?;
     }
-    Ok(())
+    left
 }
 
 /// What happens to the database Kiln made for a worktree, on a server, when the worktree goes.

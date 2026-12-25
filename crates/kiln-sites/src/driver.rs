@@ -20,6 +20,18 @@ pub enum Driver {
     PhpWeb,
     Php,
     Static,
+    // Projects that serve themselves (ADR 0102).
+    Go,
+    Rust,
+    Django,
+    FastApi,
+    Flask,
+    Next,
+    Nuxt,
+    Nest,
+    Express,
+    /// Another program, which the project's `kiln.toml` names.
+    App,
 }
 
 impl Driver {
@@ -36,13 +48,42 @@ impl Driver {
             Self::PhpWeb => "php-web",
             Self::Php => "php",
             Self::Static => "static",
+            Self::Go => "go",
+            Self::Rust => "rust",
+            Self::Django => "django",
+            Self::FastApi => "fastapi",
+            Self::Flask => "flask",
+            Self::Next => "next",
+            Self::Nuxt => "nuxt",
+            Self::Nest => "nest",
+            Self::Express => "express",
+            Self::App => "app",
         }
     }
 
-    /// Whether the site needs PHP (everything but [`Driver::Static`]).
+    /// Whether the project serves itself: Kiln runs its command and forwards to it, and never
+    /// serves its files (ADR 0102).
+    #[must_use]
+    pub fn is_app(self) -> bool {
+        matches!(
+            self,
+            Self::Go
+                | Self::Rust
+                | Self::Django
+                | Self::FastApi
+                | Self::Flask
+                | Self::Next
+                | Self::Nuxt
+                | Self::Nest
+                | Self::Express
+                | Self::App
+        )
+    }
+
+    /// Whether the site needs PHP: everything but files alone and what serves itself.
     #[must_use]
     pub fn uses_php(self) -> bool {
-        self != Self::Static
+        self != Self::Static && !self.is_app()
     }
 
     /// The document root inside `project`.
@@ -53,7 +94,7 @@ impl Driver {
             Self::Drupal | Self::Craft | Self::WordPressBedrock | Self::PhpWeb => {
                 project.join("web")
             }
-            Self::WordPress | Self::Php | Self::Static => project.to_path_buf(),
+            _ => project.to_path_buf(),
         }
     }
 }
@@ -72,13 +113,25 @@ const RULES: &[(Driver, &[&str])] = &[
     (Driver::Php, &["index.php"]),
 ];
 
-/// The first rule whose files all exist in `project`, else [`Driver::Static`].
+/// The first rule whose files all exist in `project`; else an app that serves itself, if it
+/// plainly is one; else [`Driver::Static`]. `[app]` in its `kiln.toml` isn't looked at here:
+/// see [`detect_with_file`].
 #[must_use]
 pub fn detect(project: &Path) -> Driver {
     RULES
         .iter()
         .find(|(_, files)| files.iter().all(|f| project.join(f).is_file()))
-        .map_or(Driver::Static, |(driver, _)| *driver)
+        .map(|(driver, _)| *driver)
+        .or_else(|| crate::app::recognise(project))
+        .unwrap_or(Driver::Static)
+}
+
+/// [`detect`], and what the project's `kiln.toml` makes of it: one with a command under `[app]`
+/// serves itself, whatever else it is.
+#[must_use]
+pub fn detect_with_file(project: &Path) -> Driver {
+    let manifest = crate::manifest::read(project).ok().flatten();
+    crate::app::driver_with(detect(project), manifest.as_ref())
 }
 
 #[cfg(test)]
@@ -147,14 +200,27 @@ mod tests {
     }
 
     #[test]
+    fn an_app_in_kiln_toml_makes_any_project_serve_itself() {
+        let dir = project(&["artisan", "public/index.php"]);
+        assert_eq!(detect_with_file(dir.path()), Driver::Laravel);
+        let toml = |text: &str| fs::write(dir.path().join("kiln.toml"), text).unwrap();
+        toml("[app]\ncommand = \"php artisan octane:start\"\n");
+        assert_eq!(detect_with_file(dir.path()), Driver::App);
+        // A port for an app that isn't one changes nothing.
+        toml("[app]\nport = 8080\n");
+        assert_eq!(detect_with_file(dir.path()), Driver::Laravel);
+    }
+
+    #[test]
     fn a_directory_named_like_a_marker_file_does_not_count() {
         let dir = project(&["artisan/readme.txt", "public/index.php"]);
         assert_eq!(detect(dir.path()), Driver::PhpPublic, "artisan is a folder");
     }
 
     #[test]
-    fn only_static_sites_skip_php() {
+    fn only_php_projects_use_php() {
         assert!(!Driver::Static.uses_php());
+        assert!(!Driver::Go.uses_php() && !Driver::App.uses_php());
         assert!(Driver::WordPress.uses_php());
         assert_eq!(Driver::WordPressBedrock.name(), "wordpress-bedrock");
     }

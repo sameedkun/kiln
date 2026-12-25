@@ -295,7 +295,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
   const apply = async () => {
     if (!ask) return;
     setAsk({ ...ask, phase: "applying" });
-    const end = await execute(ask.args);
+    const end = await execute([...ask.args, ...(ask.events.find((e) => e.type === "confirm")?.with ?? [])]);
     if (!end.ok) return setAsk({ ...ask, phase: "ready", error: end.error, failed: true });
     setAsk(null);
     answer(true);

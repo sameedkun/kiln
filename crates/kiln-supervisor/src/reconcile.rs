@@ -21,6 +21,13 @@ pub const STABLE_AFTER: Duration = Duration::from_secs(10);
 pub const MIN_BACKOFF: Duration = Duration::from_millis(250);
 pub const MAX_BACKOFF: Duration = Duration::from_secs(5);
 
+/// The same for a project's own app (ADR 0102). Its command builds it first, so a mistake in the
+/// code ends it after seconds, not at once, and a program that isn't a server ends well: without
+/// a pause either would be built and run again for ever.
+pub const APP_SETTLED: Duration = Duration::from_secs(60);
+pub const APP_MIN_BACKOFF: Duration = Duration::from_secs(1);
+pub const APP_MAX_BACKOFF: Duration = Duration::from_secs(15);
+
 /// Starts worker processes.
 pub trait Launcher {
     fn launch(&mut self, pool: &PoolSpec, worker: &WorkerSpec) -> io::Result<Box<dyn Worker>>;
@@ -31,6 +38,10 @@ pub trait Worker {
     /// `None` while running; `Some(true)` after a clean exit (php-cgi exits 0 when it reaches
     /// `PHP_FCGI_MAX_REQUESTS`), `Some(false)` after a failure or crash. Non-blocking.
     fn exit_status(&mut self) -> Option<bool>;
+    /// Its process ID, if it is a process of its own.
+    fn pid(&self) -> Option<u32> {
+        None
+    }
     /// Asks it to stop by itself, without waiting and without starting anything; whether it
     /// could be asked. [`Self::stop`] then waits for it.
     fn ask_to_stop(&mut self) -> bool {
@@ -80,6 +91,9 @@ pub struct WorkerState {
     pub up_for_ms: Option<u64>,
     /// Its last runs crashed quickly: it is restarted after a pause, again and again.
     pub failing: bool,
+    /// The process itself, while it is up: what it started can be told from the PC's others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pid: Option<u32>,
 }
 
 impl WorkerState {
@@ -99,6 +113,38 @@ struct Identity {
     fpm_config: Option<std::path::PathBuf>,
     program_spec: Option<crate::pools::ProgramSpec>,
     max_requests: u32,
+}
+
+impl Identity {
+    fn is_app(&self) -> bool {
+        self.program_spec.as_ref().is_some_and(|s| s.app)
+    }
+
+    /// How long one that failed has to be up to count as running again.
+    fn settled_after(&self) -> Duration {
+        if self.is_app() {
+            APP_SETTLED
+        } else {
+            STABLE_AFTER
+        }
+    }
+
+    /// The pause before the next start of one that ended after `up`, having waited `before`
+    /// the last time; none unless its end was a failure.
+    fn backoff(&self, clean: bool, up: Duration, before: Duration) -> Duration {
+        if self.is_app() {
+            return if up < APP_SETTLED {
+                (before * 2).clamp(APP_MIN_BACKOFF, APP_MAX_BACKOFF)
+            } else {
+                Duration::ZERO
+            };
+        }
+        if !clean && up < CRASH_WINDOW {
+            (before * 2).clamp(MIN_BACKOFF, MAX_BACKOFF)
+        } else {
+            Duration::ZERO
+        }
+    }
 }
 
 struct Slot {
@@ -146,12 +192,14 @@ impl<L: Launcher> Supervisor<L> {
             .map(|((pool, port), slot)| WorkerState {
                 pool: pool.clone(),
                 port: *port,
+                pid: slot.worker.as_ref().and_then(|w| w.pid()),
                 up: slot.worker.is_some(),
                 up_for_ms: slot.worker.as_ref().map(|_| {
                     u64::try_from(now.duration_since(slot.started).as_millis()).unwrap_or(u64::MAX)
                 }),
                 failing: slot.backoff > Duration::ZERO
-                    && !(slot.worker.is_some() && now.duration_since(slot.started) >= STABLE_AFTER),
+                    && !(slot.worker.is_some()
+                        && now.duration_since(slot.started) >= slot.identity.settled_after()),
             })
             .collect()
     }
@@ -205,13 +253,10 @@ impl<L: Launcher> Supervisor<L> {
                 slot.worker = None;
                 // Only a failed exit counts as a crash: a busy worker can legitimately reach its
                 // request limit within a second.
-                let crashed = !clean;
-                let quick = now.duration_since(slot.started) < CRASH_WINDOW;
-                slot.backoff = if crashed && quick {
-                    (slot.backoff * 2).clamp(MIN_BACKOFF, MAX_BACKOFF)
-                } else {
-                    Duration::ZERO
-                };
+                let up = now.duration_since(slot.started);
+                slot.backoff = slot.identity.backoff(clean, up, slot.backoff);
+                // A server of a project's never ends by itself.
+                let crashed = !clean || slot.identity.is_app();
                 slot.next_start = now + slot.backoff;
                 events.push(Event::Exited {
                     pool: key.0.clone(),
@@ -285,6 +330,59 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    /// A project's own app (ADR 0102): a build that fails after seconds, and a program that
+    /// ends well, are tried again ever more slowly, and called failing.
+    #[test]
+    fn an_app_that_keeps_ending_is_failing_however_it_ends() {
+        let app = Pools {
+            pools: vec![PoolSpec::program(
+                "app-shop".into(),
+                "go".into(),
+                0,
+                crate::pools::ProgramSpec {
+                    app: true,
+                    ..crate::pools::ProgramSpec::default()
+                },
+            )],
+        };
+        let world = Rc::new(RefCell::new(World::default()));
+        let mut supervisor = Supervisor::new(FakeLauncher(Rc::clone(&world)));
+        let mut now = Instant::now();
+        supervisor.reconcile(&app, now);
+        assert!(supervisor.states(now)[0].running());
+        for (clean, pause) in [
+            (false, 1),
+            (true, 2),
+            (false, 4),
+            (true, 8),
+            (false, 15),
+            (true, 15),
+        ] {
+            now += Duration::from_secs(20);
+            world.borrow_mut().exits.insert(0, Some(clean));
+            let events = supervisor.reconcile(&app, now);
+            assert_eq!(
+                events,
+                [Event::Exited {
+                    pool: "app-shop".into(),
+                    port: 0,
+                    crashed: true,
+                    retry_in: Duration::from_secs(pause),
+                }]
+            );
+            assert!(supervisor.states(now)[0].failing);
+            now += Duration::from_secs(pause);
+            supervisor.reconcile(&app, now);
+            assert!(supervisor.states(now)[0].failing, "only tried again");
+        }
+        // Up for a while: running, and killed then, it is back at once.
+        now += APP_SETTLED;
+        assert!(supervisor.states(now)[0].running());
+        world.borrow_mut().exits.insert(0, Some(false));
+        let events = supervisor.reconcile(&app, now);
+        assert!(matches!(events[1], Event::Started { .. }), "{events:?}");
+    }
 
     /// Shared view of the fake processes, so tests can make them exit.
     #[derive(Default)]

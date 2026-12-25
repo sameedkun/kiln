@@ -158,7 +158,7 @@ fn all_tools() -> Vec<Tool> {
         tool(
             "kiln_sites",
             READ,
-            "Kiln's sites: address, PHP and Node versions, HTTPS, project folder and framework.",
+            "Kiln's sites: address, PHP and Node versions, HTTPS, project folder and framework. A site with `app` serves itself (Go, Rust, Python, Node): its command, port and state are there, and its output is the log service:<instance>.",
             json!({}),
             &[],
         ),
@@ -650,7 +650,7 @@ impl Session {
 
 fn instructions(allowed: Allowed) -> String {
     let mut text = format!(
-        "Kiln runs this PC's local PHP sites (name.test) and their services. {}. The user sets this with `kiln mcp access read|isolate|change`; what you change is recorded.",
+        "Kiln runs this PC's local sites (name.test: PHP, and Go, Rust, Python and Node apps) and their services. {}. The user sets this with `kiln mcp access read|isolate|change`; what you change is recorded.",
         allowed.words()
     );
     if allowed.access >= Access::Isolate {

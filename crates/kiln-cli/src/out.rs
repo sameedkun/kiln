@@ -107,11 +107,27 @@ pub fn progress(label: &str, done: u64, total: Option<u64>) {
     event(&json!({"type": "progress", "label": label, "done": done, "total": total}));
 }
 
+/// Whether the caller has already answered yes (`--confirmed`).
+#[must_use]
+pub fn confirmed() -> bool {
+    CONFIRMED.load(Ordering::SeqCst)
+}
+
 /// The answer to a confirmation in JSON mode: never from the terminal. Yes only with
 /// `--confirmed`; otherwise the decline is recorded, and the command ends with
 /// `needs_confirmation`.
 pub fn confirm(question: &str) -> bool {
-    event(&json!({"type": "confirm", "question": question}));
+    ask(&json!({"type": "confirm", "question": question}))
+}
+
+/// The same, for a yes that must be to what was shown: the caller adds the words in `with` to the
+/// command it runs with `--confirmed`.
+pub fn confirm_with(question: &str, with: &[&str]) -> bool {
+    ask(&json!({"type": "confirm", "question": question, "with": with}))
+}
+
+fn ask(question: &Value) -> bool {
+    event(question);
     if CONFIRMED.load(Ordering::SeqCst) {
         true
     } else {

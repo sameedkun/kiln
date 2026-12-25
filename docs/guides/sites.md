@@ -90,7 +90,8 @@ kiln proxy app 5173
 It is now at `http://app.test`. Live reload works through it. Add `--secure` for HTTPS. Only servers on
 this PC can be used. `kiln unproxy app` removes the name. In the app: **Proxy to a port…**.
 
-Kiln doesn't start that server or keep it running.
+Kiln doesn't start that server or keep it running. For a project's own Go, Rust, Python or Node app it can:
+see [Go, Rust, Python and Node apps](other-languages.md).
 
 ## More names for a site
 

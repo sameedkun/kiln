@@ -18,6 +18,7 @@ export default [
       ["https-and-names", "HTTPS and names"],
       ["php", "PHP"],
       ["node", "Node"],
+      ["other-languages", "Go, Rust and Python"],
       ["dev-processes", "Workers, Vite and Stripe"],
     ],
   },

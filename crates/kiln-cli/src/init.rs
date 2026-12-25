@@ -364,6 +364,12 @@ pub fn init(options: &Options) -> Result<(), String> {
         .iter()
         .any(|f| dir.join(f).is_file())
         || dir.join("public").is_dir();
+    if !is_project && kiln_sites::detect_with_file(&dir).is_app() {
+        return Err(format!(
+            "{} serves itself, and `kiln init` sets PHP projects up: `kiln link` it, then `kiln app start` its site",
+            dir.display()
+        ));
+    }
     if !is_project {
         return Err(format!(
             "{} doesn't look like a PHP project (no composer.json, artisan, index.php or public folder)",

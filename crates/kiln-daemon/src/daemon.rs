@@ -440,7 +440,22 @@ impl Daemon {
                 }
             }
         }
-        if let Ok(supervisor) = self.services_supervisor() {
+        self.watch_programs(self.services_supervisor(), watch, now);
+    }
+
+    /// The same for projects' own apps, of whose supervisor `watch` is a memory of its own.
+    pub fn watch_app_notices(&self, watch: &mut crate::notify::Watch, now: Instant) {
+        self.watch_programs(self.apps_supervisor(), watch, now);
+    }
+
+    /// Tells of a supervisor's programs that failed, and that they came or went.
+    fn watch_programs(
+        &self,
+        supervisor: io::Result<kiln_supervisor::SupervisorHandle>,
+        watch: &mut crate::notify::Watch,
+        now: Instant,
+    ) {
+        if let Ok(supervisor) = supervisor {
             if supervisor
                 .workers()
                 .ok()
@@ -663,6 +678,28 @@ impl Daemon {
         ))
     }
 
+    /// The supervisor of projects' own apps (ADR 0102).
+    fn apps_supervisor(&self) -> io::Result<kiln_supervisor::SupervisorHandle> {
+        Ok(kiln_supervisor::SupervisorHandle::for_programs(
+            kiln_supervisor::handle::default_exe()?,
+            self.paths.local.join("processes").join("supervisor"),
+            "apps",
+            Duration::from_secs(10),
+        ))
+    }
+
+    /// [`Self::watch_services`] for projects' own apps, which run by themselves: `kiln app resume`.
+    pub fn watch_apps(&self, backoff: &mut Backoff, now: Instant) {
+        let state = self.apps_supervisor().and_then(|s| s.status());
+        self.repair(
+            "apps",
+            state.map_err(|e| e.to_string()),
+            &["app", "resume"],
+            backoff,
+            now,
+        );
+    }
+
     /// The services supervisor's state ([ADR 0048] §1).
     ///
     /// [ADR 0048]: ../../../docs/adr/0048-kilnd-and-services.md
@@ -676,11 +713,29 @@ impl Daemon {
     /// reboot), `kiln services resume` brings back what was running. One that was stopped
     /// through Kiln, or never started, stays as it is.
     pub fn watch_services(&self, backoff: &mut Backoff, now: Instant) {
-        let state = match self.services_state() {
+        self.repair(
+            "services",
+            self.services_state(),
+            &["services", "resume"],
+            backoff,
+            now,
+        );
+    }
+
+    /// Runs `args` when the supervisor of `what` exited on its own, with longer and longer waits.
+    fn repair(
+        &self,
+        what: &str,
+        state: Result<ProcStatus, String>,
+        args: &[&str],
+        backoff: &mut Backoff,
+        now: Instant,
+    ) {
+        let state = match state {
             Ok(state) => state,
             Err(e) => {
                 self.log.line(&format!(
-                    "watchdog: cannot read the services supervisor's state: {e}"
+                    "watchdog: cannot read the {what} supervisor's state: {e}"
                 ));
                 return;
             }
@@ -693,15 +748,17 @@ impl Daemon {
             return;
         }
         self.log.line(&format!(
-            "watchdog: the services supervisor exited on its own ({state:?}); running `kiln services resume` (attempt {})",
+            "watchdog: the {what} supervisor exited on its own ({state:?}); running `kiln {}` (attempt {})",
+            args.join(" "),
             backoff.attempts()
         ));
-        let args = &["services", "resume"];
         let record = self.run_and_record(args);
-        self.service_repairs
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .push(record.clone());
+        if what == "services" {
+            self.service_repairs
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push(record.clone());
+        }
         self.events.publish("services.repaired", record);
         self.state_changed(args);
     }

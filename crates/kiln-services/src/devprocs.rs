@@ -4,6 +4,10 @@
 //!
 //! [ADR 0047]: ../../../docs/adr/0047-reverb.md
 //! [ADR 0060]: ../../../docs/adr/0060-dev-processes.md
+//!
+//! And the app of a project that serves itself ([ADR 0102]).
+//!
+//! [ADR 0102]: ../../../docs/adr/0102-sites-that-serve-themselves.md
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -418,6 +422,77 @@ impl ServiceProvider for Dumps {
                 format!("127.0.0.1:{}", dumps_port(ports)),
             ),
         ]
+    }
+}
+
+/// The app of a project that serves itself ([ADR 0102]): a Go, Rust, Python or Node server,
+/// run by the command the user agreed to. That command, and so how it starts, is `kiln-cli`'s;
+/// here is what it shares with the other processes: a name, a port, a folder for its log.
+///
+/// [ADR 0102]: ../../../docs/adr/0102-sites-that-serve-themselves.md
+#[derive(Debug)]
+pub struct App;
+
+/// Its port's role.
+pub const APP_PORT: &str = "app";
+
+const APP_PORTS: &[PortRole] = &[PortRole {
+    role: APP_PORT,
+    // Nobody's usual port: 3000 and 8000 stay free for what is started by hand.
+    usual: 7300,
+    what: "what the site's name leads to",
+}];
+
+impl ServiceProvider for App {
+    fn kind(&self) -> &'static str {
+        "app"
+    }
+
+    fn display_name(&self) -> &'static str {
+        "App"
+    }
+
+    fn license(&self) -> &'static str {
+        "the project's own"
+    }
+
+    fn ports(&self) -> &'static [PortRole] {
+        APP_PORTS
+    }
+
+    fn releases(&self) -> &'static [Release] {
+        &[]
+    }
+
+    fn executable_name(&self) -> &'static str {
+        "app"
+    }
+
+    fn runs_in_project(&self) -> bool {
+        true
+    }
+
+    fn runtime(&self) -> Runtime {
+        Runtime::Project
+    }
+
+    fn project_version(&self, project: &Path) -> Result<String, String> {
+        Err(format!(
+            "`kiln app start` runs {}'s own app, after showing its command",
+            project.display()
+        ))
+    }
+
+    fn init_data(&self, dirs: &InstanceDirs, _ports: &BTreeMap<String, u16>) -> Result<(), String> {
+        log_folder(dirs)
+    }
+
+    /// Not used: see [`App`].
+    fn launch(&self, dirs: &InstanceDirs, _ports: &BTreeMap<String, u16>) -> Launch {
+        Launch {
+            program: dirs.bin.join("app"),
+            ..Launch::default()
+        }
     }
 }
 

@@ -247,6 +247,9 @@ pub enum Runtime {
     Node,
     /// Its own pinned program, downloaded like a service's (the Stripe CLI, ADR 0073).
     Own,
+    /// Whatever the project's own command names (ADR 0102): only `kiln app start` adds one, once
+    /// the user has agreed to that command.
+    Project,
 }
 
 /// One kind of service ([ADR 0035] §2). Implementations are compiled in and pass the
@@ -515,7 +518,7 @@ pub trait ServiceProvider: Sync {
 /// Every provider Kiln has.
 #[must_use]
 pub fn providers() -> &'static [&'static dyn ServiceProvider] {
-    static PROVIDERS: [&dyn ServiceProvider; 18] = [
+    static PROVIDERS: [&dyn ServiceProvider; 19] = [
         &mailpit::Mailpit,
         &mysql::MYSQL,
         &mysql::MARIADB,
@@ -532,10 +535,20 @@ pub fn providers() -> &'static [&'static dyn ServiceProvider] {
         &devprocs::Scheduler,
         &devprocs::Vite,
         &devprocs::Dumps,
+        &devprocs::App,
         &stripe::Stripe,
         &tunnel::Tunnel,
     ];
     &PROVIDERS
+}
+
+/// The kinds `kiln service add` takes: every one but a project's own app, which `kiln app start`
+/// adds.
+pub fn addable() -> impl Iterator<Item = &'static dyn ServiceProvider> {
+    providers()
+        .iter()
+        .copied()
+        .filter(|p| p.runtime() != Runtime::Project)
 }
 
 /// The provider of `kind`.
@@ -783,25 +796,34 @@ mod contract {
             Runtime::Php => "/k/php/php",
             Runtime::Node => "/k/node/node",
             Runtime::Own => "/k/services/bin/own/kiln-own",
+            Runtime::Project => "/k/project/own",
         })
     }
 
     #[test]
+    #[allow(clippy::too_many_lines)] // one look at each launch
     fn instances_listen_on_loopback_and_stay_in_their_folders() {
         let services = Path::new("/k/services");
-        for provider in providers() {
+        // How a project's own app starts and where it listens is for its command to say, which
+        // the user agrees to: it has no launch here to look at.
+        let app = provider("app").unwrap();
+        assert_eq!(
+            app.project_launch(Path::new("/k/project"), Path::new("x"), &sample_ports(app)),
+            None
+        );
+        for provider in addable() {
             let dirs = InstanceDirs::new(services, provider.kind(), "1.0", "x-1");
             // A service that runs in a project runs the PHP or Node it's given, in the project.
             let project = Path::new("/k/project");
-            let runtime = sample_runtime(*provider);
+            let runtime = sample_runtime(provider);
             let (launch, home) = if provider.runs_in_project() {
                 let launch = provider
-                    .project_launch(project, runtime, &sample_ports(*provider))
+                    .project_launch(project, runtime, &sample_ports(provider))
                     .expect("a project service has a project launch");
                 assert_eq!(launch.program, runtime, "{}", provider.kind());
                 (launch, project)
             } else {
-                let launch = provider.launch(&dirs, &sample_ports(*provider));
+                let launch = provider.launch(&dirs, &sample_ports(provider));
                 assert!(launch.program.starts_with(&dirs.bin), "{launch:?}");
                 (launch, services)
             };
@@ -844,7 +866,7 @@ mod contract {
             // A config file listens on loopback only too ([ADR 0038] §3): MySQL's
             // `bind-address` or PostgreSQL's `listen_addresses`.
             let config = provider
-                .config(&dirs, &sample_ports(*provider))
+                .config(&dirs, &sample_ports(provider))
                 .unwrap_or_default();
             let mut listens = false;
             for line in config.lines() {
@@ -873,7 +895,7 @@ mod contract {
                 provider.kind()
             );
             // Every port it was given appears in its command line or its config.
-            for port in sample_ports(*provider).values() {
+            for port in sample_ports(provider).values() {
                 let in_args = launch
                     .args
                     .iter()

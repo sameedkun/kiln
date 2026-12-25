@@ -14,6 +14,7 @@ This page says which matter most, and what is open. It doesn't repeat them.
 | What does a project say about itself? | [0027](../adr/0027-project-config-kiln-toml.md) |
 | When is data deleted? | [0049](../adr/0049-data-safety.md), [0086](../adr/0086-automatic-snapshots.md) |
 | How are databases copied? | [0097](../adr/0097-copying-databases.md) |
+| When does Kiln run a project's own command? | [0102](../adr/0102-sites-that-serve-themselves.md) |
 
 ## Settled in this round
 
@@ -29,6 +30,6 @@ This page says which matter most, and what is open. It doesn't repeat them.
 
 - **The state database and older versions.** A newer Kiln changes its format when it first opens it,
   and older ones then refuse it. A copy beside it first would be a way back.
-- **Languages.** The smallest seam seems to be a description of a toolchain (its tools, version files,
-  how it is found and installed), with Node moved onto it first, and a site type for "an app that serves
-  itself", from the dev processes and proxies Kiln has. PHP's own handling stays.
+- **Toolchains.** Sites that serve themselves use the PC's own ([0102](../adr/0102-sites-that-serve-themselves.md)).
+  If Kiln is to install one besides PHP and Node, the smallest seam seems to be a description of a
+  toolchain (its tools, version files, how it is found and installed), with Node moved onto it first.

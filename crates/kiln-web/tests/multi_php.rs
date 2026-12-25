@@ -110,6 +110,7 @@ fn each_site_runs_on_its_own_php_version() {
         secure: false,
         php_pool: Some(version(php)),
         proxy: None,
+        app: false,
     };
     let config = WebConfig {
         http_port,

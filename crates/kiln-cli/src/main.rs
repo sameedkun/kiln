@@ -49,10 +49,12 @@ mod service;
 mod service_update;
 mod services_up;
 mod share;
+mod site_app;
 mod site_doctor;
 mod snapshot;
 mod tinker;
 mod tool;
+mod toolchain;
 mod uninstall;
 mod updates;
 mod web;
@@ -418,7 +420,8 @@ enum Command {
         #[command(subcommand)]
         action: ServicesAction,
     },
-    /// Kiln's desktop app (Windows): start it in the tray when you sign in.
+    /// A site that serves itself (Go, Rust, Python, Node): start, stop and read its app. And
+    /// `enable`/`disable`: Kiln's own desktop app when you sign in.
     App {
         #[command(subcommand)]
         action: AppAction,
@@ -888,8 +891,46 @@ enum ServicesAction {
     Resume,
 }
 
-#[derive(Debug, Clone, Copy, Subcommand)]
+#[derive(Debug, Clone, Subcommand)]
 enum AppAction {
+    /// Run a site's own app and keep it running: its command is shown first, and asked about
+    /// again when it changes. `[app]` in the project's `kiln.toml` sets it.
+    Start {
+        /// The site, e.g. `shop` or `shop.test`.
+        site: String,
+        /// Come back once it is started, not once it answers.
+        #[arg(long)]
+        no_wait: bool,
+        /// With --confirmed: what the preview showed, as its question gave it.
+        #[arg(long, hide = true)]
+        shown: Option<String>,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Stop a site's own app; its page says so until it is started again.
+    Stop { site: String },
+    /// Stop a site's own app and start it again, for code it doesn't pick up by itself.
+    Restart {
+        site: String,
+        /// Come back once it is started, not once it answers.
+        #[arg(long)]
+        no_wait: bool,
+        /// With --confirmed: what the preview showed, as its question gave it.
+        #[arg(long, hide = true)]
+        shown: Option<String>,
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Start again the apps that should be running, after their supervisor stopped on its own.
+    /// Kiln's daemon runs this; it starts nothing that was stopped, and nothing not agreed to.
+    #[command(hide = true)]
+    Resume,
+    /// The last lines a site's own app printed.
+    Logs {
+        site: String,
+        #[arg(long, default_value_t = 50)]
+        lines: usize,
+    },
     /// Start Kiln's app in the tray when you sign in; it starts the daemon too. Takes over
     /// Kiln's login item from `kiln daemon enable` (journaled, undoable).
     Enable {
@@ -1345,6 +1386,14 @@ fn changes_state(command: &Command) -> bool {
             | Command::Setup
             | Command::Settings
             | Command::Logs { .. }
+            // A first build takes minutes: they take the lock themselves while they change
+            // something (ADR 0102).
+            | Command::App {
+                action: AppAction::Start { .. }
+                    | AppAction::Restart { .. }
+                    | AppAction::Stop { .. }
+                    | AppAction::Logs { .. },
+            }
             | Command::Footprint
             // It serves for hours; each tool runs its own `kiln`, which locks as it needs.
             | Command::Mcp {
@@ -1998,6 +2047,21 @@ fn run_app(action: AppAction) -> Result<(), String> {
     match action {
         AppAction::Enable { yes } => app::enable(yes),
         AppAction::Disable { yes } => app::disable(yes),
+        AppAction::Start {
+            site,
+            no_wait,
+            shown,
+            yes,
+        } => site_app::start(&site, yes, false, no_wait, shown.as_deref()),
+        AppAction::Restart {
+            site,
+            no_wait,
+            shown,
+            yes,
+        } => site_app::start(&site, yes, true, no_wait, shown.as_deref()),
+        AppAction::Resume => site_app::resume(),
+        AppAction::Stop { site } => site_app::stop(&site),
+        AppAction::Logs { site, lines } => site_app::logs(&site, lines),
     }
 }
 

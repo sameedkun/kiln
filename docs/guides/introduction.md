@@ -14,8 +14,8 @@ It is free and open source, under the Apache-2.0 licence.
 ## Who it is for
 
 People who write Laravel or other PHP projects on Windows. Kiln recognises Laravel, Symfony, WordPress
-(Bedrock too), Drupal, Craft, plain PHP and static sites. A Node project's dev server can have a name and
-HTTPS as well, through a [proxy](sites.md#give-a-dev-server-a-name).
+(Bedrock too), Drupal, Craft, plain PHP and static sites. [Go, Rust, Python and Node apps](other-languages.md)
+get a name and HTTPS as well, and Kiln keeps them running.
 
 ## What it does
 

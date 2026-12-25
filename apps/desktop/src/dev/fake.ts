@@ -151,6 +151,14 @@ function world(scenario: Scenario, dns: boolean): World {
     sites: [
       site("shopchan.test", SHOP, { aliases: [{ host: "admin.shopchan.test", from: "kiln" }] }),
       site("admin.shopchan.test", SHOP, { source: "alias", alias_of: "shopchan.test", domain: true, aliases: [] }),
+      site("stock.test", "D:\\Code\\stock", {
+        driver: "go",
+        framework: "go",
+        framework_version: "1.26",
+        php: null,
+        document_root: "D:\\Code\\stock",
+        app: { command: "go run ./cmd/web", from_file: false, scripts: [], env: [], problem: null, instance: null, port: null, state: "stopped", agreed: false },
+      }),
       site("pma.test", `${DIR}\\tools\\phpmyadmin\\phpMyAdmin-5.2.3-english`, { secure: false, url: "http://pma.test", driver: "php", framework: "php", framework_version: null, git_branch: null, tool: { name: "phpmyadmin", display: "phpMyAdmin" } }),
       site("adminer.test", `${DIR}\\tools\\adminer\\adminer-6.2.0`, { secure: false, url: "http://adminer.test", driver: "php", framework: "php", framework_version: null, git_branch: null, tool: { name: "adminer", display: "Adminer" } }),
     ],
@@ -177,7 +185,7 @@ function world(scenario: Scenario, dns: boolean): World {
       instance("queue-shopchan-2", "queue", { version: "13.2.0", project: SHOP, running: false, failing: true }),
       instance("scheduler-shopchan", "scheduler", { version: "13.2.0", project: SHOP }),
     ],
-    hosts: ["shopchan.test", "admin.shopchan.test", "mailpit.test"],
+    hosts: ["stock.test", "shopchan.test", "admin.shopchan.test", "mailpit.test"],
     web: { installed: true, running: true },
     php: ["8.5.1"],
     composer: true,
@@ -390,6 +398,20 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         },
       };
     }
+    if (a === "app" && (b === "start" || b === "stop" || b === "restart")) {
+      const at = w.sites.find((s) => s.host === c);
+      if (!at?.app) return { fail: `${c} doesn't serve itself` };
+      const app = at.app;
+      const name = app.instance ?? `app-${c.split(".")[0]}`;
+      return {
+        preview: b === "stop" ? undefined : { summary: `Run ${c} in ${at.project}`, changes: [{ target: "Command", before: null, after: app.command }] },
+        question: b === "stop" ? undefined : "It runs the project's own code, now and at each sign-in, until you stop it. Run it?",
+        apply: () => {
+          at.app = { ...app, instance: name, agreed: true, port: 7300, state: b === "stop" ? "stopped" : "running" };
+          w.instances = [...w.instances.filter((i) => i.name !== name), instance(name, "app", { version: at.driver, project: at.project, ports: { app: 7300 }, main_port: 7300, enabled: b !== "stop", running: b !== "stop" })];
+        },
+      };
+    }
     if (a === "service" && (b === "start" || b === "stop" || b === "restart")) {
       const i = find(c);
       if (!i) return { fail: `no service named ${c}` };
@@ -398,6 +420,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         apply: () => {
           i.enabled = b !== "stop";
           i.running = b !== "stop";
+          for (const s of w.sites) if (s.app?.instance === c) s.app = { ...s.app, state: b === "stop" ? "stopped" : "running" };
         },
       };
     }

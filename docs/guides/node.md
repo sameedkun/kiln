@@ -51,4 +51,5 @@ first. Uninstall it to let Kiln choose. `kiln doctor` tells you when this is the
   commands aren't on your PATH: run them with `npx`.
 - **pnpm, Yarn and Bun** aren't installed by Kiln.
 - **Vite** can be kept running by Kiln: see [Workers, Vite and Stripe](dev-processes.md).
-- **A Node app's own server** gets a name through [a proxy](sites.md#give-a-dev-server-a-name).
+- **A Node app's own server**, such as Next's or Express', can be run by Kiln at the project's name: see
+  [Go, Rust, Python and Node apps](other-languages.md).
