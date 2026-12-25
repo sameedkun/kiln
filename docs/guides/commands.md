@@ -687,7 +687,7 @@ kiln tinker [OPTIONS] <SITE> <CODE>
 ```
 
 - `<SITE>`: The site, e.g. shop
-- `<CODE>`: The PHP to run, e.g. `User::count()`
+- `<CODE>`: The PHP to run, e.g. `echo App\Models\User::count();`. Only what it prints shows
 
 ## Services and databases
 
