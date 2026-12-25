@@ -54,6 +54,7 @@ mod services_up;
 mod share;
 mod site_doctor;
 mod snapshot;
+mod stop;
 mod tinker;
 mod tool;
 mod uninstall;

@@ -22,7 +22,8 @@ Settings, and in the set-up's Projects step).
    that name, it asks for another one: it never replaces yours. To keep using the old server instead,
    choose **Leave them there** and wire your sites to it.
 3. **Look.** Kiln shows what will be copied, and what can't be and why. Nothing has been made yet.
-4. **Copy.** You can leave the page or close the window meanwhile; Services leads back to it. Keep both
+4. **Copy.** You can leave the page or close the window meanwhile; Services leads back to it. **Stop…** ends
+   it: what is copied stays, and the one it was on is taken away again. Keep both
    servers running.
 5. **Move your sites.** For each site that used a verified copy's original, **Point it at the copy…**
    shows the change to its `.env` and makes it. History can undo it.

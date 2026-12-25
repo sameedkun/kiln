@@ -183,6 +183,8 @@ export interface JobRecord {
   mode: "preview" | "apply";
   started: string;
   running: boolean;
+  /** `jobs.stop` works on it: `kiln run`, and a copy of databases (ADR 0109). */
+  stoppable?: boolean;
   finished: JobFinished | null;
   events?: JobEvent[];
 }

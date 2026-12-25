@@ -19,7 +19,7 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## Copying databases
 
-- A running copy can't be cancelled. If kilnd is started again meanwhile, the app can't say how the copy
+- If kilnd is started again meanwhile, the app can't say how the copy
   ended, and its result is forgotten.
 - The app copies from attached servers. Between two of Kiln's own, such as MySQL 8.4 to 9.7, the
   terminal does it.

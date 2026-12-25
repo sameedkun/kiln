@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Checkbox } from "../components/Checkbox";
 import { Chips } from "../components/Chips";
+import { Dialog } from "../components/Dialog";
 import { Meter } from "../components/Meter";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
@@ -103,6 +104,19 @@ export function copyVerdict(items: CopyItem[]): string {
   const not = count("failed", "skipped");
   if (verified === items.length && verified > 0) return verified === 1 ? `${items[0].database} is copied and verified` : `All ${verified} databases are copied and verified`;
   return [verified && `${verified} copied and verified`, different && `${different} copied, not verified`, not && `${not} not copied`].filter(Boolean).join(" · ") || "Nothing was copied";
+}
+
+/** What stopping now leaves, before the user does it. */
+export function stopWords(items: CopyItem[], from: string): string {
+  const at = items.find((i) => begun[i.state] !== undefined && i.state !== "waiting");
+  return [
+    items.some((i) => begun[i.state] === undefined && i.state !== "skipped") && "What is copied stays.",
+    at && (at.state === "checking" ? `${at.to} is loaded and stays, but won't have been compared with the original.` : `What there is of ${at.to} is taken away again.`),
+    items.some((i) => i.state === "waiting") && "The databases that wait aren't begun.",
+    `${from} is as it was.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 /** Copies whose result the user is done with, by when they started. For as long as the app runs. */
@@ -525,6 +539,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
   const [end, setEnd] = useState<JobFinished | null>(null);
   const [lost, setLost] = useState(false);
   const [record, setRecord] = useState<JobRecord | null>(null);
+  const [stop, setStop] = useState<"asking" | "stopping" | null>(null);
   useEffect(
     () =>
       followJob(job, {
@@ -573,6 +588,33 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
         </div>
         <p className={lead}>You can leave this page: Kiln goes on, and Services leads back here.{from && ` Leave ${from} and ${to} running, and stop what writes to the databases meanwhile.`}</p>
         {items.length > 0 && <Outcomes items={items} to={to} />}
+        {record?.stoppable && (
+          <Button disabled={stop === "stopping"} onClick={() => setStop("asking")}>
+            {stop === "stopping" ? "Stopping…" : "Stop…"}
+          </Button>
+        )}
+        <Dialog
+          open={stop === "asking"}
+          onClose={() => setStop(null)}
+          title="Stop copying?"
+          footer={
+            <>
+              <Button onClick={() => setStop(null)}>Go on copying</Button>
+              <Button
+                variant="ink"
+                onClick={() => {
+                  setStop("stopping");
+                  // It may have ended meanwhile, which the page then shows.
+                  call("jobs.stop", { job }).catch(() => setStop(null));
+                }}
+              >
+                Stop
+              </Button>
+            </>
+          }
+        >
+          <p className="m-0">{stopWords(items, from)}</p>
+        </Dialog>
       </>
     );
   }
