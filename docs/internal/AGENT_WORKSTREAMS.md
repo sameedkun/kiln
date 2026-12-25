@@ -16,11 +16,10 @@ How work on Kiln is split when several agents take part.
 
 | Stream | Its own files | Waits for |
 |---|---|---|
-| Moving in: the app's pages | `apps/desktop/src/app/Migrate*` | the `--json` of `kiln migrate` |
 | Moving in: Herd's sites | `kiln-sites/src/herd.rs`, `kiln-coexist` | nothing |
 | Parallel work: worktrees | `kiln-cli/src/git.rs`, `kiln-sites/src/resolve.rs` | nothing |
 | Parallel work: MCP | `kiln-cli/src/mcp.rs` | worktrees |
-| The app, finished | the rest of `apps/desktop/src` | nothing; not beside the Migrate pages in `ServicesPage.tsx` |
+| The app, finished | the rest of `apps/desktop/src` | nothing |
 
 ## Round 1, 2026-12-24
 

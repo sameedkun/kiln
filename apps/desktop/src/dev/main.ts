@@ -8,6 +8,7 @@
 //   …&dns=on                                       names without the hosts file (ADR 0078) already on
 //   …&web=stopped                                  the web server stopped (P4H-01)
 //   …&page=site:shopchan.test                      opens on a page
+//   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server
 //   …#tray                                         the tray popup
 //
 // In the console, `kilnDev.world` is the fake daemon's state and `kilnDev.changed()` tells

@@ -42,7 +42,7 @@ export function nextStep(status: SetupStatus | undefined, from: number): number 
   return steps.length - 1;
 }
 
-export function Onboarding({ onClose }: { onClose: () => void }) {
+export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigrate: () => void }) {
   const status = useRead<SetupStatus>("setup.status");
   const [at, setAt] = useState(0);
   const step = steps[at];
@@ -91,7 +91,7 @@ export function Onboarding({ onClose }: { onClose: () => void }) {
       <main className="overflow-auto px-12 py-10">
         <div className="max-w-[640px]">
           {status.error && <p className="text-[13px] text-bad">{status.error}</p>}
-          <StepBody id={step.id} status={status.data} done={done} reload={status.reload} />
+          <StepBody id={step.id} status={status.data} done={done} reload={status.reload} onMigrate={onMigrate} />
           <div className="mt-8 flex items-center gap-2 border-t border-line pt-5">
             {step.id === "welcome" && (
               <>
@@ -145,7 +145,7 @@ function Done({ children }: { children: ReactNode }) {
   );
 }
 
-function StepBody({ id, status, done, reload }: { id: string; status?: SetupStatus; done: boolean; reload: () => void }) {
+function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?: SetupStatus; done: boolean; reload: () => void; onMigrate: () => void }) {
   const { run, confirm, names } = useChanges();
   const { progress, onLine, clear } = useProgress();
   const [busy, setBusy] = useState(false);
@@ -289,6 +289,10 @@ function StepBody({ id, status, done, reload }: { id: string; status?: SetupStat
               )}
             </div>
           )}
+          <div className="mt-6">
+            <p className="m-0 mb-2 text-sm">Databases in DBngin, Herd or XAMPP? Kiln can copy them over. That has a page of its own; Settings opens this set-up again.</p>
+            <Button onClick={onMigrate}>Move databases in…</Button>
+          </div>
         </>
       );
     case "terminal":

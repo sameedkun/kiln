@@ -102,6 +102,8 @@ const COMMANDS: &[(&[&str], bool)] = &[
     // Over a database that holds data it replaces tables: asked first, always (I-116).
     (&["db", "restore"], true),
     (&["db", "create"], false),
+    // Copies into Kiln's own servers, never over a database (ADR 0097): the plan shown first.
+    (&["migrate", "databases"], true),
     (&["db", "drop"], true),
     (&["db", "snapshot"], false),
     (&["db", "rollback"], true),
@@ -382,6 +384,7 @@ mod tests {
             "php ext list",
             "php",
             "daemon stop",
+            "migrate scan",
             "updates install --from D:/x",
             "updates install --from=D:/x",
             "--help",
@@ -414,6 +417,7 @@ mod tests {
             "env use redis-8",
             "daemon enable",
             "shims install",
+            "migrate databases old mysql-9.7 --as shop=shop2 -- shop blog",
         ] {
             assert!(check(&args(asks), Mode::Preview).is_ok(), "{asks}");
         }

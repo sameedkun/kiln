@@ -4,12 +4,33 @@ From DBngin, Herd, XAMPP, a container or any MySQL, MariaDB or PostgreSQL server
 copies the databases you choose and checks each copy. **It only reads from the old server**, so you
 can go back at any time.
 
-This is a job for the terminal for now; the app doesn't have it yet. Kiln's tests copy between real
-MySQL, MariaDB and PostgreSQL servers, and copies from DBngin's MySQL 8.4 were tried too. Herd's and
-XAMPP's own servers and containers work the same way but haven't been tried yet, so look at the result
-before you rely on it.
+Kiln's tests copy between real MySQL, MariaDB and PostgreSQL servers. Copying with DBngin's own MySQL
+8.4 programs was tried and works. Herd's and XAMPP's servers and containers go the same way but haven't
+been tried yet, so look at the result before you rely on it.
 
-## 1. See what is there
+## In the app
+
+Start the old server in its own app. In Kiln, open **Services → Move databases in…** (it is also in
+Settings, and in the set-up's Projects step).
+
+1. **Find.** Kiln lists the database servers running on this PC, and DBngin's stopped ones. Press
+   **Connect…** beside yours and give its login. It is `root` (`postgres` for PostgreSQL) without a
+   password, as these tools ship. If yours isn't listed, start it and press **Scan again**, or use
+   **Add one by hand…** with its port.
+2. **Choose.** Tick the databases and the Kiln server they go into. Where Kiln already has a database of
+   that name, it asks for another one: it never replaces yours. To keep using the old server instead,
+   choose **Leave them there** and wire your sites to it.
+3. **Look.** Kiln shows what will be copied, and what can't be and why. Nothing has been made yet.
+4. **Copy.** You can leave the page or close the window meanwhile; Services leads back to it. Keep both
+   servers running.
+5. **Move your sites.** For each site that used a verified copy's original, **Point it at the copy…**
+   shows the change to its `.env` and makes it. History can undo it.
+
+What the results mean is [below](#what-the-results-mean).
+
+## In the terminal
+
+### 1. See what is there
 
 Start the old server in its own app, then:
 
@@ -20,7 +41,7 @@ kiln migrate scan
 It lists each running server with its port, and the command that lets Kiln read it. DBngin's
 stopped servers are listed too. For other tools Kiln only sees what is running.
 
-## 2. Let Kiln read the old server
+### 2. Let Kiln read the old server
 
 ```powershell
 kiln service attach mysql --port 3306 --name old
@@ -32,7 +53,7 @@ no password, as these tools ship; add `--user` and `--password` if yours has ano
 **Want to stay on that server?** You can stop here. `kiln env use old` in a project points it at the
 server, and Kiln never starts, stops or changes it. `kiln service detach old` forgets it again.
 
-## 3. Have a server in Kiln
+### 3. Have a server in Kiln
 
 ```powershell
 kiln service add mysql
@@ -42,22 +63,17 @@ kiln service list
 Skip this if you have one. If the old server has the usual port, Kiln's takes the next free one, and
 both run side by side.
 
-## 4. Copy
+### 4. Copy
 
 ```powershell
 kiln migrate databases old mysql-9.7
 ```
 
-Name databases after that to copy only those: `kiln migrate databases old mysql-9.7 shop blog`. Kiln
-shows what it will copy, and what it can't and why, then asks. For each database it ends with:
+Name databases after that to copy only those: `kiln migrate databases old mysql-9.7 shop blog`. To give
+a copy another name, add `--as shop=shop_old`, once for each. Kiln shows what it will copy, and what it
+can't and why, then asks.
 
-| Kiln says | It means |
-|---|---|
-| **copied and verified** | Every table has the same rows, with the same values |
-| **copied, but NOT verified** | It loaded, but something differs. The copy and the file it came from are kept; the differences are listed |
-| **not copied** | Nothing of it is on the new server. The reason is given |
-
-## 5. Point your projects at the copy
+### 5. Point your projects at the copy
 
 Kiln names the sites that still use the original. In each project's folder:
 
@@ -65,8 +81,17 @@ Kiln names the sites that still use the original. In each project's folder:
 kiln env use mysql-9.7
 ```
 
-It shows the change to `.env` first, and `kiln undo` takes it back. Projects Kiln doesn't serve need
-their `DB_PORT` changed by hand.
+It shows the change to `.env` first, and `kiln undo` takes it back.
+
+## What the results mean
+
+| Kiln says | It means |
+|---|---|
+| **copied and verified** | Every table has the same rows, with the same values |
+| **copied, not verified** | It loaded, but something differs. The copy and the file it came from are kept; the differences are listed |
+| **not copied** | Nothing of it is on the new server. The reason is given |
+
+Projects Kiln doesn't serve need their `DB_PORT` changed by hand.
 
 When everything works, stop the old server in its own app. Keep its data until you're sure.
 
@@ -90,9 +115,10 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | What you see | What to do |
 |---|---|
 | The scan doesn't list your server | Start it in its own app, then scan again |
-| `Kiln couldn't log in` | Give the login with `--user` and `--password` |
+| `Kiln couldn't log in` | Give the login, with `--user` and `--password` in the terminal |
 | `it uses the collation …, which MySQL … lacks` | The database comes from MariaDB: add a MariaDB service (`kiln service add mariadb`) and copy into that |
 | `it uses the extension …, which PostgreSQL … lacks` | Kiln's PostgreSQL doesn't have it (PostGIS, for example). Keep that database on the old server, attached |
 | `… is older than …: PostgreSQL's tools only copy to the same version or a newer one` | Add a newer one: `kiln service add postgres --version 18` |
-| `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop_old` |
-| The copy was interrupted | Run the same command again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
+| `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
+| The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
+| `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

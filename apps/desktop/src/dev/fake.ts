@@ -5,9 +5,12 @@
 import { emit } from "@tauri-apps/api/event";
 import type {
   AppSettings,
+  CopyItem,
+  CopyPlan,
   Instance,
   JobEvent,
   JobFinished,
+  JobRecord,
   KilnSettings,
   Operation,
   Proxy,
@@ -43,7 +46,31 @@ const kilnUpdate = (now: boolean) => {
   return { version: "0.1.2", checking: true, latest: newer ? "v0.1.3" : "v0.1.2", update: newer, can_install: true, error: null, page: "https://github.com/sameedkun/kiln/releases" };
 };
 
+/** The databases of the other tools' servers, and what happens to each when it is copied. */
+interface Theirs {
+  name: string;
+  bytes: number;
+  tables: number;
+  used_by: string[];
+  blocked?: string;
+  note?: string;
+  ends?: "differs" | "fails";
+}
+const theirs: Theirs[] = [
+  { name: "shopchan", bytes: 48_234_496, tables: 31, used_by: [] },
+  { name: "journal", bytes: 12_582_912, tables: 12, used_by: [] },
+  { name: "analytics", bytes: 734_003_200, tables: 9, used_by: [], note: "the table hits has no transactions, so stop what writes to it while copying" },
+  { name: "legacy", bytes: 3_145_728, tables: 44, used_by: [], ends: "differs" },
+  { name: "reports", bytes: 1_048_576, tables: 6, used_by: [], ends: "fails" },
+  { name: "geo", bytes: 88_080_384, tables: 3, used_by: [], blocked: "it uses the collation utf8mb4_uca1400_ai_ci, which MySQL 9.7 lacks" },
+  { name: "my shop (old)", bytes: 0, tables: 0, used_by: [] },
+];
+
 interface Script {
+  /** Its own way of going on once confirmed, with the data and error it ends in. */
+  play?: (say: (event: JobEvent) => Promise<void>, sleep: (ms: number) => Promise<unknown>) => Promise<{ data: unknown; error?: string }>;
+  /** What its preview's end carries. */
+  plan?: unknown;
   /** Lines it prints first. */
   lines?: JobEvent[];
   /** A download: its label and size in bytes. */
@@ -217,7 +244,61 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   if (webStopped) w.web.running = false;
   let nextJob = 1;
   let nextOp = 100;
-  const jobs = new Map<number, { running: boolean; finished: JobFinished | null; events: JobEvent[] }>();
+  const jobs = new Map<number, JobRecord & { events: JobEvent[] }>();
+  // What Kiln's servers hold, by server; the copies come here.
+  const held: Record<string, { name: string; bytes: number; used_by: string[] }[]> = { "mysql-9.7": [{ name: "shopchan", bytes: 48_234_496, used_by: ["shopchan.test"] }] };
+  const using: Record<string, string> = scenario === "demo" ? {} : { "shopchan.test": "shopchan" };
+  // `?copying` opens with a copy half way, `?blank` with a PC that has no other server.
+  const query = new URLSearchParams(location.search);
+
+  /** `kiln migrate databases` (ADR 0097), with one of each way to end. */
+  const migrate = (args: string[]): Script => {
+    const [, , from, to] = args;
+    const names = args.slice(args.indexOf("--") + 1);
+    const renamed = Object.fromEntries(args.flatMap((x, i) => (x === "--as" ? [args[i + 1].split("=") as [string, string]] : [])));
+    const chosen = names.map((n) => theirs.find((t) => t.name === n)!);
+    const as = (t: Theirs) => renamed[t.name] ?? t.name;
+    const plan: CopyPlan = {
+      from,
+      to,
+      source: "MySQL 8.4",
+      destination: "MySQL 9.7",
+      notes: [],
+      databases: chosen.map((t) => ({ database: t.name, to: as(t), bytes: t.bytes, tables: t.tables, state: t.blocked ? "blocked" : "ready", why: t.blocked ? [t.blocked] : [], notes: t.note ? [t.note] : [] })),
+    };
+    return {
+      preview: { summary: `Copy databases from ${from} into ${to}`, changes: [] },
+      question: `Copy these ${chosen.length} databases into ${to}?`,
+      plan,
+      play: async (say, wait) => {
+        const report: CopyItem[] = [];
+        for (const t of chosen) await say({ type: "item", item: { database: t.name, to: as(t), bytes: t.bytes, state: "waiting" } });
+        for (const t of chosen) {
+          const at = { database: t.name, to: as(t), bytes: t.bytes };
+          for (const [state, verb] of [["reading", "Reading"], ["loading", "Loading"], ["checking", "Checking"]] as const) {
+            await say({ type: "item", item: { ...at, state } });
+            for (let i = 1; i <= 6; i++) {
+              await wait(query.has("copying") ? 1500 : 160);
+              await say({ type: "progress", label: `${verb} ${t.name}`, done: (t.bytes * i) / 6, total: t.bytes });
+            }
+            if (t.ends === "fails" && state === "loading") break;
+          }
+          const sites = Object.keys(using).filter((h) => using[h] === t.name);
+          const end: CopyItem =
+            t.ends === "fails"
+              ? { ...at, state: "failed", sites, why: "mysql failed (exit code: 1):\nERROR 1146 (42S02) at line 214: Table 'crm.customers' doesn't exist\nNothing of it was kept on mysql-9.7." }
+              : t.ends === "differs"
+                ? { ...at, state: "copied", sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
+                : { ...at, state: "verified", sites, tables: t.tables, rows: t.tables * 1204 };
+          if (end.state !== "failed") (held[to] ??= []).push({ name: as(t), bytes: t.bytes, used_by: [] });
+          await say({ type: "item", item: end });
+          report.push(end);
+        }
+        const unwell = report.filter((r) => r.state !== "verified").length;
+        return { data: { from, to, databases: report }, error: unwell ? `${unwell} of ${report.length} not copied and verified; ${from} is as it was` : undefined };
+      },
+    };
+  };
 
   const note = (method: string, params: Record<string, unknown>) => emit("kiln-event", { method, params });
   const changed = () => note("state.changed", {});
@@ -255,6 +336,30 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       return i >= 0 ? args[i + 1] : undefined;
     };
     if (a === "hosts" && b === "sync") return hostsSync();
+    if (a === "migrate") return migrate(args);
+    if (a === "service" && b === "attach") {
+      const name = flag("--name") ?? `${c}-${flag("--port")}`;
+      if (flag("--user") === "nobody") return { fail: `Kiln couldn't log in to 127.0.0.1:${flag("--port")} as nobody: Access denied for user 'nobody'@'localhost'` };
+      return {
+        apply: () => {
+          const port = Number(flag("--port"));
+          w.instances.push(instance(name, c, { version: "external", ports: { [c]: port }, main_port: port, databases: true, external: true, env: [["DB_PORT", String(port)]] }));
+        },
+      };
+    }
+    if (scenario !== "demo" && a === "env" && b === "use" && flag("--database")) {
+      const at = w.sites.find((s) => s.project === flag("--project") && s.source !== "alias")!;
+      const database = flag("--database")!;
+      const port = String(find(c)?.main_port ?? "");
+      return {
+        preview: { summary: `Set 2 key(s) in ${at.project}\\.env`, changes: [{ target: "DB_PORT", before: "3307", after: port }, { target: "DB_DATABASE", before: using[at.host] ?? null, after: database }] },
+        question: `Point this project at ${c}?`,
+        apply: () => {
+          for (const list of Object.values(held)) for (const d of list) d.used_by = d.used_by.filter((h) => h !== at.host);
+          held[c]?.find((d) => d.name === database)?.used_by.push(at.host);
+        },
+      };
+    }
     if (scenario === "demo" && a === "env" && b === "use") return { preview: demoEnvUse, question: "Change the .env?" };
     if (a === "dns") {
       const on = b === "on";
@@ -404,8 +509,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       if (mode === "preview") {
         await say({ type: "confirm", question: s.question ?? "Apply this change?" });
         await say({ type: "note", text: "Nothing was changed." });
-        return end({ ok: true, exit: 0, needs_confirmation: true, last: { type: "result" } });
+        return end({ ok: true, exit: 0, needs_confirmation: true, last: { type: "result", data: s.plan } });
       }
+    }
+    if (s.play) {
+      const { data, error } = await s.play(say, sleep);
+      changed();
+      return end({ ok: !error, exit: error ? 1 : 0, needs_confirmation: false, last: { type: error ? "error" : "result", message: error, data } });
     }
     if (s.download) {
       const total = s.download.total;
@@ -479,7 +589,29 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       ],
     }),
     "services.updates": () => ({ instances: w.instances.filter((i) => !i.project).map((i) => ({ name: i.name, kind: i.kind, version: i.version, newer: null, previous: null })) }),
-    "services.databases": () => ({ databases: [{ name: "shopchan", bytes: 48_234_496, used_by: ["shopchan.test"] }] }),
+    "services.databases": ({ name }) => ({
+      databases: find(String(name))?.external
+        ? theirs.map((t) => ({ name: t.name, bytes: t.bytes, used_by: Object.keys(using).filter((h) => using[h] === t.name && !Object.values(held).flat().some((d) => d.used_by.includes(h))) }))
+        : (held[String(name)] ?? []),
+    }),
+    "migrate.scan": () => {
+      const attached = (port: number) => w.instances.find((i) => i.external && i.main_port === port)?.name ?? null;
+      return query.has("blank")
+        ? { servers: [], dbngin: [], dbngin_error: null, stopped: [], tools: [] }
+        : {
+            servers: [
+              { kind: "mysql", port: 3307, version: "8.4.2", program: "DBngin (mysqld.exe)", attached: attached(3307) },
+              { kind: "postgres", port: 5433, version: null, program: "Laravel Herd (postgres.exe)", attached: attached(5433) },
+            ],
+            dbngin: [
+              { name: "main", engine: "mysql", kind: "mysql", version: "8.4.2", port: 3307, running: true },
+              { name: "old projects", engine: "mysql", kind: "mysql", version: "5.7.44", port: 3308, running: false },
+            ],
+            dbngin_error: null,
+            stopped: [{ name: "MariaDB", kind: "MariaDB" }],
+            tools: [],
+          };
+    },
     "services.snapshots": () => ({ folder: `${DIR}\\snapshots`, snapshots: [] }),
     "php.list": () => ({ default: w.php[0] ?? null, versions: w.php.map((v) => ({ version: v, dir: `${DIR}\\php\\${v}`, installed: true, system: false, xdebug: false, xdebug_available: true })) }),
     "php.available": () => ({ releases: ["8.5", "8.4", "8.3"].map((line) => ({ line, version: `${line}.1`, archive: `php-${line}.1-nts-Win32-vs17-x64.zip`, installed: false })) }),
@@ -513,12 +645,16 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     "env.show": ({ project }) => ({ path: `${project}\\.env`, keys: [{ key: "APP_URL", value: "https://shopchan.test", secret: false, kiln: true }, { key: "DB_PORT", value: "3306", secret: false, kiln: true }] }),
     "config.show": () => ({ label: ".env of shopchan.test", path: `${SHOP}\\.env`, exists: true, text: "APP_NAME=Shopchan\n", backups: [] }),
     "config.stage": () => ({ token: "0123456789abcdef0123456789abcdef" }),
-    "jobs.list": () => [],
-    "jobs.get": ({ job }) => jobs.get(Number(job)) ?? { running: false, finished: null, events: [] },
+    "jobs.list": () => [...jobs.values()].reverse().map((j) => ({ ...j, events: undefined })),
+    "jobs.get": ({ job }) => {
+      const found = jobs.get(Number(job));
+      if (!found) throw `no job ${job}`;
+      return found;
+    },
     "jobs.stop": () => ({ stopped: true }),
     "jobs.start": ({ args, mode }) => {
       const id = nextJob++;
-      jobs.set(id, { running: true, finished: null, events: [] });
+      jobs.set(id, { job: id, args: args as string[], mode: mode as "preview" | "apply", started: new Date().toISOString(), running: true, finished: null, events: [] });
       // After the answer, as kilnd does: the page subscribes before it asks.
       setTimeout(() => play(id, args as string[], mode as "preview" | "apply"), 0);
       return { job: id };
@@ -526,6 +662,9 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   };
 
   if (scenario === "demo") Object.assign(reads, demoReads(DIR));
+  // The wired site is on the other tool's server, as before a move, once the Migrate page is looked at.
+  if (query.get("page") === "migrate" && held["mysql-9.7"]) held["mysql-9.7"] = [{ name: "journal", bytes: 9_437_184, used_by: [] }];
+  if (query.has("copying")) reads["jobs.start"]({ args: ["migrate", "databases", "mysql-3307", "mysql-9.7", "--as", "journal=journal_2", "--", "shopchan", "journal", "legacy", "reports"], mode: "apply" });
 
   const commands: Record<string, (p: Record<string, unknown>) => unknown> = {
     daemon_state: () => "running",

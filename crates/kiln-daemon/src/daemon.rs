@@ -30,6 +30,8 @@ const LOG_KEEP: u32 = 3;
 const READ_LIMIT: Duration = Duration::from_secs(120);
 /// How long a job may take: long enough for the largest download on a slow line.
 const JOB_LIMIT: Duration = Duration::from_hours(2);
+/// Copying databases takes as long as they are big, and stopping it half way helps nobody.
+const COPY_LIMIT: Duration = Duration::from_hours(24);
 
 /// Where the daemon's files are.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -340,6 +342,7 @@ impl Daemon {
         "config.show",
         "config.stage",
         "services.updates",
+        "migrate.scan",
     ];
 
     /// Days the web server's intermediate certificate has left, or `None` without one.
@@ -1002,13 +1005,18 @@ impl Daemon {
             Arc::clone(&self.notices),
         );
         let began = Instant::now();
+        let limit = if args[0] == "migrate" {
+            COPY_LIMIT
+        } else {
+            JOB_LIMIT
+        };
         let stop = self.jobs.stop_handle(id);
         std::thread::spawn(move || {
             let outcome = jobs::run_stoppable(
                 &kiln,
                 &args,
                 mode == Mode::Apply,
-                JOB_LIMIT,
+                limit,
                 stop.as_deref(),
                 &mut |event| {
                     jobs.event(id, event.clone());
@@ -1274,6 +1282,8 @@ fn plain_read(method: &str) -> Option<&'static [&'static str]> {
         "snapshots.settings" => &["db", "snapshot-settings"],
         "xdebug.status" => &["php", "xdebug", "status"],
         "services.updates" => &["service", "updates"],
+        // Other tools' database servers on this PC (ADR 0097): looks, changes nothing.
+        "migrate.scan" => &["migrate", "scan"],
         _ => return None,
     })
 }

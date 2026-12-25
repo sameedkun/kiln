@@ -34,8 +34,10 @@ interface Changes {
    * lines as they come, such as a download's progress: a caller that passes it shows the
    * job itself, so no progress toast is shown. `done` null: the caller shows the outcome. */
   run: (args: string[], done: string | null, onLine?: (event: JobEvent) => void) => Promise<boolean>;
-  /** Shows a command's preview, and runs it if the user confirms. */
-  confirm: (title: string, args: string[], done: string) => void;
+  /** Shows a command's preview, and runs it if the user confirms. Answers whether it was made
+   * (or there was nothing to change), once its dialog has closed: false after a Cancel, so a
+   * dialog that asked for it can stay open with what was typed. */
+  confirm: (title: string, args: string[], done: string) => Promise<boolean>;
   /** Opens a site in the browser; if its name doesn't resolve yet, offers a way. */
   open: (host: string) => void;
   /** For a change without a preview of its own (unlink, remove): asks in words first. */
@@ -151,7 +153,7 @@ function ChangeView({ c }: { c: Preview }) {
 /** Whether a modal (a dialog, the onboarding) is open: its button shows the work instead. */
 const modalOpen = () => document.querySelector('dialog[open], [role="dialog"][aria-modal="true"]') !== null;
 
-const Context = createContext<Changes>({ run: async () => false, confirm: () => {}, open: () => {}, ask: () => {}, names: () => {} });
+const Context = createContext<Changes>({ run: async () => false, confirm: async () => false, open: () => {}, ask: () => {}, names: () => {} });
 export const useChanges = () => useContext(Context);
 
 export function ChangeProvider({ children }: { children: ReactNode }) {
@@ -161,6 +163,12 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
   const running = useRef(new Set<string>());
   const [ask, setAsk] = useState<Ask | null>(null);
   const [plain, setPlain] = useState<{ title: string; body: string; action: string; args: string[]; done: string; busy: boolean; error?: string } | null>(null);
+  // Who waits for the open question's answer (`confirm`).
+  const waiting = useRef<((made: boolean) => void) | null>(null);
+  const answer = useCallback((made: boolean) => {
+    waiting.current?.(made);
+    waiting.current = null;
+  }, []);
   // An offer of names already on screen or being worked out: one at a time.
   const offering = useRef(false);
 
@@ -181,6 +189,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
       const hosts: Ask = { title: "Add the names to the hosts file?", args: ["hosts", "sync"], done: "Browsers find the sites by name now.", events: hostsEvents, phase: "ready" };
       const dnsEvents: JobEvent[] = [];
       const dnsArgs = ["dns", "on"];
+      answer(false);
       setAsk({
         title: "Find every site by name from now on?",
         intro: `Browsers look .${settings?.tld ?? "test"} names up in Windows' hosts file, and each new name there needs an administrator prompt. Kiln can answer every .${settings?.tld ?? "test"} name itself instead: one prompt now, and every site you add later just works. Settings → Site names switches back.`,
@@ -197,7 +206,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     } finally {
       offering.current = false;
     }
-  }, []);
+  }, [answer]);
 
   /** Runs a job, with a progress toast only when nothing else shows it. */
   const execute = useCallback(
@@ -237,18 +246,27 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     [toast, dismiss, names],
   );
 
+  // The last failure's toast: trying again takes it away, or it would still be there beside
+  // the success (a dialog stays open after a failure).
+  const failure = useRef<number | null>(null);
   const run = useCallback(
     async (args: string[], done: string | null, onLine?: (event: JobEvent) => void) => {
+      if (failure.current !== null) dismiss(failure.current);
+      failure.current = null;
       const end = await execute(args, onLine);
       if (end.ok && done) toast({ message: done });
-      if (!end.ok) toast({ message: end.error ?? "That didn't work.", error: true });
+      if (!end.ok) failure.current = toast({ message: end.error ?? "That didn't work.", error: true });
       return end.ok;
     },
-    [execute, toast],
+    [execute, toast, dismiss],
   );
 
   const confirm = useCallback((title: string, args: string[], done: string) => {
     const events: JobEvent[] = [];
+    // One question at a time: an earlier one still open is answered by this one taking its place.
+    answer(false);
+    const made = new Promise<boolean>((resolve) => (waiting.current = resolve));
+    const mine = waiting.current;
     setAsk({ title, args, done, events, phase: "previewing" });
     runJob(args, "preview", (e) => events.push(e))
       .then((end) => {
@@ -256,6 +274,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
         // at mysql-9.7."): the fourth run's wiring dialog offered a Confirm that couldn't be pressed.
         if (end.ok && (!end.needs_confirmation || changesNothing(events))) {
           setAsk((a) => (a && a.args === args ? null : a));
+          if (waiting.current === mine) answer(true);
           toast({ message: nothingText(events) });
           return;
         }
@@ -268,7 +287,8 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
         );
       })
       .catch((e) => setAsk((a) => (a ? { ...a, phase: "ready", error: message(e) } : a)));
-  }, [toast]);
+    return made;
+  }, [toast, answer]);
 
   // The dialog stays open while it works, with "Working…" in its button; a failure is shown
   // in it, and the outcome's toast once it has closed.
@@ -278,7 +298,12 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     const end = await execute(ask.args);
     if (!end.ok) return setAsk({ ...ask, phase: "ready", error: end.error, failed: true });
     setAsk(null);
+    answer(true);
     toast({ message: ask.done });
+  };
+  const cancel = () => {
+    setAsk(null);
+    answer(false);
   };
 
   const previews = ask?.events.filter((e) => e.type === "preview") ?? [];
@@ -310,12 +335,12 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
       {children}
       <Dialog
         open={ask !== null}
-        onClose={() => ask?.phase !== "applying" && setAsk(null)}
+        onClose={() => ask?.phase !== "applying" && cancel()}
         title={ask?.title ?? ""}
         wide
         footer={
           <>
-            <Button onClick={() => setAsk(null)} disabled={ask?.phase === "applying"}>
+            <Button onClick={cancel} disabled={ask?.phase === "applying"}>
               Cancel
             </Button>
             {ask?.instead && (

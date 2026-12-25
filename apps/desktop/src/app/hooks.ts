@@ -8,7 +8,6 @@ export interface Read<T> {
   reload: () => void;
 }
 
-/** A read method's answer, read again whenever Kiln changes something or reconnects. */
 /** A read method's answer, kept fresh; `null` reads nothing (yet), such as a stopped service's databases. */
 export function useRead<T>(method: string | null, params?: unknown): Read<T> {
   const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true });
@@ -31,7 +30,11 @@ export function useRead<T>(method: string | null, params?: unknown): Read<T> {
       stops.forEach((stop) => stop());
     };
   }, [load]);
-  return { ...state, reload: load };
+  const reload = useCallback(() => {
+    setState((s) => ({ ...s, loading: true }));
+    load();
+  }, [load]);
+  return { ...state, reload };
 }
 
 /**

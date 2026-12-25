@@ -1,0 +1,307 @@
+import { act, cleanup, render, screen, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import type { ReactNode } from "react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { CopyItem, JobEvent } from "./api";
+
+// Moving databases in (ADR 0099), and dialogs that stay open when their command fails.
+const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
+const asked: { key: string; args: Record<string, unknown> }[] = [];
+vi.mock("@tauri-apps/api/core", () => ({
+  invoke: vi.fn(async (command: string, args: Record<string, unknown>) => {
+    const key = command === "api" ? (args.method as string) : command;
+    const params = command === "api" ? ((args.params as Record<string, unknown>) ?? {}) : args;
+    asked.push({ key, args: params });
+    const answer = answers[key];
+    if (!answer) throw new Error(`no answer for ${key}`);
+    return answer(params);
+  }),
+}));
+const handlers = new Map<string, Set<(e: { payload: unknown }) => void>>();
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: vi.fn(async (name: string, h: (e: { payload: unknown }) => void) => {
+    const all = handlers.get(name) ?? new Set();
+    handlers.set(name, all.add(h));
+    return () => all.delete(h);
+  }),
+}));
+const send = (name: string, payload: unknown = null) => act(async () => handlers.get(name)?.forEach((h) => h({ payload })));
+const says = (job: number, event: JobEvent) => send("kiln-event", { method: "job.event", params: { job, event } });
+
+const { ToastProvider } = await import("../components/Toast");
+const { ChangeProvider } = await import("./Change");
+const { copyArgs, copyShare, copyStep, copyVerdict, fits, freeName, MigratePage, noCopy } = await import("./Migrate");
+const { Onboarding, steps } = await import("./Onboarding");
+const { DumpDialog, RestoreDialog, ServicesPage } = await import("./ServicesPage");
+
+const shell = (page: ReactNode) =>
+  render(
+    <ToastProvider>
+      <ChangeProvider>{page}</ChangeProvider>
+    </ToastProvider>,
+  );
+const instance = (name: string, extra = {}) => ({ name, kind: "mysql", version: "9.7.4", ports: { mysql: 3306 }, main_port: 3306, used_by: [], web: null, databases: true, enabled: true, running: true, project: null, env: [], ...extra });
+const ours = instance("mysql-9.7");
+const old = instance("old", { ports: { mysql: 3307 }, main_port: 3307, external: true, version: "external" });
+const item = (database: string, state: CopyItem["state"], extra = {}): JobEvent => ({ type: "item", item: { database, to: database, bytes: 10_485_760, state, ...extra } });
+const args = ["migrate", "databases", "old", "mysql-9.7", "--", "shop", "blog"];
+let started = 0;
+const record = (events: JobEvent[] = [], finished: unknown = null) => ({ job: 5, args, mode: "apply", started: `2026-12-25 10:00:${started}`, running: !finished, finished, events });
+/** Each `jobs.start`'s arguments, in order. */
+const commands = () => asked.filter((a) => a.key === "jobs.start").map((a) => a.args);
+
+beforeEach(() => {
+  for (const key of Object.keys(answers)) delete answers[key];
+  asked.length = 0;
+  handlers.clear();
+  started += 1;
+  answers["jobs.list"] = () => [];
+  answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, old] });
+  answers["sites.list"] = () => ({ parked: [], sites: [], proxies: [], skipped: [], warnings: [] });
+  answers["services.updates"] = () => ({ instances: [] });
+  answers["migrate.scan"] = () => ({ servers: [{ kind: "mysql", port: 3307, version: "8.4.2", program: "DBngin (mysqld.exe)", attached: "old" }], dbngin: [], dbngin_error: null, stopped: [], tools: [] });
+});
+afterEach(cleanup);
+
+describe("a copy's words and figures", () => {
+  it("names each database after --, and a renamed one with --as", () => {
+    expect(copyArgs("old", "mysql-9.7", [{ database: "shop", to: "shop_2" }, { database: "-odd", to: "odd" }, { database: "blog", to: "blog" }])).toEqual(
+      ["migrate", "databases", "old", "mysql-9.7", "--as", "shop=shop_2", "--as", "-odd=odd", "--", "shop", "-odd", "blog"],
+    );
+  });
+
+  it("offers a name that is free and that Kiln can use", () => {
+    expect(freeName("shop", ["shop", "SHOP_2"])).toBe("shop_3");
+    expect(freeName("my shop (old)", [])).toBe("my_shop_old");
+    expect(freeName("日本", ["copy"])).toBe("copy_2");
+  });
+
+  it("offers only servers that read each other's databases", () => {
+    expect([fits("mysql", "mariadb"), fits("mariadb", "mysql"), fits("postgres", "postgres")]).toEqual([true, true, true]);
+    expect([fits("mysql", "postgres"), fits("postgres", "mysql"), fits("mysql", "redis")]).toEqual([false, false, false]);
+  });
+
+  it("moves on with the size of what is done, and a line seen twice changes nothing", () => {
+    const lines: JobEvent[] = [item("shop", "waiting", { bytes: 30_000_000 }), item("blog", "waiting", { bytes: 10_000_000 }), item("shop", "reading"), { type: "progress", done: 5, total: 10 }];
+    const half = lines.reduce(copyStep, noCopy);
+    expect(copyShare(half)).toBeGreaterThan(0);
+    const done = [item("shop", "verified", { bytes: 30_000_000 }), item("blog", "reading", { bytes: 10_000_000 })];
+    const later = done.reduce(copyStep, half);
+    expect(copyShare(later)).toBeCloseTo(0.75);
+    expect([...done, ...done].reduce(copyStep, half)).toEqual(later);
+    expect(copyShare(noCopy)).toBe(0);
+  });
+
+  it("calls only what was compared verified", () => {
+    const of = (...states: CopyItem["state"][]) => copyVerdict(states.map((state, n) => ({ database: `db${n}`, to: `db${n}`, state })));
+    expect(of("verified")).toBe("db0 is copied and verified");
+    expect(of("verified", "verified")).toBe("All 2 databases are copied and verified");
+    expect(of("copied")).toBe("1 copied, not verified");
+    expect(of("verified", "copied", "failed", "skipped")).toBe("1 copied and verified · 1 copied, not verified · 2 not copied");
+  });
+});
+
+describe("the Migrate page", () => {
+  it("finds a copy started before the page was opened, follows it, and says how each database ended", async () => {
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([item("shop", "waiting"), item("blog", "waiting"), item("crm", "waiting"), item("shop", "verified", { tables: 3, rows: 7 }), item("blog", "loading")]);
+    answers["sites.list"] = () => ({ parked: [], sites: [{ host: "shop.test", project: "D:/Code/shop", driver: "laravel", source: "link" }], proxies: [], skipped: [], warnings: [] });
+    answers["services.databases"] = () => ({ databases: [{ name: "shop", bytes: 1, used_by: [] }] });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("Loading blog")).toBeTruthy();
+    expect(screen.getByRole("meter").getAttribute("aria-valuetext")).toBe("1 of 3");
+    expect(screen.getByText("3 tables, 7 rows")).toBeTruthy();
+    expect(screen.getByText("Waiting")).toBeTruthy();
+    // Nothing was started, and no server was looked for.
+    expect(commands()).toEqual([]);
+    expect(asked.some((a) => a.key === "migrate.scan")).toBe(false);
+
+    await says(5, item("blog", "checking"));
+    expect(screen.getByText("Checking blog")).toBeTruthy();
+    // One failed, so the command ends in an error: its report is read all the same.
+    await send("kiln-event", {
+      method: "job.finished",
+      params: {
+        job: 5,
+        ok: false,
+        exit: 1,
+        needs_confirmation: false,
+        last: {
+          type: "error",
+          message: "2 of 3 not copied and verified; old is as it was",
+          data: {
+            from: "old",
+            to: "mysql-9.7",
+            databases: [
+              { database: "shop", to: "shop", state: "verified", tables: 3, rows: 7, sites: ["shop.test"] },
+              { database: "blog", to: "blog", state: "copied", differences: ["posts: 1 of 9 rows differs"], dump: "C:/k/blog.sql", sites: ["blog.test"] },
+              { database: "crm", to: "crm", state: "failed", why: "mysqldump failed", sites: [] },
+            ],
+          },
+        },
+      },
+    });
+    expect(screen.getByRole("heading", { name: "1 copied and verified · 1 copied, not verified · 1 not copied" })).toBeTruthy();
+    expect(screen.queryByRole("meter")).toBeNull();
+    expect(screen.getByText("posts: 1 of 9 rows differs")).toBeTruthy();
+    expect(screen.getByText("C:/k/blog.sql")).toBeTruthy();
+    expect(screen.getByText("mysqldump failed")).toBeTruthy();
+    // Only the verified copy's sites are offered to move, to the copy by its name.
+    const sites = await screen.findByRole("region", { name: "Sites that used them" });
+    expect(within(sites).queryByText("blog.test")).toBeNull();
+    await userEvent.click(await within(sites).findByRole("button", { name: "Point shop.test at the copy" }));
+    expect((screen.getByRole("textbox", { name: "Database" }) as HTMLInputElement).value).toBe("shop");
+  });
+
+  it("asks again when kilnd doesn't answer at first", async () => {
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    let asks = 0;
+    answers["jobs.get"] = () => {
+      if (++asks === 1) throw "kilnd isn't answering";
+      return record([item("shop", "loading")]);
+    };
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("Loading shop", {}, { timeout: 4000 })).toBeTruthy();
+  });
+
+  it("doesn't guess how a copy ended that kilnd no longer knows", async () => {
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([item("shop", "verified", { tables: 3, rows: 7 }), item("blog", "loading")]);
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("Loading blog")).toBeTruthy();
+    answers["jobs.get"] = () => {
+      throw "no job 5";
+    };
+    await send("kiln-reconnected");
+    expect(await screen.findByText("Kiln can't say how this copy ended")).toBeTruthy();
+    expect(screen.getByText("Not known")).toBeTruthy();
+    expect(screen.getAllByText("Copied and verified")).toHaveLength(1);
+  });
+
+  it("asks for another name only where one is taken, shows the plan, and copies what can be", async () => {
+    answers["services.databases"] = ({ name }) => ({
+      databases:
+        name === "old"
+          ? ["shop", "blog", "half", "geo"].map((n) => ({ name: n, bytes: 1_048_576, used_by: n === "shop" ? ["shop.test"] : [] }))
+          : [{ name: "Shop", bytes: 1, used_by: [] }, { name: "half", bytes: 1, used_by: [], unfinished: true }],
+    });
+    const plan = (database: string, to: string, state: string, why: string[] = []) => ({ database, to, bytes: 1_048_576, tables: 2, state, why, notes: [] });
+    let job = 0;
+    answers["jobs.start"] = () => ({ job: ++job });
+    answers["jobs.get"] = () =>
+      job === 1
+        ? {
+            running: false,
+            events: [],
+            finished: {
+              job: 1,
+              ok: false,
+              exit: 3,
+              needs_confirmation: true,
+              last: {
+                type: "result",
+                data: { from: "old", to: "mysql-9.7", source: "MySQL 8.4", destination: "MySQL 9.7", notes: [], databases: [plan("shop", "shop_2", "ready"), plan("blog", "blog", "ready"), plan("half", "half", "replaces"), plan("geo", "geo", "blocked", ["it uses the extension postgis"])] },
+              },
+            },
+          }
+        : record([]);
+    shell(<MigratePage go={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Choose databases from old" }));
+
+    // There already, under other capitals: left out until it's wanted again, then under a name.
+    const shop = (await screen.findByRole("checkbox", { name: "shop" })) as HTMLInputElement;
+    expect(shop.checked).toBe(false);
+    expect((screen.getByRole("checkbox", { name: "half" }) as HTMLInputElement).checked).toBe(true);
+    await userEvent.click(shop);
+    const name = screen.getByRole("textbox", { name: /copy it as/ }) as HTMLInputElement;
+    expect(name.value).toBe("shop_2");
+    await userEvent.clear(name);
+    await userEvent.type(name, "BLOG");
+    expect(screen.getByText("Another copy gets that name.")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Show what will happen" }) as HTMLButtonElement).disabled).toBe(true);
+    await userEvent.clear(name);
+    await userEvent.type(name, "shop_2");
+    await userEvent.click(screen.getByRole("button", { name: "Show what will happen" }));
+    expect(commands()[0]).toEqual({ args: ["migrate", "databases", "old", "mysql-9.7", "--as", "shop=shop_2", "--", "shop", "blog", "half", "geo"], mode: "preview" });
+
+    const blocked = await screen.findByRole("region", { name: "Can't be copied" });
+    expect(within(blocked).getByText("It uses the extension postgis")).toBeTruthy();
+    expect(screen.getByText(/Replaces Kiln's own copy that never finished/)).toBeTruthy();
+    await userEvent.click(screen.getByRole("button", { name: "Copy 3 databases" }));
+    expect(commands()[1]).toEqual({ args: ["migrate", "databases", "old", "mysql-9.7", "--as", "shop=shop_2", "--", "shop", "blog", "half"], mode: "apply" });
+    expect(await screen.findByText("Asking both servers…")).toBeTruthy();
+  });
+
+  it("is reached from Services, which leads back to a running copy, and from onboarding", async () => {
+    const go = vi.fn();
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    shell(<ServicesPage go={go} />);
+    await userEvent.click(await screen.findByRole("button", { name: "See the running copy" }));
+    expect(go).toHaveBeenCalledWith("migrate");
+    cleanup();
+
+    answers["setup.status"] = () => ({ ready: true, web: { installed: true, running: true }, php: { versions: ["8.5"], default: "8.5" }, composer: true, node: 1, ca: { exists: true, trusted: true }, hosts: { sites: 0, missing: [] }, shims_on_path: true, login_item: "app" });
+    const onMigrate = vi.fn();
+    shell(<Onboarding onClose={() => {}} onMigrate={onMigrate} />);
+    await userEvent.click(screen.getByRole("button", { name: new RegExp(`${steps.find((s) => s.id === "projects")!.title}$`) }));
+    await userEvent.click(await screen.findByRole("button", { name: "Move databases in…" }));
+    expect(onMigrate).toHaveBeenCalled();
+  });
+});
+
+describe("a dialog whose command failed", () => {
+  const ends = (last: unknown, needs = false) => {
+    answers["jobs.start"] = () => ({ job: 9 });
+    answers["jobs.get"] = () => ({ running: false, events: needs ? [{ type: "preview", summary: "Load it", changes: [{ target: "shop", before: "a", after: "b" }] }, { type: "confirm", question: "Load it?" }] : [], finished: { job: 9, ok: false, exit: 1, needs_confirmation: needs, last } });
+  };
+
+  it("keeps a server's login as typed when attaching fails, and says why", async () => {
+    answers["config.stage"] = () => ({ token: "ab" });
+    ends({ type: "error", message: "Kiln couldn't log in to 127.0.0.1:3307 as app" });
+    answers["migrate.scan"] = () => ({ servers: [{ kind: "mariadb", port: 3307, version: "11.4", program: "XAMPP (mysqld.exe)", attached: null }], dbngin: [], dbngin_error: null, stopped: [], tools: [] });
+    shell(<MigratePage go={() => {}} />);
+    await userEvent.click(await screen.findByRole("button", { name: "Connect to MariaDB on port 3307" }));
+    await userEvent.type(screen.getByRole("textbox", { name: "User" }), "app");
+    await userEvent.type(screen.getByLabelText("Password"), "wrong");
+    await userEvent.click(screen.getByRole("button", { name: "Attach" }));
+    expect(await screen.findByText(/couldn't log in/)).toBeTruthy();
+    // The password went staged, never as an argument.
+    expect(commands()[0].args).toEqual(["service", "attach", "mariadb", "--port", "3307", "--user", "app", "--password-staged", "ab"]);
+    expect((screen.getByRole("textbox", { name: "User" }) as HTMLInputElement).value).toBe("app");
+    expect((screen.getByLabelText("Password") as HTMLInputElement).value).toBe("wrong");
+  });
+
+  it("stays when a dump fails or no file is chosen", async () => {
+    const onClose = vi.fn();
+    answers.pick_save = () => null;
+    shell(<DumpDialog instance={ours} onClose={onClose} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Database" }), "shop");
+    await userEvent.click(screen.getByRole("button", { name: "Choose where to save…" }));
+    expect(commands()).toEqual([]);
+    answers.pick_save = () => "D:/shop.sql";
+    ends({ type: "error", message: "mysqldump failed" });
+    await userEvent.click(await screen.findByRole("button", { name: "Choose where to save…" }));
+    expect(await screen.findByText("mysqldump failed")).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    ends({ type: "result" });
+    answers["jobs.get"] = () => ({ running: false, events: [], finished: { job: 9, ok: true, exit: 0, needs_confirmation: false, last: { type: "result" } } });
+    await userEvent.click(screen.getByRole("button", { name: "Choose where to save…" }));
+    await vi.waitFor(() => expect(onClose).toHaveBeenCalled());
+    // The failure's words went with the retry.
+    expect(screen.queryByText("mysqldump failed")).toBeNull();
+  });
+
+  it("comes back to a restore that was called off at its question", async () => {
+    const onClose = vi.fn();
+    answers.pick_sql = () => "D:/shop.sql";
+    ends({ type: "result" }, true);
+    shell(<RestoreDialog instance={ours} onClose={onClose} />);
+    await userEvent.type(screen.getByRole("textbox", { name: "Into the database" }), "shop");
+    await userEvent.click(screen.getByRole("button", { name: "Choose the .sql file…" }));
+    const question = await screen.findByRole("dialog", { name: "Restore into shop?" });
+    await userEvent.click(await within(question).findByRole("button", { name: "Cancel" }));
+    expect(await screen.findByRole("button", { name: "Choose the .sql file…" })).toBeTruthy();
+    expect(onClose).not.toHaveBeenCalled();
+    expect((screen.getByRole("textbox", { name: "Into the database" }) as HTMLInputElement).value).toBe("shop");
+  });
+});

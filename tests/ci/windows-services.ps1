@@ -1852,6 +1852,34 @@ CREATE DEFINER=app@localhost SQL SECURITY INVOKER VIEW named AS SELECT v FROM t 
             if ($code -eq 0 -or $again -notmatch 'already has a database called copied') { throw "copied over a database: $again" }
         }
         foreach ($to in 'mariadb-11.8', 'mysql-8.4') { Client $to $null 'DROP DATABASE copied;' | Out-Null }
+        # The same as the app does it (ADR 0099): found, previewed, copied as a job kilnd keeps.
+        Kiln daemon start | Out-Null
+        try {
+            $found = (Kiln daemon call migrate.scan | ConvertFrom-Json).servers | Where-Object { $_.port -eq 3399 }
+            if ($found.kind -ne 'mariadb' -or $found.attached -ne 'foreign') { throw "migrate.scan: $($found | ConvertTo-Json)" }
+            $words = '\"migrate\",\"databases\",\"foreign\",\"mysql-8.4\",\"--as\",\"kiln_foreign=from_app\",\"--\",\"kiln_foreign\",\"kiln_new\"'
+            $id = ((Kiln daemon call jobs.start ('{\"args\":[' + $words + '],\"mode\":\"preview\"}')) | ConvertFrom-Json).job
+            $job = WaitJob $id
+            $states = @($job.finished.last.data.databases | ForEach-Object { "$($_.database) $($_.to) $($_.state)" }) -join '; '
+            if (-not $job.finished.needs_confirmation -or $states -ne 'kiln_foreign from_app ready; kiln_new kiln_new blocked') { throw "the preview: $($job | ConvertTo-Json -Depth 8)" }
+            if ((Kiln db list mysql-8.4) -match 'from_app') { throw 'a preview made the database' }
+            $id = ((Kiln daemon call jobs.start ('{\"args\":[' + $words + '],\"mode\":\"apply\"}')) | ConvertFrom-Json).job
+            WaitJob $id | Out-Null
+            # Read again as a page opened later would: the job's list, then its lines and its end.
+            $kept = (Kiln daemon call jobs.list | ConvertFrom-Json) | Where-Object { $_.job -eq $id }
+            if ($kept.args[1] -ne 'databases' -or $kept.mode -ne 'apply') { throw "jobs.list: $($kept | ConvertTo-Json -Depth 5)" }
+            $job = (Kiln daemon call jobs.get ('{\"job\":' + $id + '}')) | ConvertFrom-Json
+            $states = @($job.finished.last.data.databases | ForEach-Object { "$($_.database) $($_.state)" }) -join '; '
+            # One was named and refused, so it ends as an error, with every database's end all the same.
+            if ($job.finished.ok -or $states -ne 'kiln_foreign verified; kiln_new skipped') { throw "the copy: $($job | ConvertTo-Json -Depth 8)" }
+            $steps = @($job.events | Where-Object { $_.type -eq 'item' -and $_.item.database -eq 'kiln_foreign' } | ForEach-Object { $_.item.state }) -join ' '
+            if ($steps -ne 'waiting reading loading checking verified') { throw "its states: $steps" }
+            Expect 'one' (Client 'mysql-8.4' 'from_app' 'SELECT v FROM named;')
+        } finally {
+            & $Kiln daemon stop 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+            Client 'mysql-8.4' $null 'DROP DATABASE IF EXISTS from_app;' | Out-Null
+        }
         $lacks = & $Kiln migrate databases foreign mysql-8.4 kiln_new --yes 2>&1 | Out-String
         $global:LASTEXITCODE = 0
         Expect 'uses the collation utf8mb4_uca1400_ai_ci' $lacks
