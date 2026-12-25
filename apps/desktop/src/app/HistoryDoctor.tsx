@@ -8,6 +8,7 @@ import { Tag } from "../components/Tag";
 import type { DoctorReport, Finding, HistoryList, Operation } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 /** "Today", "Yesterday" or the date, for grouping operations by day. */
 export function dayOf(ms: number | null, now = new Date()): string {
@@ -46,7 +47,7 @@ export function HistoryPage() {
       <p className="m-0 max-w-[68ch] px-1 text-[13px] text-text-2">
         Everything Kiln changed on this PC, newest first. Undo shows what it will put back before it does; undoing an older change can need the newer ones undone first.
       </p>
-      {history.error && <p className="m-0 px-1 text-[13px] text-text-2">{history.error}</p>}
+      <ReadState read={history} what="what Kiln changed" />
       {history.data && ops.length === 0 && (
         <p className="m-0 px-1 text-[13px] text-text-2">
           {history.data.hidden > 0 ? `Nothing Kiln changed is in effect now. ${history.data.hidden} earlier change${history.data.hidden === 1 ? " was" : "s were"} undone: Show undone lists them.` : "Kiln hasn't changed anything on this PC yet."}
@@ -121,20 +122,22 @@ export function DoctorPage() {
       actions={
         <>
           <Switch label="Show what's fine" checked={everything} onChange={setEverything} />
-          <Button size="sm" onClick={report.reload}>
-            Check again
+          <Button size="sm" disabled={report.loading} onClick={report.reload}>
+            {report.loading ? "Checking…" : "Check again"}
           </Button>
         </>
       }
     >
-      <p className="m-0 max-w-[68ch] px-1 text-[13px] text-text-2">
-        {report.data
-          ? problems.length === 0
-            ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
-            : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look. Fix runs Kiln's fix; the others say what to do.`
-          : "Checking Kiln, its ports, the web server, PHP, sites, the hosts file and services…"}
-      </p>
-      {report.error && <p className="m-0 px-1 text-[13px] text-text-2">{report.error}</p>}
+      {(report.data || !report.error) && (
+        <p role="status" className="m-0 max-w-[68ch] px-1 text-[13px] text-text-2">
+          {!report.data || report.loading
+            ? "Checking Kiln, its ports, the web server, PHP, sites, the hosts file and services…"
+            : problems.length === 0
+              ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
+              : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look. Fix runs Kiln's fix; the others say what to do.`}
+        </p>
+      )}
+      {report.error && <ReadState read={report} what="Kiln's checks" />}
       {byArea(shown).map(([area, group]) => (
         <Section key={area} title={area}>
           {group.map((f, i) => (

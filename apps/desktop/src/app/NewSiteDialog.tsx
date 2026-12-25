@@ -133,18 +133,23 @@ export function NewSiteDialog({ folders, onClose }: { folders: string[]; onClose
           )}
         </div>
         <p className="-mt-2 mb-0 text-xs text-text-3">{what}</p>
-        <div className="flex items-end gap-3">
-          <TextField label="In the folder" className="min-w-0 flex-1" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="D:\\Code" hint="A parked folder serves it as soon as it's made." />
-          <Button
-            className="mb-[22px]"
-            onClick={async () => {
-              const picked = await pickFolder("Choose where the project's folder goes");
-              if (picked) setFolder(picked);
-            }}
-          >
-            Choose…
-          </Button>
-        </div>
+        <TextField
+          label="In the folder"
+          value={folder}
+          onChange={(e) => setFolder(e.target.value)}
+          placeholder="D:\\Code"
+          hint="A parked folder serves it as soon as it's made."
+          addon={
+            <Button
+              onClick={async () => {
+                const picked = await pickFolder("Choose where the project's folder goes");
+                if (picked) setFolder(picked);
+              }}
+            >
+              Choose…
+            </Button>
+          }
+        />
         <div className="grid grid-cols-2 gap-4">
           <Select label="PHP" className="w-full" value={version} onChange={(e) => setVersion(e.target.value)} options={[{ value: "", label: "The default" }, ...lines.map((l) => ({ value: l, label: `PHP ${l}` }))]} />
           {chosen.databases !== "none" &&

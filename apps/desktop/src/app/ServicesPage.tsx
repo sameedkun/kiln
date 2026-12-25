@@ -21,10 +21,12 @@ import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { TextField } from "../components/TextField";
+import { radioKeys } from "../components/radio";
 import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type JobRecord, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 import { useProgress } from "./RuntimePages";
 import { Meter } from "../components/Meter";
 
@@ -171,7 +173,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
         </>
       }
     >
-      {services.error && <p className="text-[13px] text-bad">{services.error}</p>}
+      <ReadState read={services} what="your services" />
       {due.length > 0 && (
         <Notice
           tone="attention"
@@ -333,6 +335,8 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
   // Reverb, the one service here that runs in a project, needs a Laravel one.
   const projects = (sites?.sites ?? []).filter((s) => s.source !== "alias" && s.driver === "laravel");
   const ready = kind !== null && (kind.runs_in_project ? project !== "" : version !== "");
+  const offered = (catalog.data?.kinds ?? []).filter((k) => !isDevProcess(k));
+  const canAdd = (k: ServiceKind) => k.runs_in_project || k.versions.length > 0;
   return (
     <JobDialog
       title="Add a service"
@@ -351,15 +355,16 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
       }
     >
       <p className="mt-0">Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1).</p>
-      {catalog.error && <p className="text-text">{catalog.error}</p>}
-      <div role="radiogroup" aria-label="Service" className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
-        {catalog.data?.kinds.filter((k) => !isDevProcess(k)).map((k) => (
+      <ReadState read={catalog} what="what Kiln can add" />
+      <div role="radiogroup" aria-label="Service" onKeyDown={radioKeys} className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
+        {offered.map((k) => (
           <button
             key={k.kind}
             type="button"
             role="radio"
             aria-checked={kind?.kind === k.kind}
-            disabled={!k.runs_in_project && k.versions.length === 0}
+            tabIndex={(kind ?? offered.find(canAdd))?.kind === k.kind ? 0 : -1}
+            disabled={!canAdd(k)}
             onClick={() => {
               setKind(k);
               setVersion(k.versions[0] ?? "");
@@ -430,7 +435,7 @@ function LogsDialog({ instance, onClose }: { instance: Instance; onClose: () => 
   const logs = useRead<ServiceLogs>("services.logs", { name: instance.name, lines: 300 });
   return (
     <Dialog open wide onClose={onClose} title={`${instance.name}'s log`} footer={<Button onClick={onClose}>Close</Button>}>
-      {logs.error && <p className="m-0 text-text">{logs.error}</p>}
+      <ReadState read={logs} what="its log" />
       {logs.data && logs.data.files.length === 0 && <p className="m-0">It hasn't written anything yet.</p>}
       {logs.data?.files.map((f) => (
         <div key={f.path} className="mb-3">

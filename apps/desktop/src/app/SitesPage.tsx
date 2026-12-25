@@ -1,12 +1,12 @@
 import { Add16Regular, ArrowDownload16Regular, Delete16Regular, Folder16Regular, Globe20Regular, Link16Regular, LockClosed12Regular, MoreHorizontal16Regular, Open16Regular } from "@fluentui/react-icons";
-import { useState, type ReactNode } from "react";
+import { useState } from "react";
 import { Button } from "../components/Button";
 import { FrameworkMark } from "../components/FrameworkMark";
 import { Dialog } from "../components/Dialog";
 import { Menu } from "../components/Menu";
 import { Page } from "../components/Page";
 import { Select } from "../components/Select";
-import { Detail, Row, RowName, Section } from "../components/Rows";
+import { Detail, Empty, Row, RowName, Section } from "../components/Rows";
 import { Switch } from "../components/Switch";
 import { Tag } from "../components/Tag";
 import { TextField } from "../components/TextField";
@@ -15,6 +15,7 @@ import { useChanges } from "./Change";
 import { useHttpsByDefault, useRead } from "./hooks";
 import { WebStopped } from "./Home";
 import { NewSiteDialog } from "./NewSiteDialog";
+import { ReadState } from "./ReadState";
 
 const cols = "minmax(200px,1.4fr) 150px 80px 80px minmax(0,1fr) 112px";
 
@@ -249,7 +250,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
     >
       <WebStopped />
       <TextField label="Find a site" placeholder="Name or framework" value={filter} onChange={(e) => setFilter(e.target.value)} className="mb-6 max-w-[320px]" />
-      {sites.error && <p className="text-[13px] text-bad">{sites.error}</p>}
+      <ReadState read={sites} what="your sites" />
       {sites.data && total === 0 && (
         <p className="m-0 max-w-[60ch] text-[13px] text-text-2">No sites yet. Link a project's folder, park a folder of projects, or proxy a name to a dev server: "Add a site" above.</p>
       )}
@@ -303,10 +304,6 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
       {grouping && <GroupDialog site={grouping} groups={[...new Set((sites.data?.sites ?? []).flatMap((s) => (s.group ? [s.group] : [])))]} onClose={() => setGrouping(null)} />}
     </Page>
   );
-}
-
-function Empty({ children }: { children: ReactNode }) {
-  return <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{children}</li>;
 }
 
 function LinkDialog({ folder, onClose }: { folder: string; onClose: () => void }) {
@@ -414,7 +411,7 @@ function SetUpDialog({ folder, onClose }: { folder: string; onClose: () => void 
   );
 }
 
-function ProxyDialog({ onClose }: { onClose: () => void }) {
+export function ProxyDialog({ onClose }: { onClose: () => void }) {
   const { run } = useChanges();
   const [name, setName] = useState("");
   const [target, setTarget] = useState("");

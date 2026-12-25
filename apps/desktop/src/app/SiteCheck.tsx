@@ -9,6 +9,7 @@ import { byArea, fixWay, statusOf, statusWord } from "./HistoryDoctor";
 
 export { fixWay };
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 const areaTitles: Record<string, string> = {
   project: "Project",
@@ -50,20 +51,20 @@ export function SiteCheck({ site }: { site: Site }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3 px-1">
-        <p className="m-0 mr-auto max-w-[68ch] text-[13px] text-text-2">
-          {report.data
-            ? problems.length === 0
-              ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
-              : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look.`
-            : report.error
-              ? report.error
-              : `Checking ${site.host}'s .env, packages, database, PHP and its answer…`}
+        <p role="status" className="m-0 mr-auto max-w-[68ch] text-[13px] text-text-2">
+          {report.loading
+            ? `Checking ${site.host}'s .env, packages, database, PHP and its answer…`
+            : report.data &&
+              (problems.length === 0
+                ? `Nothing needs you: ${findings.filter((f) => f.status === "ok").length} checks passed.`
+                : `${problems.length} thing${problems.length === 1 ? " needs" : "s need"} a look.`)}
         </p>
         <Switch label="Show what's fine" checked={everything} onChange={setEverything} />
-        <Button size="sm" onClick={report.reload}>
-          Check again
+        <Button size="sm" disabled={report.loading} onClick={report.reload}>
+          {report.loading ? "Checking…" : "Check again"}
         </Button>
       </div>
+      {report.error && <ReadState read={report} what={`${site.host}'s checks`} />}
       {byArea(worstFirst(shown).sort((a, b) => Object.keys(areaTitles).indexOf(a.area) - Object.keys(areaTitles).indexOf(b.area))).map(([area, group]) => (
         <Section key={area} title={areaTitles[area] ?? area}>
           {group.map((f, i) => (

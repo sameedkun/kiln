@@ -67,7 +67,7 @@ describe("the set-up (ADR 0057)", () => {
     await open();
     const nav = document.querySelector("nav[aria-label=Pages]")!;
     expect(nav.closest("[inert]")).not.toBeNull();
-    expect(document.activeElement?.textContent).toBe("Welcome to Kiln");
+    await waitFor(() => expect(document.activeElement?.textContent).toBe("Welcome to Kiln"));
     await userEvent.click(screen.getByRole("button", { name: /Projects$/ }));
     expect(document.activeElement?.textContent).toBe("Your projects");
     await userEvent.click(screen.getByRole("button", { name: "Finish later" }));

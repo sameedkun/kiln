@@ -12,6 +12,7 @@ import { loginItem, onEvent, pickFolder, setStartIn, setToasts, settingsGet, typ
 import { useChanges } from "./Change";
 import { UpdatesSection } from "./KilnUpdate";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 /** Settings' tabs (ADR 0103), each reached as the page `settings:<id>`. */
 export const settingsTabs = [
@@ -172,6 +173,7 @@ function KilnSection() {
   return (
     <>
     <Section title="Web server">
+      <ReadState as="li" read={settings} what="Kiln's settings" />
       <SettingRow title="Web server ports" control={s && <Button size="sm" onClick={() => setEditing(true)}>Change…</Button>}>
         {portsWords}
       </SettingRow>
@@ -265,7 +267,8 @@ function FootprintSection() {
   const f = footprint.data;
   return (
     <>
-      <Section title="Memory and CPU" meta={f ? `${size(f.memory_bytes)} together` : "measuring…"} action={<Button variant="quiet" size="sm" onClick={footprint.reload}>Measure again</Button>}>
+      <Section title="Memory and CPU" meta={f ? `${size(f.memory_bytes)} together` : undefined} action={<Button variant="quiet" size="sm" disabled={footprint.loading} onClick={footprint.reload}>{footprint.loading ? "Measuring…" : "Measure again"}</Button>}>
+        <ReadState as="li" read={footprint} what="how much Kiln uses" />
         {f && f.processes.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No Kiln process is running.</li>}
         {f?.processes.map((p) => (
           <Row key={p.label} columns="minmax(200px,1fr) 110px 90px">
@@ -322,7 +325,8 @@ function ServicesSection() {
   const settings = useRead<KilnSettings>("settings.get");
   const { run } = useChanges();
   const s = settings.data;
-  if (!s?.services_data_default) return null;
+  if (!s) return <ReadState read={settings} what="Kiln's settings" />;
+  if (!s.services_data_default) return null;
   const chosen = s.services_data_folder ?? null;
   const choose = async () => {
     const folder = await pickFolder("Where new services keep their data");
@@ -357,7 +361,7 @@ function SnapshotsSection() {
   const settings = useRead<SnapshotSettings>("snapshots.settings");
   const { run } = useChanges();
   const s = settings.data;
-  if (!s) return null;
+  if (!s) return <ReadState read={settings} what="how Kiln takes snapshots" />;
   return (
     <Section title="Snapshots">
       <SettingRow
@@ -427,6 +431,7 @@ function NamesSection() {
   const settings = useRead<KilnSettings>("settings.get");
   const { confirm } = useChanges();
   const on = settings.data?.wildcard_dns ?? false;
+  if (!settings.data) return null;
   return (
     <Section title="Site names">
       <SettingRow
@@ -476,6 +481,7 @@ function AssistantsSection() {
   const s = settings.data;
   return (
     <Section title="AI assistants">
+      <ReadState as="li" read={settings} what="Kiln's settings" />
       <SettingRow title="Kiln's MCP server" control={<code className="rounded-md bg-hover px-2 py-1 font-mono text-[12.5px]">kiln mcp</code>}>
         Add an MCP server that runs <code className="font-mono text-xs text-text">kiln mcp</code> in your assistant's settings (Claude Code, Cursor, VS Code). It reads your
         sites, services, logs, request timing, history and the doctor's checks. Kiln adds itself to no assistant.

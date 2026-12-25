@@ -4,6 +4,7 @@ import { Notice } from "../components/Notice";
 import { TextField } from "../components/TextField";
 import { call, message, runJob, type JobEvent, type JobFinished, type Site, type SiteCommands as Commands } from "./api";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 /** The most lines kept on screen; older ones scroll away. */
 const KEEP = 4000;
@@ -159,7 +160,7 @@ export function SiteCommands({ site }: { site: Site }) {
           {asking.warn}
         </Notice>
       )}
-      {has.error && <p className="m-0 text-[13px] text-text-2">{has.error}</p>}
+      <ReadState read={has} what={`${site.host}'s commands`} />
       <div>
         <TextField
           label="Command"

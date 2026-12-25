@@ -704,7 +704,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         const method = String(p.method);
         const answer = reads[method];
         if (!answer) throw `the fake daemon has no answer for ${method}`;
-        return answer((p.params as Record<string, unknown>) ?? {});
+        const params = (p.params as Record<string, unknown>) ?? {};
+        const delay = Number(query.get("delay") ?? 0);
+        const reply = () => {
+          if (query.getAll("fail").includes(method)) throw `(fake) ${method} failed: the state database is locked`;
+          return answer(params);
+        };
+        return delay ? sleep(delay).then(reply) : reply();
       }
       const answer = commands[command];
       // Window and tray commands (set_tray, window_action, fit_popup…) do nothing here.

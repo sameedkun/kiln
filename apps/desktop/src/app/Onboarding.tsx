@@ -8,6 +8,7 @@ import { Switch } from "../components/Switch";
 import { call, message, pickFolder, runJob, setOnboardingDismissed, siteName, type PhpAvailable, type SetupStatus } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 import { ProgressLine, useProgress } from "./RuntimePages";
 
 // First-run onboarding (ADR 0057): each step says what it changes, every change runs as a job
@@ -101,8 +102,8 @@ export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigr
 
       <main ref={body} className="overflow-auto px-12 py-10">
         <div className="max-w-[640px]">
-          {status.error && <p className="text-[13px] text-bad">{status.error}</p>}
           <StepBody id={step.id} status={status.data} done={done} reload={status.reload} onMigrate={onMigrate} />
+          <ReadState read={status} what="what is set up" />
           <div className="mt-8 flex items-center gap-2 border-t border-line pt-5">
             {step.id === "done" && (
               <Button variant="ink" onClick={finish}>
