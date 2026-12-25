@@ -197,9 +197,14 @@ impl Item {
         })
     }
 
-    /// The report of one that wasn't tried.
+    /// The report of one that can't be copied.
     fn skipped(&self) -> Value {
-        json!({"database": self.database.name, "to": self.to, "state": "skipped", "why": self.fit.blockers})
+        self.left_out(&self.fit.blockers)
+    }
+
+    /// The report of one that wasn't tried.
+    fn left_out(&self, why: &[String]) -> Value {
+        json!({"database": self.database.name, "to": self.to, "state": "skipped", "why": why})
     }
 }
 
@@ -267,6 +272,7 @@ pub fn databases(
         return Ok(());
     }
 
+    crate::stop::listen();
     let users = crate::service::database_users(&source.record);
     let mut report = Vec::new();
     let mut unwell = 0;
@@ -277,6 +283,13 @@ pub fn databases(
         crate::out::item(&item.skipped());
     }
     for item in &ready {
+        if crate::stop::asked() {
+            unwell += 1;
+            let left = item.left_out(&[crate::stop::WHY.to_owned()]);
+            crate::out::item(&left);
+            report.push(left);
+            continue;
+        }
         let outcome = copy(&source, &dest, item, &dir, keep_dumps);
         if !matches!(outcome, Outcome::Verified(_)) {
             unwell += 1;
@@ -292,6 +305,11 @@ pub fn databases(
     }
     report.extend(blocked.iter().map(Item::skipped));
     crate::out::data(json!({"from": from, "to": to, "databases": report}));
+    if crate::stop::asked() {
+        return Err(format!(
+            "stopped, as you asked: what was copied before stays, and {from} is as it was"
+        ));
+    }
     if unwell > 0 {
         return Err(format!(
             "{unwell} of {} not copied and verified; {from} is as it was",
@@ -480,6 +498,7 @@ fn copy_through(
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, f));
     let loaded = contents::read(engine, open().map_err(unreadable)?).map_err(unreadable)?;
+    crate::stop::check()?;
     if !loaded.complete {
         return Err(format!("the dump of {name} ended early"));
     }
@@ -535,6 +554,10 @@ fn copy_through(
     });
     let changes = match result {
         Ok(changes) => changes,
+        // What broke off is the stop's doing, whichever program said it first.
+        Err(_) if crate::stop::asked() => {
+            return Err(undo(dest, &item.to, note, crate::stop::WHY));
+        }
         Err(e) => return Err(undo(dest, &item.to, note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
@@ -553,28 +576,43 @@ fn copy_through(
         );
     }
 
+    Ok(compare(dest, dest_engine, item, &loaded, file))
+}
+
+/// Reads a copy back from its server, and compares it with what was `loaded` into it, which is in
+/// `file`.
+fn compare(dest: &Side, engine: Engine, item: &Item, loaded: &Contents, file: &Path) -> Outcome {
+    let to = dest.endpoint();
+    let total = std::fs::metadata(file).map_or(0, |m| m.len());
     let label = format!("Checking {}", item.to);
     item.begins("checking", &label);
     let copied = to
         .dump(&item.to)
-        .and_then(|launch| read_dump(&launch, dest_engine, &label, total));
-    Ok(match copied {
+        .and_then(|launch| read_dump(&launch, engine, &label, total));
+    match copied {
         Ok(copied) => {
-            let mut differences = contents::differences(&loaded, &copied);
+            let mut differences = contents::differences(loaded, &copied);
             // Both were read the same way: what Kiln didn't see in one it didn't in the other.
             // The server's own list says whether it saw every table.
-            differences.extend(contents::unseen(&item.database.tables, &loaded));
+            differences.extend(contents::unseen(&item.database.tables, loaded));
             if differences.is_empty() {
                 Outcome::Verified(copied)
             } else {
                 Outcome::Different(differences, file.to_owned())
             }
         }
+        Err(_) if crate::stop::asked() => Outcome::Different(
+            vec![format!(
+                "it wasn't compared with the original: {}",
+                crate::stop::WHY
+            )],
+            file.to_owned(),
+        ),
         Err(e) => Outcome::Different(
             vec![format!("Kiln couldn't read the copy back: {e}")],
             file.to_owned(),
         ),
-    })
+    }
 }
 
 fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
@@ -714,6 +752,11 @@ fn dump_to(launch: &Launch, file: &Path, name: &str, bytes: u64) -> Result<(), S
     let every = (bytes / 50).max(4_194_304);
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         std::thread::sleep(Duration::from_millis(100));
+        if let Err(why) = crate::stop::check() {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(why);
+        }
         let now = std::fs::metadata(file).map_or(0, |m| m.len());
         if crate::out::json() && now >= last + every {
             last = now;
@@ -789,6 +832,7 @@ impl<'a, R> Counted<'a, R> {
 
 impl<R: Read> Read for Counted<'_, R> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        crate::stop::check().map_err(std::io::Error::other)?;
         let n = self.from.read(buf)?;
         self.done += n as u64;
         // The total can be another dump's size, near this one's: never more than all of it.

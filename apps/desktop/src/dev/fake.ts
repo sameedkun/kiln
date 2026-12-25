@@ -252,6 +252,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   const query = new URLSearchParams(location.search);
 
   /** `kiln migrate databases` (ADR 0097), with one of each way to end. */
+  let stopAsked = false;
   const migrate = (args: string[]): Script => {
     const [, , from, to] = args;
     const names = args.slice(args.indexOf("--") + 1);
@@ -272,20 +273,29 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       plan,
       play: async (say, wait) => {
         const report: CopyItem[] = [];
+        stopAsked = false;
         for (const t of chosen) await say({ type: "item", item: { database: t.name, to: as(t), bytes: t.bytes, state: "waiting" } });
         for (const t of chosen) {
           const at = { database: t.name, to: as(t), bytes: t.bytes };
+          if (stopAsked) {
+            const left: CopyItem = { ...at, state: "skipped", why: ["you stopped it"] };
+            await say({ type: "item", item: left });
+            report.push(left);
+            continue;
+          }
           for (const [state, verb] of [["reading", "Reading"], ["loading", "Loading"], ["checking", "Checking"]] as const) {
             await say({ type: "item", item: { ...at, state } });
             for (let i = 1; i <= 6; i++) {
+              if (stopAsked) break;
               await wait(query.has("copying") ? 1500 : 160);
               await say({ type: "progress", label: `${verb} ${t.name}`, done: (t.bytes * i) / 6, total: t.bytes });
             }
             if (t.ends === "fails" && state === "loading") break;
           }
           const sites = Object.keys(using).filter((h) => using[h] === t.name);
-          const end: CopyItem =
-            t.ends === "fails"
+          const end: CopyItem = stopAsked
+            ? { ...at, state: "failed", sites, why: `you stopped it\nNothing of it was kept on ${to}.` }
+            : t.ends === "fails"
               ? { ...at, state: "failed", sites, why: "mysql failed (exit code: 1):\nERROR 1146 (42S02) at line 214: Table 'crm.customers' doesn't exist\nNothing of it was kept on mysql-9.7." }
               : t.ends === "differs"
                 ? { ...at, state: "copied", sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
@@ -667,10 +677,13 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       if (!found) throw `no job ${job}`;
       return found;
     },
-    "jobs.stop": () => ({ stopped: true }),
+    "jobs.stop": () => {
+      stopAsked = true;
+      return { stopped: true };
+    },
     "jobs.start": ({ args, mode }) => {
       const id = nextJob++;
-      jobs.set(id, { job: id, args: args as string[], mode: mode as "preview" | "apply", started: new Date().toISOString(), running: true, finished: null, events: [] });
+      jobs.set(id, { job: id, args: args as string[], mode: mode as "preview" | "apply", started: new Date().toISOString(), running: true, stoppable: (args as string[])[0] === "migrate" && mode === "apply", finished: null, events: [] });
       // After the answer, as kilnd does: the page subscribes before it asks.
       setTimeout(() => play(id, args as string[], mode as "preview" | "apply"), 0);
       return { job: id };

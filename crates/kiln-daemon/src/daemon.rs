@@ -1042,7 +1042,7 @@ impl Daemon {
             // A long one is told when it ends (ADR 0087 §1): the user has moved on meanwhile.
             if mode == Mode::Apply && began.elapsed() >= LONG_JOB {
                 let command = format!("kiln {}", args.join(" "));
-                let stopped = outcome.last["message"].as_str() == Some("stopped");
+                let stopped = stop.as_deref().is_some_and(jobs::Stop::was_stopped);
                 let (title, body) = if outcome.ok {
                     (format!("Done: {command}"), "It worked.".to_owned())
                 } else if stopped {
@@ -1244,7 +1244,7 @@ impl Handler for Daemon {
     }
 }
 
-/// `jobs.get`, and `jobs.stop` (ADR 0084 §4: only a `kiln run` job).
+/// `jobs.get`, and `jobs.stop` (ADR 0084 §4, 0109: `kiln run`, and a copy of databases).
 fn job_method(jobs: &Jobs, log: &Log, method: &str, params: &Value) -> Result<Value, RpcError> {
     let id = params["job"]
         .as_u64()
