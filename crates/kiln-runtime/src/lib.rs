@@ -150,6 +150,17 @@ impl Asked {
     }
 }
 
+/// The version in a project's `.php-version`, if it names one Kiln can tell.
+#[must_use]
+pub fn php_version_file(project: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(project.join(".php-version")).ok()?;
+    // Windows' editors put a byte order mark in front.
+    let text = text.trim_start_matches('\u{feff}');
+    let line = text.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let version = line.strip_prefix("php-").unwrap_or(line);
+    is_version_spec(version).then(|| version.to_owned())
+}
+
 /// What the files of `project` ask for beside `kiln.toml`: `.php-version`, as phpenv and others
 /// read it; else, when `default` doesn't meet `composer.json`, the newest installed that does. One
 /// that names no version Kiln can tell, or that nothing installed meets, is passed over.
@@ -158,14 +169,8 @@ fn asked_in_files(
     default: Option<&PhpRecord>,
     installed: &[PhpRecord],
 ) -> Option<(String, Asked)> {
-    if let Ok(text) = std::fs::read_to_string(project.join(".php-version")) {
-        // Windows' editors put a byte order mark in front.
-        let text = text.trim_start_matches('\u{feff}');
-        let line = text.lines().map(str::trim).find(|l| !l.is_empty());
-        let version = line.map(|l| l.strip_prefix("php-").unwrap_or(l));
-        if let Some(version) = version.filter(|v| is_version_spec(v)) {
-            return Some((version.to_owned(), Asked::PhpVersion));
-        }
+    if let Some(version) = php_version_file(project) {
+        return Some((version, Asked::PhpVersion));
     }
     let composer = std::fs::read_to_string(project.join("composer.json")).ok()?;
     let composer: serde_json::Value = serde_json::from_str(&composer).ok()?;

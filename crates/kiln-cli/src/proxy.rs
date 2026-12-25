@@ -2,7 +2,8 @@
 //!
 //! [ADR 0032]: ../../../docs/adr/0032-proxy-sites.md
 
-use kiln_state::ProxyRecord;
+use kiln_core::HostName;
+use kiln_state::{ProxyRecord, StateStore};
 use kiln_web::ProxyTarget;
 
 use crate::web::{apply_site_change, host_name, open_store, resolved};
@@ -12,24 +13,7 @@ pub fn proxy(name: &str, target: &str, secure: bool) -> Result<(), String> {
     let host = host_name(name)?;
     let target = ProxyTarget::parse(target).map_err(|e| e.to_string())?;
     let mut store = open_store()?;
-    if let Some(site) = store.site(host.as_str()).map_err(|e| e.to_string())? {
-        return Err(format!(
-            "{host} is linked to {}; `kiln unlink {name}` first, or pick another name",
-            site.root.display()
-        ));
-    }
-    if secure {
-        crate::web::ca_files()?;
-    }
-    let previous = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
-    store
-        .put_proxy(&ProxyRecord {
-            host: host.to_string(),
-            target: target.to_string(),
-            // Run again without --secure, an HTTPS proxy stays HTTPS (`kiln unsecure` ends it).
-            secure: secure || previous.as_ref().is_some_and(|p| p.secure),
-        })
-        .map_err(|e| e.to_string())?;
+    let previous = put_proxy(&mut store, &host, &target, secure)?;
     match previous {
         Some(old) if old.target != target.to_string() => {
             say!("{host} now proxies to {target} (was {}).", old.target);
@@ -56,6 +40,34 @@ pub fn proxy(name: &str, target: &str, secure: bool) -> Result<(), String> {
     crate::web::hosts_hint(host.as_str());
     crate::coexist::note_shared_names(&store, &[host.to_string()]);
     apply_site_change(&store)
+}
+
+/// Makes `host` a proxy to `target`, and nothing else; the proxy it was before.
+pub(crate) fn put_proxy(
+    store: &mut StateStore,
+    host: &HostName,
+    target: &ProxyTarget,
+    secure: bool,
+) -> Result<Option<ProxyRecord>, String> {
+    if let Some(site) = store.site(host.as_str()).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "{host} is linked to {}; `kiln unlink {host}` first, or pick another name",
+            site.root.display()
+        ));
+    }
+    if secure {
+        crate::web::ca_files()?;
+    }
+    let previous = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
+    store
+        .put_proxy(&ProxyRecord {
+            host: host.to_string(),
+            target: target.to_string(),
+            // Run again without --secure, an HTTPS proxy stays HTTPS (`kiln unsecure` ends it).
+            secure: secure || previous.as_ref().is_some_and(|p| p.secure),
+        })
+        .map_err(|e| e.to_string())?;
+    Ok(previous)
 }
 
 /// `kiln unproxy <name>`.

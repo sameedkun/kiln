@@ -55,15 +55,34 @@ pub(crate) fn forget(store: &mut StateStore, host: &str) -> Result<Vec<String>, 
 pub fn add(site: &str, names: &[String]) -> Result<(), String> {
     let mut store = crate::web::open_store()?;
     let main = main_site(&store, site)?;
-    let tld = kiln_runtime::tld(&store).map_err(|e| e.to_string())?;
-    let resolved = crate::web::resolved(&store)?;
-    let proxies = crate::web::proxy_specs(&store)?;
-    let mut all = kiln_runtime::domains(&store);
+    let added = put_names(&mut store, &main, names)?;
+    if added.is_empty() {
+        return Ok(());
+    }
+    for host in &added {
+        say!("{host} is another name for {main} now.");
+        crate::web::hosts_hint(host.as_str());
+    }
+    let hosts: Vec<String> = added.iter().map(ToString::to_string).collect();
+    crate::coexist::note_shared_names(&store, &hosts);
+    crate::web::apply_site_change(&store)
+}
+
+/// Gives the site `main` more names, and nothing else; the ones it didn't have.
+pub(crate) fn put_names(
+    store: &mut StateStore,
+    main: &HostName,
+    names: &[String],
+) -> Result<Vec<HostName>, String> {
+    let tld = kiln_runtime::tld(store).map_err(|e| e.to_string())?;
+    let resolved = crate::web::resolved(store)?;
+    let proxies = crate::web::proxy_specs(store)?;
+    let mut all = kiln_runtime::domains(store);
     let mut added = Vec::new();
     for name in names {
         let host = kiln_sites::full_name(name, &tld)?;
         if let Some(s) = resolved.sites.iter().find(|s| s.host == host) {
-            if s.alias_of.as_ref() == Some(&main) {
+            if s.alias_of.as_ref() == Some(main) {
                 say!("{host} is already a name of {main}.");
                 continue;
             }
@@ -81,17 +100,27 @@ pub fn add(site: &str, names: &[String]) -> Result<(), String> {
             added.push(host);
         }
     }
-    if added.is_empty() {
-        return Ok(());
+    if !added.is_empty() {
+        save(store, &all)?;
     }
-    save(&mut store, &all)?;
-    for host in &added {
-        say!("{host} is another name for {main} now.");
-        crate::web::hosts_hint(host.as_str());
+    Ok(added)
+}
+
+/// Takes one of its names from the site `main`, and nothing else; whether it had it.
+pub(crate) fn drop_name(store: &mut StateStore, main: &str, name: &str) -> Result<bool, String> {
+    let mut all = kiln_runtime::domains(store);
+    let Some(list) = all.get_mut(main) else {
+        return Ok(false);
+    };
+    let Some(at) = list.iter().position(|n| n == name) else {
+        return Ok(false);
+    };
+    list.remove(at);
+    if list.is_empty() {
+        all.remove(main);
     }
-    let hosts: Vec<String> = added.iter().map(ToString::to_string).collect();
-    crate::coexist::note_shared_names(&store, &hosts);
-    crate::web::apply_site_change(&store)
+    save(store, &all)?;
+    Ok(true)
 }
 
 /// `kiln domain remove <site> <name>...`.

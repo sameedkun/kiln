@@ -5,7 +5,7 @@ import { Logo } from "../components/Logo";
 import { Select } from "../components/Select";
 import { SettingRow } from "../components/SettingRow";
 import { Switch } from "../components/Switch";
-import { call, message, pickFolder, runJob, setOnboardingDismissed, siteName, type PhpAvailable, type SetupStatus } from "./api";
+import { call, message, pickFolder, runJob, setOnboardingDismissed, siteName, type HerdPlan, type PhpAvailable, type SetupStatus } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
@@ -43,7 +43,7 @@ export function nextStep(status: SetupStatus | undefined, from: number): number 
   return steps.length - 1;
 }
 
-export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigrate: () => void }) {
+export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigrate: (what: "sites" | "databases") => void }) {
   const status = useRead<SetupStatus>("setup.status");
   const [at, setAt] = useState(0);
   const step = steps[at];
@@ -149,7 +149,22 @@ function Done({ children }: { children: ReactNode }) {
   );
 }
 
-function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?: SetupStatus; done: boolean; reload: () => void; onMigrate: () => void }) {
+/** With Herd on this PC, its sites come over together. Nothing is said when it isn't, or can't be read. */
+function FromHerd({ onOpen }: { onOpen: () => void }) {
+  const plan = useRead<HerdPlan>("migrate.sites").data;
+  const ready = (plan?.items ?? []).filter((i) => i.state === "ready");
+  if (!plan?.herd || ready.length === 0) return null;
+  return (
+    <div className="mb-6 border-b border-line pb-6">
+      <p className="m-0 mb-2 text-sm">Laravel Herd is on this PC. Kiln can set up its sites here in one go, and leaves Herd as it is.</p>
+      <Button variant="ink" onClick={onOpen}>
+        Look at Herd's sites…
+      </Button>
+    </div>
+  );
+}
+
+function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?: SetupStatus; done: boolean; reload: () => void; onMigrate: (what: "sites" | "databases") => void }) {
   const { run, confirm, names } = useChanges();
   const { progress, onLine, clear } = useProgress();
   // Which button is working: it says so, the others wait.
@@ -203,6 +218,7 @@ function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?
       return (
         <>
           <Heading title="Your projects">Park a folder of projects and each folder in it becomes a site, or link one project.</Heading>
+          <FromHerd onOpen={() => onMigrate("sites")} />
           <div className="flex flex-wrap gap-2">
             <Button
               disabled={busy}
@@ -247,7 +263,7 @@ function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?
           )}
           <div className="mt-6">
             <p className="m-0 mb-2 text-sm">Databases in DBngin, Herd or XAMPP? Kiln can copy them over. That has a page of its own; Settings opens this set-up again.</p>
-            <Button onClick={onMigrate}>Move databases in…</Button>
+            <Button onClick={() => onMigrate("databases")}>Move databases in…</Button>
           </div>
         </>
       );

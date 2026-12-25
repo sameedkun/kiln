@@ -176,6 +176,43 @@ export interface CopyItem {
   dump?: string;
   why?: string | string[];
 }
+/** Something Herd serves (ADR 0101): a parked folder, a project with its names, or a proxy. */
+export interface HerdItem {
+  /** The folder's path, or the site's name: what the command takes. */
+  id: string;
+  kind: "folder" | "site" | "proxy";
+  folder: string | null;
+  target: string | null;
+  /** A site's other names, or a folder's sites. */
+  names: string[];
+  https: boolean;
+  php: string | null;
+  /** Its PHP version in Herd, when Kiln doesn't have it. */
+  lacks_php: string | null;
+  https_waits: boolean;
+  state: "ready" | "have" | "blocked" | "done" | "failed";
+  does: string[];
+  notes: string[];
+  why: string[];
+  /** It failed, and some of it is in Kiln all the same. */
+  partly?: boolean;
+}
+/** `migrate.sites`: what Kiln would do with Herd's sites. `herd` null: it isn't on this PC. */
+export interface HerdPlan {
+  herd: { folder: string; tld: string } | null;
+  items: HerdItem[];
+  /** An earlier import can be taken back. */
+  can_undo: boolean;
+  notes?: string[];
+  php_missing?: string[];
+  https_waits?: boolean;
+}
+/** How an import ended. */
+export interface HerdReport {
+  items: HerdItem[];
+  names_missing?: string[];
+  address?: string | null;
+}
 /** `jobs.list`'s rows, and `jobs.get` with the lines so far. */
 export interface JobRecord {
   job: number;
@@ -438,7 +475,7 @@ export interface JobEvent {
   changes?: { target: string; before: string | null; after: string | null }[];
   question?: string;
   /** One of the things a long change works through, and where it is (ADR 0099 §2). */
-  item?: CopyItem;
+  item?: CopyItem | HerdItem;
 }
 export interface JobFinished {
   job: number;

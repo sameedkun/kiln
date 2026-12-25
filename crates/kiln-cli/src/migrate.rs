@@ -1134,6 +1134,20 @@ fn say_unreachable(containers: &[(&'static str, kiln_migrate::containers::Contai
     }
 }
 
+fn say_installed(tools: &[(kiln_coexist::Tool, PathBuf)]) {
+    if !tools.is_empty() {
+        say!("Installed here:");
+        for (tool, dir) in tools {
+            let sites = if *tool == kiln_coexist::Tool::Herd {
+                ": `kiln migrate sites` brings its sites over"
+            } else {
+                ""
+            };
+            say!("  {} in {}{sites}", tool.name(), dir.display());
+        }
+    }
+}
+
 /// `kiln migrate scan`: what other tools run here, read-only.
 pub fn scan() -> Result<(), String> {
     let mut containers = containers();
@@ -1229,12 +1243,7 @@ pub fn scan() -> Result<(), String> {
     if let Some(e) = &dbngin_error {
         say!("DBngin is installed, but {e}. Its running servers are listed above all the same.");
     }
-    if !tools.is_empty() {
-        say!("Installed here:");
-        for (tool, dir) in &tools {
-            say!("  {} in {}", tool.name(), dir.display());
-        }
-    }
+    say_installed(&tools);
     say!("If a server is missing (Herd's, or one in WSL), start it in its own app and scan again.");
     Ok(())
 }

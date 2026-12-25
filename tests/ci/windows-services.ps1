@@ -625,6 +625,65 @@ Check 'kiln domain (ADR 0083): another name serves the site and goes again; APP_
         Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $names
     }
 }
+Check 'kiln migrate sites (ADR 0101): the parked folder, link, secured site with its PHP and proxy of a made-up Herd are served; a second run changes nothing; --undo takes them back' {
+    $desk = Join-Path $dir 'herd'
+    $valet = Join-Path $desk 'home\.config\herd\config\valet'
+    foreach ($folder in "$desk\code\bakery", "$desk\code\clinic", "$desk\far", "$valet\Sites", "$valet\Nginx") { New-Item -ItemType Directory -Force $folder | Out-Null }
+    foreach ($site in 'code\bakery', 'code\clinic', 'far') {
+        Set-Content "$desk\$site\index.php" -Encoding ascii -Value '<?php echo "herd-site:", basename(__DIR__), ":", $_SERVER["HTTP_HOST"], ":", PHP_VERSION;'
+    }
+    Set-Content "$desk\code\bakery\.env" -Encoding ascii -Value 'APP_URL=https://bakery.test'
+    $links = @{ 'api.bakery' = "$desk\code\bakery"; 'library' = "$desk\far" }
+    foreach ($name in $links.Keys) { New-Item -ItemType Junction -Path "$valet\Sites\$name" -Target $links[$name] | Out-Null }
+    Set-Content "$valet\config.json" -Encoding ascii -Value (ConvertTo-Json @{ tld = 'test'; paths = @("$valet\Sites", "$desk\code") })
+    $line = ((& $Kiln --json php list | Select-Object -Last 1 | ConvertFrom-Json).data.versions[0].version -split '\.')[0..1]
+    $own = "    listen 127.0.0.1:443 ssl;", "    fastcgi_pass `"`$herd_sock_$($line -join '')`";"
+    Set-Content "$valet\Nginx\bakery.test.conf" -Encoding ascii -Value $own
+    Set-Content "$valet\Nginx\api.bakery.test.conf" -Encoding ascii -Value $own
+    Set-Content "$valet\Nginx\inbox.test.conf" -Encoding ascii -Value '# valet stub: proxy.valet.conf', '    listen 127.0.0.1:80;', "    proxy_pass http://127.0.0.1:$($script:http);"
+    $theirs = { (Get-ChildItem $desk -Recurse -File | Sort-Object FullName | ForEach-Object { "$($_.FullName) $((Get-FileHash $_.FullName).Hash)" }) -join "`n" }
+    $before = & $theirs
+    $sites = { (& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data }
+    $was = (& $sites) | ConvertTo-Json -Depth 6
+    $profileWas = $env:USERPROFILE
+    try {
+        $env:USERPROFILE = "$desk\home"
+        $out = Kiln migrate sites --plan
+        Expect 'goes on to http://127.0.0.1' $out
+        if (((& $sites) | ConvertTo-Json -Depth 6) -ne $was) { throw '--plan changed the sites' }
+        $out = Kiln migrate sites --yes
+        Expect 'inbox.test: done.' $out
+
+        $page = Page (SiteBase 'clinic')
+        if ($page -notmatch 'herd-site:clinic:clinic\.test') { throw "clinic.test answered:`n$page" }
+        $page = Page (SiteBase 'library')
+        if ($page -notmatch 'herd-site:far:library\.test') { throw "library.test answered:`n$page" }
+        if (((Page "$(SiteBase 'inbox')api/v1/messages") | ConvertFrom-Json).total -lt 1) { throw 'inbox.test is not the mail catcher' }
+        $bakery = (& $sites).sites | Where-Object { $_.host -eq 'bakery.test' }
+        if ($bakery.php.pinned -ne ($line -join '.')) { throw "bakery.test's PHP: $($bakery.php | ConvertTo-Json)" }
+        if (-not ($bakery.aliases | Where-Object { $_.host -eq 'api.bakery.test' })) { throw 'api.bakery.test is not a name of bakery.test' }
+        foreach ($name in 'bakery', 'api.bakery') {
+            $uri = [Uri] ((& $sites).sites | Where-Object { $_.host -eq "$name.test" }).url
+            if ($uri.Scheme -ne 'https') { throw "${uri}: not HTTPS" }
+            $page = curl.exe -sS --max-time 60 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" `
+                --resolve "$($uri.Host):$($uri.Port):127.0.0.1" "$uri" 2>&1 | Out-String
+            if ($page -notmatch "herd-site:bakery:$name\.test") { throw "$uri answered:`n$page" }
+        }
+
+        Expect 'There is nothing left to bring over.' (Kiln migrate sites)
+        Kiln migrate sites --undo --yes | Out-Null
+        $now = (& $sites) | ConvertTo-Json -Depth 6
+        if ($now -ne $was) { throw "not as before, after --undo:`n$now" }
+        if ((& $theirs) -ne $before) { throw 'a file of Herd or of a project changed' }
+    } finally {
+        & $Kiln migrate sites --undo --yes 2>&1 | Out-Null
+        $env:USERPROFILE = $profileWas
+        $global:LASTEXITCODE = 0
+        # The junctions themselves, not what they lead to.
+        foreach ($name in $links.Keys) { cmd /c rmdir "$valet\Sites\$name" }
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $desk
+    }
+}
 Check 'kiln group shop "Acme Corp" (ADR 0074): in the sites list with its group, then out of it' {
     Expect 'shop.test is in the group Acme Corp' (Kiln group shop 'Acme Corp')
     $site = ((& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.sites | Where-Object { $_.host -eq 'shop.test' })

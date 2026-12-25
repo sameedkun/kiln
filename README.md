@@ -72,6 +72,7 @@ you just cloned, `kiln init --db mysql` does the installs, `.env`, database and 
 | Moving, and working side by side | |
 |---|---|
 | [From another tool](docs/guides/moving-to-kiln.md) | Kiln next to Herd, XAMPP or Laragon, and switching |
+| [Move from Herd](docs/guides/moving-from-herd.md) | Its folders, sites, HTTPS, PHP versions and proxies, in one go |
 | [Move your databases](docs/guides/moving-databases.md) | Copied and checked; the originals stay |
 | [Two branches at once](docs/guides/parallel-work.md) | A second checkout with its own address and database |
 | [AI assistants](docs/guides/ai-assistants.md) | What an assistant may do through `kiln mcp` |

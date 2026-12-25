@@ -20,5 +20,6 @@ pub mod resolve;
 pub use driver::{Driver, detect};
 pub use manifest::Manifest;
 pub use resolve::{
-    Link, Resolved, Site, Skipped, Source, add_domains, full_name, parked_parent, resolve,
+    Link, Resolved, Site, Skipped, Source, add_domains, full_name, is_worktree, parked_parent,
+    resolve,
 };

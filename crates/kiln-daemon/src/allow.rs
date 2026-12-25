@@ -104,6 +104,8 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["db", "create"], false),
     // Copies into Kiln's own servers, never over a database (ADR 0097): the plan shown first.
     (&["migrate", "databases"], true),
+    // Herd's sites into Kiln, and back out (ADR 0101): the plan shown first.
+    (&["migrate", "sites"], true),
     (&["db", "drop"], true),
     (&["db", "snapshot"], false),
     (&["db", "rollback"], true),
@@ -426,6 +428,8 @@ mod tests {
             "daemon enable",
             "shims install",
             "migrate databases old mysql-9.7 --as shop=shop2 -- shop blog",
+            "migrate sites --install-php -- shop.test D:/Code",
+            "migrate sites --undo",
         ] {
             assert!(check(&args(asks), Mode::Preview).is_ok(), "{asks}");
         }
