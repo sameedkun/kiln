@@ -81,7 +81,7 @@ With Mailpit in use, everything the site sends lands there and nowhere else. Rea
 ## A server you already have
 
 Kiln can use a MySQL, MariaDB or PostgreSQL that it doesn't run, such as Herd's, XAMPP's or a Windows
-service. Press **Connect to a server…** on the Services page, or:
+service. On **Services**, choose **Add a service → Connect to a server…**, or:
 
 ```powershell
 kiln service attach mysql --port 3306 --name old
