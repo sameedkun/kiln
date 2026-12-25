@@ -123,7 +123,7 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
             </Button>
           }
         >
-          {i.name} runs {i.version}. Its data stays{i.databases ? ", and its databases are snapshotted first" : ""}.
+          {i.name} runs {i.version}. Its data stays, and this version is kept to go back to.
         </Notice>
       )}
       {editing && <ConfigEditor target={`service:${i.name}`} onClose={() => setEditing(false)} />}

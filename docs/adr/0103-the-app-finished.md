@@ -23,10 +23,12 @@ form per page, or none, and the keyboard stopped working in several places.
      Median 24 ms since Dec 25." The chart is on the Requests tab, and red is the part of an hour that
      failed, never the hour.
    - **Home** starts with one sentence: what needs the user, with the button for it, or that everything is
-     running. It says so only when the web server and everything the user left on do run. Below, up to six
-     sites, the services' states and three changes, each leading to its page.
+     running. It says so only when the web server and everything that is turned on do run. Below, up to six
+     sites, the services' states and three changes, each leading to its page. Starting and stopping one service, and
+     proxies and tools, are on the Services and Sites pages and in the tray; Home had them too.
    - **Services** is one list, each row saying what kind it is. Headings come with more than eight. The
-     filter chips are gone: Ctrl+K finds a service by name or kind.
+     filter chips are gone: Ctrl+K finds a service by name or kind. Connecting to a server and moving databases
+     in are under "Add a service", as the ways to add a site are on Sites.
    - **A service's** header has at most Open and Stop. An update is a notice; its settings file and the way
      back from an update are under Tools.
    - **PHP and Node** say only what isn't as it should be: no "Installed" on every row. An update is offered
@@ -68,6 +70,8 @@ form per page, or none, and the keyboard stopped working in several places.
   a change to the CLI.
 - **The gallery's screens** (`src/gallery/screens/`) are still the drawings of November 2026. They no longer
   show the app, which the dev harness does; its components are still checked there.
+- **The Migrate page** keeps its own words for looking and failing: another piece of work was changing it on the
+  same night. It should take `ReadState` next time it is touched.
 - **The logo.** A new one comes later.
 
 ## Consequences

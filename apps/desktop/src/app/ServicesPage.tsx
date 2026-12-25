@@ -191,7 +191,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
           title={`${due.length} service${due.length === 1 ? " has" : "s have"} a newer patch`}
           actions={<Button variant="ink" onClick={() => confirm("Update services?", ["service", "update", "--all"], "Updated: each previous version is kept to go back to.")}>Update all…</Button>}
         >
-          {due.map((u) => `${u.name} ${u.version} → ${u.newer}`).join(" · ")}. Data stays; a database is snapshotted first.
+          {due.map((u) => `${u.name} ${u.version} → ${u.newer}`).join(" · ")}. Data stays, and the versions they have now are kept to go back to.
         </Notice>
       )}
       {services.data && instances.length === 0 && (

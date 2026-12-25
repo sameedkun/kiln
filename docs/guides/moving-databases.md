@@ -10,7 +10,7 @@ been tried yet, so look at the result before you rely on it.
 
 ## In the app
 
-Start the old server in its own app. In Kiln, open **Services → Move databases in…** (it is also in
+Start the old server in its own app. In Kiln, open **Services → Add a service → Move databases in…** (it is also in
 Settings, and in the set-up's Projects step).
 
 1. **Find.** Kiln lists the database servers running on this PC, and DBngin's stopped ones. Press

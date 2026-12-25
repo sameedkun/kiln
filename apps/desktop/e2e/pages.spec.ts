@@ -86,10 +86,10 @@ test("a read that fails says so with a way on, and a page starts at its heading"
   await expect(page.getByRole("heading", { name: "History", level: 1 })).toBeFocused();
 });
 
-test("nothing runs out of the smallest window", async ({ page }) => {
-  // The window's own minimum (ADR 0051).
-  await page.setViewportSize({ width: 880, height: 560 });
-  for (const { at, tabs, ready } of pages) {
+for (const { at, tabs, ready } of pages) {
+  test(`${at}: nothing runs out of the smallest window`, async ({ page }) => {
+    // The window's own minimum (ADR 0051).
+    await page.setViewportSize({ width: 880, height: 560 });
     await open(page, at);
     await expect(page.locator("main").getByText(ready).first()).toBeVisible();
     for (const tab of tabs ?? [""]) {
@@ -100,5 +100,5 @@ test("nothing runs out of the smallest window", async ({ page }) => {
       });
       expect(over, `${at} ${tab}`).toEqual([]);
     }
-  }
-});
+  });
+}
