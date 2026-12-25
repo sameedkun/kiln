@@ -1,5 +1,5 @@
-import AxeBuilder from "@axe-core/playwright";
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test } from "@playwright/test";
+import { scan } from "./scan";
 
 // The design gallery in every appearance (ADR 0051 §8): axe finds no accessibility
 // violations, and screenshots are kept for review. Text contrast on glass is measured by
@@ -12,22 +12,6 @@ const modes = [
   { name: "light-solid", query: "?theme=light&solid" },
   { name: "dark-solid", query: "?theme=dark&solid" },
 ];
-
-/**
- * Why axe may leave a contrast check unfinished: it can't see through layers, or the text is
- * a single character (a count), or an empty field showing its placeholder. All are measured from the design values instead.
- */
-const layered = new Set(["bgOverlap", "bgGradient", "bgImage", "bgFilter", "pseudoContent", "elmPartiallyObscured", "nonBmp", "shortTextContent", "emptyValue"]);
-
-async function scan(page: Page) {
-  const result = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21aa", "wcag22aa"]).analyze();
-  const unexplained = result.incomplete
-    .filter((rule) => rule.id === "color-contrast")
-    .flatMap((rule) => rule.nodes)
-    .filter((node) => !node.any.some((check) => layered.has((check.data as { messageKey?: string } | null)?.messageKey ?? "")))
-    .map((node) => `${node.target.join(" ")}: ${node.any.map((c) => c.message).join("; ")}`);
-  return { violations: result.violations.map((v) => `${v.id}: ${v.nodes.map((n) => n.target.join(" ")).join(", ")}`), unexplained };
-}
 
 for (const mode of modes) {
   test(`gallery, ${mode.name}`, async ({ page }, info) => {

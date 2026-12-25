@@ -7,17 +7,18 @@ import { Chips } from "../components/Chips";
 import { Menu } from "../components/Menu";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
-import { Row, RowName, Section } from "../components/Rows";
+import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Select } from "../components/Select";
+import { SettingRow } from "../components/SettingRow";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import { Tabs } from "../components/Tabs";
 import { Tag } from "../components/Tag";
 import { useToast } from "../components/Toast";
 import { TextField } from "../components/TextField";
-import { call, message, openFolder, runJob, type EditorInfo, type EnvShow, type GitBranches, type Instance, type LogSources, type RequestsList, type PhpList, type ServicesList, type Site, type SiteDatabase, type SitesList } from "./api";
+import { call, message, openFolder, runJob, type EditorInfo, type EnvShow, type GitBranches, type Instance, type LogSources, type RequestsList, type PhpList, type ServicesList, type Site, type SiteRequests, type SiteDatabase, type SitesList } from "./api";
 import { progressText, useChanges } from "./Change";
-import { downLabel } from "./Home";
+import { downLabel, mainPort, serviceState } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
@@ -31,14 +32,14 @@ import { SiteNames } from "./SiteNames";
 const minor = (version: string) => version.split(".").slice(0, 2).join(".");
 
 /** Where a site's PHP comes from, in words. */
-function phpWhy(site: Site, defaultVersion: string | null): string {
+function phpWhy(site: Site): string {
   const php = site.php;
-  if (!php) return "A static site: no PHP.";
+  if (!php) return "No PHP: Kiln serves the files as they are.";
   if (!php.version) return "No PHP is installed yet: install one on the PHP page.";
   if (php.pinned && php.fell_back) return `It asks for ${php.pinned}, which isn't installed, so it uses the default.`;
   if (php.pinned && php.from_project) return `Its kiln.toml asks for ${php.pinned}.`;
   if (php.pinned) return `Pinned to ${php.pinned} on this PC.`;
-  return `The default${defaultVersion ? ` (${minor(defaultVersion)})` : ""}.`;
+  return "The default: neither its kiln.toml nor this page picks another.";
 }
 
 /** Where a site's Node comes from, in words. */
@@ -104,8 +105,8 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
               Open in {using.name}
             </Button>
           )}
-          <Button icon={<Open16Regular />} onClick={() => open(site.host)}>
-            Open {site.host}
+          <Button aria-label={`Open ${site.host}`} title={site.url} icon={<Open16Regular />} onClick={() => open(site.host)}>
+            Open
           </Button>
         </>
       }
@@ -158,16 +159,14 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
         <SiteDumps site={site} />
       ) : (
       <>
-      <SiteGlance site={site} />
-      <SiteGit site={site} go={go} />
-      <SiteShare site={site} />
-      <SiteNames site={site} />
       <Section title="How it runs">
-        <li className="flex flex-wrap items-start gap-x-10 gap-y-4 border-b border-line px-1 py-4">
-          {site.php ? (
-            <div>
+        <SettingRow
+          title={site.php ? (site.php.version ? `PHP ${site.php.version}` : "PHP") : "Static files"}
+          control={
+            site.php && (
               <Select
-                label="PHP"
+                hideLabel
+                label="PHP version"
                 value={current}
                 disabled={switching || site.source === "alias" || lines.length === 0}
                 onChange={async (e) => {
@@ -179,58 +178,41 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
                 }}
                 options={[{ value: "default", label: "Default" }, ...lines.map((l) => ({ value: l, label: `PHP ${l}` }))]}
               />
-              <p className="m-0 mt-1.5 max-w-[34ch] text-xs text-text-3" aria-live="polite">
-                {switching ? (
-                  "Switching: starting that version's workers…"
-                ) : (
-                  <>
-                    {site.php.version ? `Runs ${site.php.version}. ` : ""}
-                    {phpWhy(site, php.data?.default ?? null)}
-                    {site.source === "alias" ? " An alias follows its main site." : ""}
-                  </>
-                )}
-              </p>
-            </div>
-          ) : (
-            <p className="m-0 text-[13px] text-text-2">A static site: no PHP.</p>
-          )}
-          <div>
-            <div className="text-[13px] text-text-2">Node</div>
-            <div className="figures mt-1 text-sm font-medium">{site.node.version ?? "none"}</div>
-            <p className="m-0 mt-1 max-w-[40ch] text-xs text-text-3">{nodeWhy(site)}</p>
-          </div>
-          <div className="w-[260px]">
-            <Switch
-              checked={site.secure}
-              disabled={!caReady && !site.secure}
-              onChange={(on) => run([on ? "secure" : "unsecure", site.host], `${site.host} is served over ${on ? "HTTPS" : "HTTP"} now; an APP_URL on it follows.`)}
-              label="HTTPS"
-              description={caReady ? "With Kiln's own certificate. An APP_URL on this name follows (History can undo it)." : "Needs Kiln's certificate authority, set up once for every site"}
-            />
-            {!caReady && (
+            )
+          }
+        >
+          <span aria-live="polite">
+            {switching ? "Switching: starting that version's workers…" : `${phpWhy(site)}${site.source === "alias" ? " An alias follows its main site." : ""}`}
+          </span>
+        </SettingRow>
+        <SettingRow title={site.node.version ? `Node ${site.node.version}` : "Node"}>{nodeWhy(site)}</SettingRow>
+        <SettingRow
+          title="HTTPS"
+          control={
+            caReady || site.secure ? (
+              <Switch
+                hideLabel
+                label="HTTPS"
+                checked={site.secure}
+                onChange={(on) => run([on ? "secure" : "unsecure", site.host], `${site.host} is served over ${on ? "HTTPS" : "HTTP"} now; an APP_URL on it follows.`)}
+              />
+            ) : (
               <Button
                 size="sm"
-                className="mt-2"
                 onClick={async () => {
                   if (await run(["ca", "init"], "Kiln's certificate authority is set up.")) {
                     confirm("Trust Kiln's certificate authority?", ["ca", "trust"], "Windows trusts Kiln's certificates now: turn HTTPS on.");
                   }
                 }}
               >
-                Set up HTTPS
+                Set up HTTPS…
               </Button>
-            )}
-          </div>
-        </li>
-      </Section>
-
-      <Section title="Where it is">
-        {facts.map(([label, value]) => (
-          <Row key={label} columns="140px 1fr">
-            <span className="text-[13px] text-text-2">{label}</span>
-            <span className="font-mono text-xs break-all">{value}</span>
-          </Row>
-        ))}
+            )
+          }
+        >
+          {caReady || site.secure ? "With Kiln's own certificate. An APP_URL on this name follows the switch, and History can undo it." : "Needs Kiln's certificate authority, set up once for every site."}
+        </SettingRow>
+        <SiteRequestsRow host={site.host} onShow={() => setTab("requests")} />
       </Section>
 
       <SiteServices site={site} go={go} />
@@ -242,6 +224,19 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
           setTab("logs");
         }}
       />
+
+      <SiteGit site={site} go={go} />
+      <SiteNames site={site} />
+      <SiteShare site={site} />
+
+      <Section title="Where it is">
+        {facts.map(([label, value]) => (
+          <Row key={label} columns="140px 1fr">
+            <span className="text-[13px] text-text-2">{label}</span>
+            <span className="font-mono text-xs break-all">{value}</span>
+          </Row>
+        ))}
+      </Section>
 
       {site.source === "link" && (
         <Button
@@ -298,11 +293,16 @@ function SiteServices({ site, go }: { site: Site; go: (page: string) => void }) 
       {services.data && used.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">Its .env doesn't point at any of Kiln's services.</li>}
       {used.map((i) => (
         <Row key={i.name} columns="minmax(160px,1fr) 1fr 140px">
-          <span className="text-sm font-semibold">{i.name}</span>
-          <span className="figures text-[12.5px] text-text-2">
-            {i.kind} {i.version}
+          <RowName>
+            <button type="button" className="hover:underline" onClick={() => go(`service:${i.name}`)}>
+              {i.name}
+            </button>{" "}
+            <span className="figures text-[12.5px] font-normal text-text-2">{i.version}</span>
+          </RowName>
+          <Detail mono>{mainPort(i) ? `:${mainPort(i)}` : ""}</Detail>
+          <span className="flex justify-end">
+            <Status state={serviceState(i)} label={i.enabled && !i.running ? downLabel(i) : undefined} />
           </span>
-          <span className="text-right text-[12.5px]">{i.running ? "Running" : i.enabled ? downLabel(i) : "Stopped"}</span>
         </Row>
       ))}
     </Section>
@@ -351,7 +351,7 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
   if (site.source === "alias") return null;
   const shown = processes.filter((p) => !p.laravel || site.driver === "laravel");
   return (
-    <Section title="Dev processes" meta="kept running by Kiln">
+    <Section title="Dev processes" meta="Kiln keeps the ones you start running">
       {shown.map((p) => {
         const all = siteInstances(services.data?.instances ?? [], site.project)
           .filter((x) => x.instance.kind === p.kind)
@@ -481,7 +481,7 @@ export function toggledText(verb: "Started" | "Stopped", names: string[], label:
   return `${verb} ${host}'s ${names.length} ${what}.`;
 }
 
-/** The hour labels under the day's chart: every sixth hour, as a clock time. */
+/** The hour labels under a day's chart: every sixth hour, as a clock time. */
 export function hourLabels(now: Date): string[] {
   return Array.from({ length: 24 }, (_, i) => {
     const at = new Date(now.getTime() - (23 - i) * 3_600_000);
@@ -489,68 +489,56 @@ export function hourLabels(now: Date): string[] {
   });
 }
 
+const requestCount = (n: number) => `${n.toLocaleString()} request${n === 1 ? "" : "s"}`;
+const sum = (list: number[]) => list.reduce((n, x) => n + x, 0);
+
 /**
- * The site at a glance (P4C-05): its last day of requests by hour, how they answered, its
- * timing, and what it runs on.
+ * A site's requests in a line: the last day's, then how fast. Each figure says its own time:
+ * only the hourly counts are of the last 24 hours, the rest is of all the log still holds.
  */
-function SiteGlance({ site }: { site: Site }) {
-  const requests = useRead<RequestsList>("requests.get", { host: site.host });
-  const services = useRead<ServicesList>("services.list");
-  const r = requests.data?.sites.find((s) => s.host === site.host);
-  const used = (services.data?.instances ?? []).filter((i) => i.used_by.includes(site.host));
-  const procs = siteInstances(services.data?.instances ?? [], site.project);
-  const running = procs.filter((p) => p.instance.running).length;
-  // Which ones should run but don't (the third run's point 17).
-  const down = procs.filter((p) => p.instance.enabled && !p.instance.running).map((p) => p.label);
-  const figure = (label: string, value: string, bad = false, note?: string) => (
-    <div className="min-w-[110px]">
-      <div className="text-xs text-text-3">{label}</div>
-      <div className={`figures mt-1 text-xl font-semibold ${bad ? "text-bad" : ""}`}>{value}</div>
-      {note && <div className="mt-0.5 max-w-[220px] text-xs text-text-2">{note}</div>}
-    </div>
-  );
-  const day = r?.hours?.reduce((n, h) => n + h, 0) ?? 0;
-  const labels = hourLabels(new Date());
-  const statuses = r?.statuses;
+export function requestsLine(r: SiteRequests): { day: string; failed: number; typical: string } {
+  const day = r.hours ? sum(r.hours) : null;
+  const since = new Date(r.since * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
+  return {
+    day: day === null ? `${r.count.toLocaleString()} since ${since}` : day === 0 ? "None in the last 24 hours" : `${day.toLocaleString()} in the last 24 hours`,
+    failed: r.failing_hours ? sum(r.failing_hours) : r.failures,
+    typical: `Median ${r.median_ms} ms since ${since}.`,
+  };
+}
+
+function SiteRequestsRow({ host, onShow }: { host: string; onShow: () => void }) {
+  const requests = useRead<RequestsList>("requests.get", { host });
+  const r = requests.data?.sites.find((s) => s.host === host);
+  const line = r && requestsLine(r);
   return (
-    <Section title="At a glance" meta={r ? "the last 24 hours, from the web server's log" : undefined}>
-      <li className="flex flex-wrap gap-x-10 gap-y-4 border-b border-line px-1 py-4">
-        {figure("Requests today", r ? String(day) : "—")}
-        {figure("Median", r ? `${r.median_ms} ms` : "—")}
-        {figure("Slowest 5% over", r ? `${r.p95_ms} ms` : "—")}
-        {figure("Failed (5xx)", r ? String(r.failures) : "—", (r?.failures ?? 0) > 0)}
-        {figure("Branch", site.git_branch ?? "—")}
-        {figure("Services", used.length ? String(used.length) : "none")}
-        {figure("Processes", procs.length ? `${running} of ${procs.length} running` : "none", false, down.length ? `Not running: ${down.join(", ")}` : undefined)}
-      </li>
-      {r?.hours && day > 0 && (
-        <li className="border-b border-line px-1 py-4">
-          <BarChart
-            label="Requests by hour"
-            bars={r.hours.map((value, i) => ({
-              label: labels[i],
-              title: `${i === 23 ? "This hour" : `${23 - i} h ago`}: ${value} request${value === 1 ? "" : "s"}${r.failing_hours?.[i] ? `, ${r.failing_hours[i]} failed` : ""}`,
-              value,
-              tone: (r.failing_hours?.[i] ?? 0) > 0 ? ("bad" as const) : undefined,
-            }))}
-          />
-          {statuses && (
-            <p className="figures m-0 mt-3 text-xs text-text-2">
-              {(["2xx", "3xx", "4xx", "5xx"] as const)
-                .filter((k) => statuses[k] > 0)
-                .map((k) => `${statuses[k]} × ${k}`)
-                .join(" · ")}
-            </p>
-          )}
-        </li>
-      )}
-      {requests.data && !r && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No requests to {site.host} recorded yet: open it and its figures show here.</li>}
-      {used.length > 0 && (
-        <li className="border-b border-line px-1 py-3 text-[12.5px] text-text-2">
-          Uses {used.map((i) => `${i.name} (${i.kind})`).join(", ")}.
-        </li>
-      )}
-    </Section>
+    <SettingRow
+      title="Requests"
+      control={
+        r && (
+          <Button size="sm" onClick={onShow}>
+            Show them
+          </Button>
+        )
+      }
+    >
+      <span className="figures">
+        {line ? (
+          <>
+            {line.day}
+            {line.failed > 0 && (
+              <>
+                , <span className="font-medium text-bad">{line.failed.toLocaleString()} failed</span>
+              </>
+            )}
+            . {line.typical}
+          </>
+        ) : requests.data ? (
+          "None recorded yet: open the site and they show here."
+        ) : (
+          requests.error
+        )}
+      </span>
+    </SettingRow>
   );
 }
 
@@ -992,16 +980,22 @@ function PickService({ instances, onPick, onClose, onAdd }: { instances: Instanc
   );
 }
 
+/** How a site's answers were, by class of status, in words. */
+export function answersText(s: NonNullable<SiteRequests["statuses"]>): string {
+  const words = { "2xx": "fine (2xx)", "3xx": "redirected or unchanged (3xx)", "4xx": "refused or not found (4xx)", "5xx": "failed (5xx)" };
+  return (["2xx", "3xx", "4xx", "5xx"] as const)
+    .filter((k) => s[k] > 0)
+    .map((k) => `${s[k].toLocaleString()} ${words[k]}`)
+    .join(", ");
+}
+
 /** How fast the site answers, from the web server's access log (ADR 0065). */
 function SiteRequestsTab({ host }: { host: string }) {
   const requests = useRead<RequestsList>("requests.get", { host });
   const r = requests.data?.sites.find((s) => s.host === host);
-  const figure = (label: string, value: string, bad = false) => (
-    <div className="min-w-[120px]">
-      <div className="text-xs text-text-3">{label}</div>
-      <div className={`figures mt-1 text-xl font-semibold ${bad ? "text-bad" : ""}`}>{value}</div>
-    </div>
-  );
+  const day = sum(r?.hours ?? []);
+  const failed = sum(r?.failing_hours ?? []);
+  const labels = hourLabels(new Date());
   return (
     <Section
       title="Requests"
@@ -1016,13 +1010,26 @@ function SiteRequestsTab({ host }: { host: string }) {
       {requests.data && !r && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No requests to {host} recorded yet. Open it, then read again.</li>}
       {r && (
         <>
-          <li className="flex flex-wrap gap-x-10 gap-y-4 border-b border-line px-1 py-4">
-            {figure("Requests", String(r.count))}
-            {figure("Failed (5xx)", String(r.failures), r.failures > 0)}
-            {figure("Median", `${r.median_ms} ms`)}
-            {figure("Slowest 5% over", `${r.p95_ms} ms`)}
+          <li className="figures border-b border-line px-1 py-4 text-[13px] text-text-2">
+            <span className="text-sm font-medium text-text">
+              {requestCount(r.count)}: half answered within {r.median_ms} ms, 95 in 100 within {r.p95_ms} ms.
+            </span>
+            {r.statuses && <span className="mt-0.5 block">{answersText(r.statuses)}</span>}
           </li>
-          <li className="px-1 pb-1 pt-4 text-xs font-medium text-text-3">The slowest</li>
+          {r.hours && day > 0 && (
+            <li className="border-b border-line px-1 py-4">
+              <BarChart
+                label={`The last 24 hours, by hour: ${requestCount(day)}${failed ? `, ${failed.toLocaleString()} failed (in red)` : ""}`}
+                bars={r.hours.map((value, i) => ({
+                  label: labels[i],
+                  title: `${i === 23 ? "This hour" : `${23 - i} h ago`}: ${requestCount(value)}${r.failing_hours?.[i] ? `, ${r.failing_hours[i]} failed` : ""}`,
+                  value,
+                  bad: r.failing_hours?.[i],
+                }))}
+              />
+            </li>
+          )}
+          {r.slowest.length > 0 && <li className="px-1 pb-1 pt-4 text-xs font-medium text-text-3">The slowest</li>}
           {r.slowest.map((q, i) => (
             <Row key={`${q.at}-${i}`} columns="90px 56px minmax(160px,1fr) 70px">
               <span className="figures text-right text-[12.5px] font-medium">{q.ms} ms</span>

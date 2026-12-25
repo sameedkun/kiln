@@ -114,6 +114,7 @@ Edge, and `npm run screenshots -- home site` only those; run it when a page they
 | `src/gallery/` | The design gallery: every screen of the app (`screens/`, clickable; `?page=sites`, `?page=site:shop.test`…), the tray popup and the components, with sample data (`sample.ts`) that drafts the API's shapes |
 | `src/styles/contrast.test.ts` | Contrast measured from the design values: each fill blended over the backdrop, WCAG AA |
 | `e2e/gallery.spec.ts` | axe in Edge in each appearance and high contrast; screenshots under `test-results/` |
+| `e2e/pages.spec.ts` | the app's own pages on the dev harness: axe in light and dark, and nothing running out of the smallest window |
 
 ## Everyday commands
 
