@@ -1,0 +1,50 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% if guide %}{{ title }} · Kiln{% else %}{{ title }}{% endif %}</title>
+<meta name="description" content="{{ description }}">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self' blob:; img-src 'self' data:; base-uri 'none'; form-action 'none'">
+<meta name="referrer" content="no-referrer">
+<link rel="icon" href="{{ site.base }}assets/kiln.svg" type="image/svg+xml">
+<link rel="preload" href="{{ site.base }}assets/fonts/inter.woff2" as="font" type="font/woff2" crossorigin>
+<script src="{{ site.base }}assets/theme.js"></script>
+<link rel="stylesheet" href="{{ site.base }}assets/tokens.css">
+<link rel="stylesheet" href="{{ site.base }}assets/site.css">
+<script type="module" src="{{ site.base }}assets/site.js"></script>
+</head>
+<body data-base="{{ site.base }}">
+<a class="skip" href="#content">Skip to the text</a>
+<header class="top">
+  {% if guide %}<button type="button" class="icon menu" aria-expanded="false" aria-controls="pages" data-menu hidden>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 5.5h14M3 10h14M3 14.5h14"/></svg><span class="hidden-text">Pages</span>
+  </button>{% endif %}
+  <a class="brand" href="{{ site.base }}">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 21V11.5a8 8 0 0 1 16 0V21z" fill="currentColor" opacity=".16"/><path d="M4 21V11.5a8 8 0 0 1 16 0V21M9 21v-4.5a3 3 0 0 1 6 0V21" fill="none" stroke="currentColor" stroke-width="1.7"/><path d="M12 9.2c1.2 1 1.6 1.9 1.2 2.7-.3.6-.8.9-1.2.9s-.9-.3-1.2-.9c-.4-.8 0-1.7 1.2-2.7z" fill="#ea580c"/><path d="M2.5 21h19" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+    Kiln
+  </a>
+  <button type="button" class="search-open" data-search hidden>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="9" cy="9" r="5.5"/><path d="m13.2 13.2 3.8 3.8"/></svg>
+    <span>Search</span><kbd>Ctrl K</kbd>
+  </button>
+  <nav class="links" aria-label="Site">
+    <a href="{{ site.base }}introduction/"{% if guide %} aria-current="true"{% endif %}>Guides</a>
+    <a href="{{ site.github }}">GitHub</a>
+  </nav>
+  <button type="button" class="icon" data-theme-switch hidden>
+    <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="6.5"/><path d="M10 3.5a6.5 6.5 0 0 1 0 13z" fill="currentColor"/></svg><span class="hidden-text" data-theme-name>Dark theme</span>
+  </button>
+</header>
+{% block page %}{{ content | safe }}{% endblock %}
+<dialog class="search" aria-label="Search the guides" data-search-dialog>
+  <form method="dialog" role="search">
+    <label class="hidden-text" for="search-text">Search the guides</label>
+    <input id="search-text" type="search" placeholder="Search the guides" autocomplete="off" spellcheck="false">
+    <button type="submit">Close</button>
+  </form>
+  <p class="search-says" role="status"></p>
+  <ul class="search-found"></ul>
+</dialog>
+</body>
+</html>

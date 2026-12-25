@@ -1,0 +1,59 @@
+name: Publish the documentation
+
+# Puts the documentation site on GitHub Pages (ADR 0104). Only when someone starts it: no push,
+# tag or schedule does. It needs the repository's Settings → Pages → Source set to
+# "GitHub Actions" once, by its owner, and stops before publishing without that.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-docs
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      pages: read
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      # Where the site will be: /kiln/, or / with a domain of its own.
+      - id: pages
+        uses: actions/configure-pages@v6
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: npm run build
+        env:
+          KILN_DOCS_BASE: ${{ steps.pages.outputs.base_path }}
+      - run: npm run check
+        env:
+          KILN_DOCS_BASE: ${{ steps.pages.outputs.base_path }}
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: website/_site
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5

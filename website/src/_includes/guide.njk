@@ -1,0 +1,36 @@
+{% extends "base.njk" %}
+{% block page %}
+<div class="with-sidebar">
+  <nav id="pages" class="pages" aria-label="Guides">
+    {% for group in site.groups %}
+    <h2>{{ group.title }}</h2>
+    <ul>
+      {% for page in group.pages %}<li><a href="{{ page.url }}"{% if page.slug == guide.slug %} aria-current="page"{% endif %}>{{ page.name }}</a></li>
+      {% endfor %}
+    </ul>
+    {% endfor %}
+  </nav>
+  <main id="content" tabindex="-1">
+    {# The guides say how; the list of commands comes after them in what is found. #}
+    <article class="prose" data-pagefind-body{% if guide.slug == "commands" %} data-pagefind-weight="0.2"{% endif %}>
+      {{ content | safe }}
+    </article>
+    <footer class="after">
+      <nav class="turn" aria-label="Previous and next page">
+        {% if guide.previous %}<a rel="prev" href="{{ guide.previous.url }}"><span>Before this</span>{{ guide.previous.name }}</a>{% endif %}
+        {% if guide.next %}<a rel="next" href="{{ guide.next.url }}"><span>Next</span>{{ guide.next.name }}</a>{% endif %}
+      </nav>
+      <p>Something wrong or missing here? {% if guide.slug != "commands" %}<a href="{{ guide.edit }}">Change this page</a> or {% endif %}<a href="{{ site.github }}/issues">open an issue</a>.</p>
+    </footer>
+  </main>
+  {% if guide.headings.length > 1 %}
+  <nav class="on-page" aria-labelledby="on-page">
+    <h2 id="on-page">On this page</h2>
+    <ul>
+      {% for heading in guide.headings %}<li class="level-{{ heading.level }}"><a href="#{{ heading.id }}">{{ heading.text }}</a></li>
+      {% endfor %}
+    </ul>
+  </nav>
+  {% endif %}
+</div>
+{% endblock %}

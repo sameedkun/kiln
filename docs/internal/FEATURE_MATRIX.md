@@ -48,7 +48,7 @@ Windows itself.
 | **The product** | | | | |
 | Undo for changes to the PC | yes | `kiln-ops` | not described | not described |
 | Updates itself, signed | yes | `self_update.rs` | yes | ? |
-| A documentation site | no: a README and guides | | yes | yes |
+| A documentation site | part: made and checked in `website`, not online yet | `website` | yes | yes |
 
 Sources: Lerd's [features](https://lerd.sh/features/) and
 [MCP](https://lerd.sh/features/mcp); Herd's

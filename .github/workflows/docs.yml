@@ -1,0 +1,58 @@
+name: Documentation
+
+# The documentation site (ADR 0104): built, its links checked, and its pages looked at in Chrome.
+# Nothing goes online: publish-docs.yml does that, started by hand. The command reference is
+# checked in ci.yml, on Windows, beside the `kiln` that is built there anyway.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - "website/**"
+      - "docs/**"
+      - "CONTRIBUTING.md"
+      - "SECURITY.md"
+      - "apps/desktop/src/styles/tokens.css"
+      - "apps/desktop/src-tauri/icons/source/**"
+      - ".github/workflows/docs.yml"
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: docs-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  site:
+    name: documentation site
+    runs-on: ubuntu-latest
+    env:
+      # As GitHub Pages serves a project without a domain of its own.
+      KILN_DOCS_BASE: /kiln/
+    defaults:
+      run:
+        working-directory: website
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 26
+          cache: npm
+          cache-dependency-path: website/package-lock.json
+      - run: npm ci
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: "1"
+      - run: npm audit --audit-level=high
+      - run: npm run build
+      - run: npm run check
+      # In the Chrome the runner has: accessibility with axe, a phone's width, the keyboard, and
+      # that nothing is asked of another host.
+      - run: npm run e2e
+      - name: keep the built site, to look at
+        uses: actions/upload-artifact@v7
+        with:
+          name: website
+          path: website/_site

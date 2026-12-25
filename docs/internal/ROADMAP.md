@@ -13,7 +13,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | after 6 | a service is added without a new Kiln |
-| 8 | **Documentation site, logo, 1.0** | | |
+| 8 | **Documentation site, logo, 1.0** | the site is made, not online yet | |
 
 ## 2. Moving in
 
@@ -45,6 +45,14 @@ Worktrees come before Herd's sites only if agents turn out to matter more to the
 - [x] Settings in tabs; onboarding in five steps; a site's page starts with how it runs
 - [x] Home in one sentence; Services, PHP, History, Doctor and the tray say things once, and truly
 - [x] The keyboard: Ctrl+1 to Ctrl+9, Enter in dialogs, arrows in groups, focus on a new page
+
+## 8. Documentation site, logo, 1.0
+
+- [x] A documentation site from the guides, with a command reference that can't go stale
+      ([ADR 0104](../adr/0104-documentation-site.md))
+- [ ] Put it online: the owner starts it (Settings → Pages → Source: GitHub Actions, then the workflow
+      "Publish the documentation")
+- [ ] A new logo
 
 ## Needs the owner's decision
 

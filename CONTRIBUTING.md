@@ -18,6 +18,25 @@ the origin of non-trivial code.
   `cargo test --workspace`.
 - New dependencies must pass `cargo deny check` (permissive licenses only; see `deny.toml`).
 
+## The documentation
+
+The guides in `docs/guides` are for people who use Kiln, and the documentation site is made from them
+([ADR 0104](docs/adr/0104-documentation-site.md)). Each page can be changed on its own.
+
+- **Say what Kiln does today,** in plain words and short sentences. Name what it can't do, and what
+  hasn't been tried. Check a command before you write it down.
+- **A new guide** is a Markdown file there, with one line in `website/nav.js` for its place.
+- **`commands.md` is generated.** After changing a command or its help text, write it again:
+
+  ```sh
+  cargo build -p kiln-cli --bin kiln
+  node website/scripts/commands.mjs
+  ```
+
+  It also checks the `kiln` commands in the other guides. CI runs the same check on Windows.
+
+[docs/dev-setup.md](docs/dev-setup.md#the-documentation-site) says how to look at the site.
+
 ## Changes that touch the system
 
 Anything that changes state outside Kiln's own data directory (DNS, hosts file, trust stores,

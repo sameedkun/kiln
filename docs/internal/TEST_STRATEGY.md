@@ -10,6 +10,7 @@
 | Scenario | Real services end to end, crash and reboot, both ways to uninstall, the PC the same after | `tests/ci/windows-services.ps1`, on pull requests that touch what it tests |
 | Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused | `tests/ci/windows-installer.ps1`, same |
 | App | Logic, pages, contrast; the built app end to end | Vitest, Playwright |
+| Documentation | The command reference and every `kiln` line against the program; links; each page with axe | `ci.yml` on Windows; `docs.yml` |
 | By hand | Beside a running Herd; trust prompts | `tests/manual` |
 
 `cargo test` alone shows the tests in `databases.rs` as ignored: they need MySQL's programs. The top

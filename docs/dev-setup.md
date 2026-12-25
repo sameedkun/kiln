@@ -99,7 +99,7 @@ on a page; `&delay=2000` makes every read slow, `&fail=sites.list` makes one fai
 versions out. In the console, `kilnDev.world` is the fake state. The fake models what the pages
 need, not Kiln: behaviour is still checked by unit tests and the Scenario.
 
-**The README's pictures** (`docs/images/`) are taken from that harness with `?scenario=demo`
+**The README's and guides' pictures** (`docs/images/`) are taken from that harness with `?scenario=demo`
 (`src/dev/demo.ts`: sample projects, no real names). `npm run screenshots` retakes all of them in
 Edge, and `npm run screenshots -- home site` only those; run it when a page they show changes.
 
@@ -116,6 +116,26 @@ Edge, and `npm run screenshots -- home site` only those; run it when a page they
 | `src/styles/contrast.test.ts` | Contrast measured from the design values: each fill blended over the backdrop, WCAG AA |
 | `e2e/gallery.spec.ts` | axe in Edge in each appearance and high contrast; screenshots under `test-results/` |
 | `e2e/pages.spec.ts` | the app's own pages on the dev harness: axe in light and dark, and nothing running out of the smallest window |
+
+### The documentation site
+
+`website/` makes a site from `docs/guides` ([ADR 0104](adr/0104-documentation-site.md)). It needs Node 26.
+From `website`:
+
+```sh
+npm ci
+npm run dev        # http://localhost:4180, made again when a guide changes; without search
+npm run build      # into _site, with the search
+npm run preview    # serves _site
+npm run check      # links, headings, and nothing from another host
+npm run e2e        # every page in Edge (Chrome on CI): axe, a phone's width, the keyboard
+```
+
+`KILN_DOCS_BASE=/kiln/` builds it for that address, as GitHub Pages would serve it. Give the same to
+`check`, `preview` and `e2e`.
+
+The command reference is written with `node website/scripts/commands.mjs`, after building `kiln`.
+It needs no `npm ci`.
 
 ## Everyday commands
 
