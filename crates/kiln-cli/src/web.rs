@@ -654,6 +654,7 @@ pub fn unpark(path: Option<PathBuf>) -> Result<(), String> {
         "Unparked {}. Its folders are untouched; `kiln hosts sync` removes their names.",
         folder.display()
     );
+    crate::queries::forget_gone(&mut store)?;
     apply_site_change(&store)
 }
 
@@ -690,6 +691,7 @@ pub fn unlink(name: &str) -> Result<(), String> {
             say!("Its other names went with it: {}.", names.join(", "));
         }
     }
+    crate::queries::forget_gone(&mut store)?;
     // A secured parked site was pinned as a link (ADR 0015 §8); it falls back to parked.
     if let Some(site) = resolved(&store)?.sites.iter().find(|s| s.host == host) {
         say!(

@@ -37,10 +37,13 @@ example, why `/posts` is slow.
 ## What is kept
 
 - The text of each query, how long it took, and where in your code it came from. **Not the values
-  given to it:** they show as `?`. If your code writes a value into the text of a query itself, it is
-  there.
-- The addresses of other servers your page called, without their query strings.
-- It stays in Kiln's folder on this PC. **Clear**, or `kiln record clear shop`, deletes it.
+  given to it:** they show as `?`, and text written into the query itself as `'…'`. Numbers written
+  into it are there.
+- The page's address, with the names in its query but not their values, and `…` for a part that looks
+  like a key.
+- The addresses of other servers your page called: the host, and only the plain words of the path.
+- It stays in Kiln's folder on this PC. **Clear**, or `kiln record clear shop`, deletes it, and so does
+  removing the site from Kiln.
 
 ## Good to know
 

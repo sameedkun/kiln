@@ -1228,15 +1228,15 @@ Route::get('/kiln-loop', function () {
     Expect 'looped plain' (Page $url)
     Expect 'Nothing is recorded' (Kiln queries shop)
     Expect 'is being recorded' (Kiln record on shop)
-    Expect 'looped recorded' (Page $url)
+    Expect 'looped recorded' (Page "$($url)?api_token=secret-9")
     $data = (& $Kiln --json queries shop | Select-Object -Last 1 | ConvertFrom-Json).data
-    $request = $data.requests | Where-Object { $_.uri -eq '/kiln-loop' } | Select-Object -First 1
+    $request = $data.requests | Where-Object { $_.uri -like '/kiln-loop[?]api_token=*' } | Select-Object -First 1
     if (-not $data.recording -or -not $request -or $request.repeated -ne 7) { throw "queries: $($data | ConvertTo-Json -Depth 5)" }
     $detail = Kiln queries shop $request.id
     Expect 'ran 7 times' $detail
     Expect 'routes/web.php:' $detail
     $kept = Get-ChildItem "$env:LOCALAPPDATA\Kiln\record\requests" -File | Get-Content -Raw | Out-String
-    if ($kept -match 'secret-') { throw 'a value given to a query was kept' }
+    if ($kept -match 'secret-') { throw 'a value given to a query or an address was kept' }
     Expect 'isn''t recorded any more' (Kiln record off shop)
     Expect 'looped plain' (Page $url)
     Expect 'is deleted' (Kiln record clear shop)

@@ -1,7 +1,9 @@
-// A row of filters where one is chosen: categories of services, levels of a log.
+import { radioKeys } from "./radio";
+
+// A row of filters where one is chosen, such as the levels of a log.
 export function Chips<T extends string>({ label, options, value, onChange }: { label: string; options: { id: T; label: string; count?: number }[]; value: T; onChange: (id: T) => void }) {
   return (
-    <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5">
+    <div role="radiogroup" aria-label={label} onKeyDown={radioKeys} className="flex flex-wrap gap-1.5">
       {options.map((o) => {
         const on = o.id === value;
         return (
@@ -10,6 +12,7 @@ export function Chips<T extends string>({ label, options, value, onChange }: { l
             type="button"
             role="radio"
             aria-checked={on}
+            tabIndex={on ? 0 : -1}
             onClick={() => onChange(o.id)}
             className={`h-7 rounded-full border px-3 text-[12.5px] font-medium ${
               on ? "border-transparent bg-ink text-on-ink forced-colors:border-[Highlight]" : "border-line-strong text-text-2 hover:bg-hover hover:text-text"

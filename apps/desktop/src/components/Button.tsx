@@ -21,13 +21,15 @@ const variants: Record<ButtonVariant, string> = {
   quiet: "border-transparent text-text-2 hover:text-text hover:bg-hover active:bg-press",
 };
 
-export function Button({ variant = "default", size = "md", icon, children, className = "", type = "button", ...rest }: ButtonProps) {
+export function Button({ variant = "default", size = "md", icon, children, className = "", type, ...rest }: ButtonProps) {
   const iconOnly = children === undefined;
   const height = size === "md" ? "h-[30px]" : "h-6 text-xs rounded-md";
   const width = iconOnly ? (size === "md" ? "w-[30px] justify-center" : "w-6 justify-center") : size === "md" ? "px-3" : "px-2.5";
   return (
     <button
-      type={type}
+      // The one main action is what Enter in a dialog's field presses (Dialog's form); outside a
+      // form this makes no difference.
+      type={type ?? (variant === "ink" ? "submit" : "button")}
       className={`inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-control border text-[13px] font-medium transition-transform duration-75 active:scale-[.98] disabled:pointer-events-none disabled:opacity-40 ${height} ${width} ${variants[variant]} ${className}`}
       {...rest}
     >

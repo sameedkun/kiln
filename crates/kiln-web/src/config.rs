@@ -219,7 +219,20 @@ impl WebConfig {
             })
             .filter(|upstreams| !upstreams.is_empty());
         match upstreams {
-            Some(upstreams) => Handler::php(&site.root, upstreams, debug.map(Vec::as_slice)),
+            Some(upstreams) => {
+                // The recorder names its file by it, not by what a visitor calls the site (ADR 0105).
+                let recorded = site
+                    .php_pool
+                    .as_ref()
+                    .is_some_and(|id| id.ends_with(RECORD_POOL_SUFFIX));
+                let env = recorded.then(|| (RECORD_SITE_ENV, site.host.to_string()));
+                Handler::php(
+                    &site.root,
+                    upstreams,
+                    debug.map(Vec::as_slice),
+                    env.into_iter().collect(),
+                )
+            }
             None => Handler::files(&site.root),
         }
     }
@@ -689,6 +702,8 @@ struct MethodMatcher {
 struct FastCgiTransport {
     protocol: &'static str,
     split_path: Vec<&'static str>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    env: BTreeMap<&'static str, String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -709,6 +724,9 @@ pub const DEBUG_POOL_SUFFIX: &str = "+xdebug";
 ///
 /// [ADR 0105]: ../../../docs/adr/0105-queries-per-request.md
 pub const RECORD_POOL_SUFFIX: &str = "+record";
+
+/// What tells the recorder which site it is, set by the web server.
+const RECORD_SITE_ENV: &str = "KILN_SITE";
 
 /// The PHP version of a pool: `8.4.28` of `8.4.28+record`.
 fn version_of(pool: &str) -> &str {
@@ -782,6 +800,7 @@ impl Handler {
         root: &Path,
         upstreams: &[SocketAddr],
         debug: Option<&[SocketAddr]>,
+        env: BTreeMap<&'static str, String>,
     ) -> Result<Self, ConfigError> {
         let mut routes = vec![
             Route::step(None, Self::Vars { root: utf8(root)? }),
@@ -849,10 +868,10 @@ impl Handler {
             });
             routes.push(Route::step_any(
                 std::iter::once(cookie).chain(queries).collect(),
-                Self::fastcgi(debug),
+                Self::fastcgi(debug, BTreeMap::new()),
             ));
         }
-        routes.push(Route::step(Some(php()), Self::fastcgi(upstreams)));
+        routes.push(Route::step(Some(php()), Self::fastcgi(upstreams, env)));
         routes.push(Route::step(
             None,
             Self::FileServer {
@@ -864,7 +883,7 @@ impl Handler {
     }
 
     /// PHP through `FastCGI` to `upstreams`, as Caddy's `php_fastcgi` does.
-    fn fastcgi(upstreams: &[SocketAddr]) -> Self {
+    fn fastcgi(upstreams: &[SocketAddr], env: BTreeMap<&'static str, String>) -> Self {
         let nanos = |d: Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
         Self::ReverseProxy {
             load_balancing: LoadBalancing {
@@ -880,6 +899,7 @@ impl Handler {
             transport: FastCgiTransport {
                 protocol: "fastcgi",
                 split_path: vec![".php"],
+                env,
             },
             upstreams: upstreams
                 .iter()
@@ -1255,6 +1275,13 @@ mod tests {
             ports(&config, 1),
             Some(serde_json::json!([{"dial": "127.0.0.1:9301"}]))
         );
+        // Kiln's name for it reaches the recorder; other sites get nothing new.
+        let text = json(&config).to_string();
+        assert!(
+            text.contains(r#""env":{"KILN_SITE":"shop.test"}"#),
+            "{text}"
+        );
+        assert!(!text.contains(r#""KILN_SITE":"blog.test""#));
         // Xdebug's worker is the version's, for a recorded site too.
         config.php_pools.insert(
             format!("{version}{DEBUG_POOL_SUFFIX}"),

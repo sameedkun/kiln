@@ -1,18 +1,20 @@
 import { Checkmark16Regular } from "@fluentui/react-icons";
-import { useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Logo } from "../components/Logo";
-import { Meter } from "../components/Meter";
 import { Select } from "../components/Select";
+import { SettingRow } from "../components/SettingRow";
 import { Switch } from "../components/Switch";
-import { call, message, pickFolder, setOnboardingDismissed, siteName, type PhpAvailable, type SetupStatus } from "./api";
+import { call, message, pickFolder, runJob, setOnboardingDismissed, siteName, type PhpAvailable, type SetupStatus } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
-import { useProgress } from "./RuntimePages";
+import { ReadState } from "./ReadState";
+import { ProgressLine, useProgress } from "./RuntimePages";
 
 // First-run onboarding (ADR 0057): each step says what it changes, every change runs as a job
 // with its preview where the command has one, and only the web server and PHP can't be
-// skipped. Steps already done say so.
+// skipped. Steps already done say so. Five steps (ADR 0103): what belongs together shares one,
+// but each change to Windows keeps its own question.
 
 interface Step {
   id: string;
@@ -21,17 +23,16 @@ interface Step {
   required?: boolean;
 }
 
+const served = (s: SetupStatus) => s.web.installed && s.web.running;
+const trusted = (s: SetupStatus) => s.ca.exists && s.ca.trusted !== false;
+
 export const steps: Step[] = [
-  { id: "welcome", title: "Welcome", done: () => false },
-  { id: "web", title: "Web server", done: (s) => s.web.installed && s.web.running, required: true },
-  { id: "php", title: "PHP", done: (s) => s.php.versions.length > 0, required: true },
-  { id: "https", title: "HTTPS", done: (s) => s.ca.exists && s.ca.trusted !== false },
+  { id: "server", title: "Web server and PHP", done: (s) => served(s) && s.php.versions.length > 0, required: true },
   // Kiln answers every name itself (ADR 0078): one approval, then no hosts-file prompts.
-  { id: "names", title: "Site names", done: (s) => s.wildcard_dns === true },
+  { id: "names", title: "HTTPS and names", done: (s) => trusted(s) && s.wildcard_dns === true },
   { id: "projects", title: "Projects", done: (s) => s.hosts.sites > 0 && s.hosts.missing.length === 0 },
-  { id: "terminal", title: "Terminal", done: (s) => s.shims_on_path },
-  { id: "signin", title: "Sign-in", done: (s) => s.login_item === "app" },
-  { id: "done", title: "Done", done: () => false },
+  { id: "windows", title: "Terminal and sign-in", done: (s) => s.shims_on_path && s.login_item === "app" },
+  { id: "done", title: "Ready", done: () => false },
 ];
 
 /** The first step that isn't done yet, after `from`. */
@@ -52,6 +53,17 @@ export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigr
     setOnboardingDismissed(true);
     onClose();
   };
+
+  // The window behind is inert meanwhile (MainApp), so focus stays here: each step starts at
+  // its heading, and closing gives focus back to what opened this.
+  const body = useRef<HTMLElement>(null);
+  useEffect(() => body.current?.querySelector("h1")?.focus(), [at]);
+  useEffect(() => {
+    const before = document.activeElement;
+    return () => {
+      if (before instanceof HTMLElement && before.isConnected) before.focus();
+    };
+  }, []);
 
   return (
     <div role="dialog" aria-modal="true" aria-labelledby="onboarding-title" className="backdrop absolute inset-x-0 bottom-0 top-11 z-30 grid grid-cols-[260px_1fr]">
@@ -85,37 +97,29 @@ export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigr
             );
           })}
         </ol>
-        <p className="m-0 mt-auto text-xs text-text-3">Each change is shown before it's made, and History can undo it.</p>
+        <p className="m-0 mt-auto text-xs text-text-3">Each change to Windows is shown first, and History can undo it.</p>
       </aside>
 
-      <main className="overflow-auto px-12 py-10">
+      <main ref={body} className="overflow-auto px-12 py-10">
         <div className="max-w-[640px]">
-          {status.error && <p className="text-[13px] text-bad">{status.error}</p>}
           <StepBody id={step.id} status={status.data} done={done} reload={status.reload} onMigrate={onMigrate} />
+          <ReadState read={status} what="what is set up" />
           <div className="mt-8 flex items-center gap-2 border-t border-line pt-5">
-            {step.id === "welcome" && (
-              <>
-                <Button variant="ink" onClick={next}>
-                  Start
-                </Button>
-                <Button variant="quiet" onClick={finish}>
-                  Not now
-                </Button>
-              </>
-            )}
             {step.id === "done" && (
               <Button variant="ink" onClick={finish}>
                 Open Kiln
               </Button>
             )}
-            {step.id !== "welcome" && step.id !== "done" && (
+            {step.id !== "done" && (
               <>
-                <Button variant={done ? "ink" : "default"} onClick={next} disabled={step.required && !done}>
-                  {done ? "Next" : "Skip"}
-                </Button>
-                {step.required && !done && <span className="text-xs text-text-3">Kiln needs this one to serve sites.</span>}
-                <Button variant="quiet" className="ml-auto" onClick={finish}>
-                  Finish later
+                {/* The first step can't be skipped, only left for later: Kiln serves nothing without it. */}
+                {(done || !step.required) && (
+                  <Button variant={done ? "ink" : "default"} onClick={next}>
+                    {done ? "Next" : "Skip"}
+                  </Button>
+                )}
+                <Button variant="quiet" className={at > 0 ? "ml-auto" : done ? undefined : "-ml-3"} onClick={finish}>
+                  {at > 0 ? "Finish later" : "Not now"}
                 </Button>
               </>
             )}
@@ -129,7 +133,7 @@ export function Onboarding({ onClose, onMigrate }: { onClose: () => void; onMigr
 function Heading({ title, children }: { title: string; children: ReactNode }) {
   return (
     <>
-      <h1 id="onboarding-title" className="m-0 mb-2 text-[26px] leading-9 font-[650] tracking-[-.02em]">
+      <h1 id="onboarding-title" tabIndex={-1} className="m-0 mb-2 outline-none text-[26px] leading-9 font-[650] tracking-[-.02em]">
         {title}
       </h1>
       <div className="mb-6 max-w-[62ch] text-sm text-text-2">{children}</div>
@@ -148,99 +152,51 @@ function Done({ children }: { children: ReactNode }) {
 function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?: SetupStatus; done: boolean; reload: () => void; onMigrate: () => void }) {
   const { run, confirm, names } = useChanges();
   const { progress, onLine, clear } = useProgress();
-  const [busy, setBusy] = useState(false);
-  const work = async (fn: () => Promise<unknown>) => {
-    setBusy(true);
+  // Which button is working: it says so, the others wait.
+  const [working, setWorking] = useState<string | null>(null);
+  const busy = working !== null;
+  const work = async (button: string, fn: () => Promise<unknown>) => {
+    setWorking(button);
     await fn();
     clear();
-    setBusy(false);
+    setWorking(null);
     reload();
   };
-  const bar = progress && (
-    <div className="mt-4 max-w-[420px]">
-      <Meter label={progress.label} value={progress.done} max={progress.total ?? Math.max(progress.done, 1)} display={`${(progress.done / 1_048_576).toFixed(1)} MB`} />
-    </div>
-  );
 
   switch (id) {
-    case "welcome":
-      return (
-        <Heading title="Welcome to Kiln">
-          <p className="mt-0">Kiln serves your PHP projects at names like shop.test, with their own PHP and Node, the databases they need, and HTTPS. Setting it up takes a few steps:</p>
-          <ul className="my-3 list-disc pl-5 marker:text-text-3">
-            <li>a web server and PHP, downloaded and checked against pinned hashes;</li>
-            <li>its own certificate authority, so HTTPS works without warnings;</li>
-            <li>names for your sites, with one administrator approval;</li>
-            <li>the php, composer and node commands in your terminals;</li>
-            <li>starting in the tray when you sign in.</li>
-          </ul>
-          <p className="m-0">Nothing changes until you say so: each change is shown first, and History can undo every one.</p>
-        </Heading>
-      );
-    case "web":
-      return (
-        <>
-          <Heading title="The web server">Kiln serves sites with Caddy, downloaded from its releases and checked against the hash Kiln pins. It runs as you, not as an administrator.</Heading>
-          {done ? (
-            <Done>Installed and running.</Done>
-          ) : (
-            <Button
-              variant="ink"
-              disabled={busy}
-              onClick={() =>
-                work(async () => {
-                  if (!status?.web.installed && !(await run(["web", "install"], null, onLine))) return;
-                  await run(["web", "start"], null, onLine);
-                })
-              }
-            >
-              {busy ? "Working…" : status?.web.installed ? "Start it" : "Install and start it"}
-            </Button>
-          )}
-          {bar}
-        </>
-      );
-    case "php":
-      return <PhpStep status={status} done={done} work={work} busy={busy} bar={bar} onLine={onLine} />;
-    case "https":
-      return (
-        <>
-          <Heading title="HTTPS">
-            Kiln makes its own certificate authority, valid only for .test names, and asks Windows to trust it for your account. Windows shows a security prompt: check the name says Kiln, then
-            click Yes.
-          </Heading>
-          {done ? (
-            <Done>Kiln's certificates are trusted.</Done>
-          ) : (
-            <Button
-              variant="ink"
-              disabled={busy}
-              onClick={() =>
-                work(async () => {
-                  if (!status?.ca.exists && !(await run(["ca", "init"], null, onLine))) return;
-                  confirm("Trust Kiln's certificate authority?", ["ca", "trust"], "Windows trusts Kiln's certificates now.");
-                })
-              }
-            >
-              {busy ? "Working…" : status?.ca.exists ? "Trust it…" : "Set up HTTPS…"}
-            </Button>
-          )}
-        </>
-      );
+    case "server":
+      return <ServerStep status={status} done={done} work={work} busy={busy} progress={progress} onLine={onLine} clear={clear} />;
     case "names":
       return (
         <>
-          <Heading title="Site names">
-            Browsers find names like shop.test through Windows. Kiln can answer every .test name on this PC itself: Windows asks for administrator approval once, to add one rule
-            to its name resolution policy, and every site you add later works at once. Without it, each new name goes in the hosts file, with an administrator prompt each time.
-          </Heading>
-          {done ? (
-            <Done>Kiln answers every .test name: new sites work as soon as they're added.</Done>
-          ) : (
-            <Button variant="ink" onClick={() => confirm("Answer every .test name?", ["dns", "on"], "Kiln answers every .test name now: new sites work at once.")}>
-              Show the change…
-            </Button>
-          )}
+          <Heading title="HTTPS and names">So https://shop.test opens in your browser, without a warning. Windows asks you about each of these once.</Heading>
+          <Parts>
+            <Part
+              title="Trusted HTTPS"
+              done={status && trusted(status) ? "Trusted" : undefined}
+              action="Set up HTTPS…"
+              working={working === "ca"}
+              disabled={busy}
+              onClick={() =>
+                work("ca", async () => {
+                  if (!status?.ca.exists && !(await run(["ca", "init"], null, onLine))) return;
+                  await confirm("Trust Kiln's certificate authority?", ["ca", "trust"], "Windows trusts Kiln's certificates now.");
+                })
+              }
+            >
+              Kiln makes its own certificate authority, valid only for .test names, and asks Windows to trust it for your account. In Windows' security prompt, check the name says Kiln, then click Yes.
+            </Part>
+            <Part
+              title="Every .test name"
+              done={status?.wildcard_dns ? "Kiln answers them" : undefined}
+              action="Show the change…"
+              working={working === "dns"}
+              disabled={busy}
+              onClick={() => work("dns", () => confirm("Answer every .test name?", ["dns", "on"], "Kiln answers every .test name now: new sites work at once."))}
+            >
+              One rule sends .test names to Kiln on this PC, with an administrator's approval, and every site you add later works at once. Without it, each new name goes in the hosts file, with a prompt each time.
+            </Part>
+          </Parts>
         </>
       );
     case "projects":
@@ -252,10 +208,10 @@ function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?
               disabled={busy}
               onClick={async () => {
                 const folder = await pickFolder("Choose a folder of projects: each folder in it becomes a site");
-                if (folder) work(() => run(["park", folder], null));
+                if (folder) work("park", () => run(["park", folder], null));
               }}
             >
-              Park a folder…
+              {working === "park" ? "Working…" : "Park a folder…"}
             </Button>
             <Button
               disabled={busy}
@@ -264,10 +220,10 @@ function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?
                 // The same check as the Sites page: nothing a command line could misread.
                 const name = siteName(folder?.split(/[\\/]/).filter(Boolean).pop()?.replace(/[^A-Za-z0-9-]/g, "-") ?? "");
                 // Over HTTPS once Kiln's CA is trusted: browsers try https:// first (P4G-02).
-                if (folder && name) work(() => run(["link", name, "--path", folder, ...(status?.ca.trusted ? ["--secure"] : [])], null));
+                if (folder && name) work("link", () => run(["link", name, "--path", folder, ...(status?.ca.trusted ? ["--secure"] : [])], null));
               }}
             >
-              Link one project…
+              {working === "link" ? "Working…" : "Link one project…"}
             </Button>
           </div>
           {status && status.hosts.sites > 0 && (
@@ -295,62 +251,118 @@ function StepBody({ id, status, done, reload, onMigrate }: { id: string; status?
           </div>
         </>
       );
-    case "terminal":
+    case "windows":
       return (
         <>
-          <Heading title="The terminal">
-            Kiln puts its php, composer and node commands first on your PATH, so each project's terminal runs the versions it asks for. Kiln shows the change to your PATH first.
-          </Heading>
-          {done ? <Done>They're on your PATH (new terminals pick them up).</Done> : <Button variant="ink" onClick={() => confirm("Put Kiln's commands on your PATH?", ["shims", "install"], "Kiln's commands are on your PATH: open a new terminal to use them.")}>Show the change…</Button>}
-        </>
-      );
-    case "signin":
-      return (
-        <>
-          <Heading title="Starting at sign-in">Kiln starts in the tray when you sign in, and keeps your sites and services running. Kiln shows the change to your sign-in items first.</Heading>
-          {done ? <Done>Kiln starts when you sign in.</Done> : <Button variant="ink" onClick={() => confirm("Start Kiln when you sign in?", ["app", "enable"], "Kiln now starts in the tray when you sign in.")}>Show the change…</Button>}
+          <Heading title="Terminal and sign-in">So your terminal runs each project's own versions, and Kiln is there when you start your PC.</Heading>
+          <Parts>
+            <Part
+              title="Commands in your terminal"
+              done={status?.shims_on_path ? "On your PATH" : undefined}
+              action="Show the change…"
+              working={working === "shims"}
+              disabled={busy}
+              onClick={() => work("shims", () => confirm("Put Kiln's commands on your PATH?", ["shims", "install"], "Kiln's commands are on your PATH: open a new terminal to use them."))}
+            >
+              Puts Kiln's php, composer and node first on your PATH, so a terminal in a project runs the versions it asks for. New terminals pick them up.
+            </Part>
+            <Part
+              title="Start when you sign in"
+              done={status?.login_item === "app" ? "On" : undefined}
+              action="Show the change…"
+              working={working === "login"}
+              disabled={busy}
+              onClick={() => work("login", () => confirm("Start Kiln when you sign in?", ["app", "enable"], "Kiln now starts in the tray when you sign in."))}
+            >
+              Kiln starts in the tray, and keeps your sites and services running.
+            </Part>
+          </Parts>
         </>
       );
     default:
       return (
-        <Heading title="Kiln is set up">
-          <ul className="my-3 list-disc pl-5 marker:text-text-3">
-            <li>Web server: {status?.web.running ? "running" : "not running"}</li>
-            <li>PHP: {status?.php.versions.join(", ") || "none yet"}</li>
-            <li>HTTPS: {status?.ca.exists && status.ca.trusted !== false ? "on" : "not set up"}</li>
-            <li>Site names: {status?.wildcard_dns ? "Kiln answers every .test name" : "the hosts file"}</li>
-            <li>Sites: {status?.hosts.sites ?? 0}</li>
-            <li>Commands on PATH: {status?.shims_on_path ? "yes" : "no"}</li>
-            <li>Starts at sign-in: {status?.login_item === "app" ? "yes" : "no"}</li>
-          </ul>
-          Every change is listed in History, where it can be undone. Settings can open this again.
-        </Heading>
+        <>
+          {status && !status.ready ? (
+            <Heading title="Not ready yet">Kiln can't serve sites without its web server and PHP: the first step installs them. Settings opens this set-up again.</Heading>
+          ) : (
+            <Heading title="Kiln is ready">Every change to Windows is listed in History, where it can be undone. Settings opens this set-up again.</Heading>
+          )}
+          <dl className="m-0 border-t border-line text-[13px] [&>div:last-child]:border-b-0">
+            {summary(status).map(([what, how]) => (
+              <div key={what} className="grid grid-cols-[180px_1fr] gap-4 border-b border-line px-1 py-2.5">
+                <dt className="text-text-2">{what}</dt>
+                <dd className="figures m-0">{how}</dd>
+              </div>
+            ))}
+          </dl>
+        </>
       );
   }
 }
 
-function PhpStep({
+/** What is set up, for the last step. */
+function summary(s?: SetupStatus): [string, string][] {
+  if (!s) return [];
+  return [
+    ["Web server", s.web.running ? "Running" : s.web.installed ? "Stopped" : "Not installed"],
+    ["PHP", s.php.versions.join(", ") || "None yet"],
+    ["HTTPS", trusted(s) ? "Trusted" : "Not set up"],
+    ["Site names", s.wildcard_dns ? "Kiln answers every .test name" : "From the hosts file"],
+    ["Sites", String(s.hosts.sites)],
+    ["Commands on your PATH", s.shims_on_path ? "Yes" : "No"],
+    ["Starts when you sign in", s.login_item === "app" ? "Yes" : "No"],
+  ];
+}
+
+/** The changes of a step that has more than one: each is asked about on its own. */
+function Parts({ children }: { children: ReactNode }) {
+  return <ul className="m-0 list-none border-t border-line p-0 [&>li:last-child]:border-b-0">{children}</ul>;
+}
+
+function Part({ title, done, action, working, disabled, onClick, children }: { title: string; done?: string; action: string; working: boolean; disabled: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <SettingRow
+      title={title}
+      control={
+        done ? (
+          <Done>{done}</Done>
+        ) : (
+          <Button aria-label={working ? undefined : `${title}: ${action}`} disabled={disabled} onClick={onClick}>
+            {working ? "Working…" : action}
+          </Button>
+        )
+      }
+    >
+      {children}
+    </SettingRow>
+  );
+}
+
+/** The web server and PHP: nothing is served without both, so one button gets what is missing. */
+function ServerStep({
   status,
   done,
   work,
   busy,
-  bar,
+  progress,
   onLine,
+  clear,
 }: {
   status?: SetupStatus;
   done: boolean;
-  work: (fn: () => Promise<unknown>) => Promise<void>;
+  work: (button: string, fn: () => Promise<unknown>) => Promise<void>;
   busy: boolean;
-  bar: ReactNode;
-  onLine: Parameters<ReturnType<typeof useChanges>["run"]>[2];
+  progress: ReturnType<typeof useProgress>["progress"];
+  onLine: ReturnType<typeof useProgress>["onLine"];
+  clear: () => void;
 }) {
-  const { run } = useChanges();
   const [lines, setLines] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [line, setLine] = useState("");
   const [composer, setComposer] = useState(true);
-  useEffect(() => {
-    if (done) return;
+  const needsPhp = status !== undefined && status.php.versions.length === 0;
+  const ask = useCallback(() => {
+    setError(null);
     call<PhpAvailable>("php.available").then(
       (a) => {
         const offered = [...new Set(a.releases.map((r) => r.line))].sort((x, y) => Number(y.split(".")[1]) - Number(x.split(".")[1]) || y.localeCompare(x));
@@ -359,41 +371,77 @@ function PhpStep({
       },
       (e) => setError(message(e)),
     );
-  }, [done]);
+  }, []);
+  useEffect(() => {
+    if (needsPhp) ask();
+  }, [needsPhp, ask]);
+
+  // Its failure stays on the step, where a toast would be gone in six seconds.
+  const job = async (args: string[]) => {
+    clear();
+    const end = await runJob(args, "apply", onLine).catch((e) => ({ ok: false, last: { message: message(e) } }));
+    if (!end.ok) setError(end.last.message ?? "That didn't work.");
+    return end.ok;
+  };
+  const install = () =>
+    work("server", async () => {
+      setError(null);
+      if (!status?.web.installed && !(await job(["web", "install"]))) return;
+      if (needsPhp && !(await job(["php", "install", line]))) return;
+      if (needsPhp && composer && !status?.composer && !(await job(["composer", "install"]))) return;
+      if (!status?.web.running) await job(["web", "start"]);
+    });
+  const missing = [...(status?.web.installed ? [] : ["the web server"]), ...(needsPhp ? [`PHP ${line}`.trim()] : [])];
+
+  if (done) {
+    return (
+      <>
+        <Heading title="Web server and PHP">Kiln serves your PHP projects at names like shop.test.</Heading>
+        <div className="flex flex-col gap-2">
+          <Done>The web server is running.</Done>
+          <Done>PHP {status?.php.versions.join(", ")} installed.</Done>
+        </div>
+      </>
+    );
+  }
   return (
     <>
-      <Heading title="PHP">Kiln keeps its own PHP builds, side by side; each site uses the default unless it picks another. Composer comes with it if you like.</Heading>
-      {done ? (
-        <Done>PHP {status?.php.versions.join(", ")} installed.</Done>
-      ) : (
-        <>
-          {error && <p className="text-[13px] text-text">{error}</p>}
-          {!lines && !error && <p className="m-0 text-[13px] text-text-2">Asking which versions are available…</p>}
-          {lines && (
-            <div className="flex flex-col gap-4">
-              <Select label="Version" value={line} onChange={(e) => setLine(e.target.value)} options={lines.map((l) => ({ value: l, label: `PHP ${l}` }))} />
-              <div className="max-w-[360px]">
-                <Switch checked={composer} onChange={setComposer} label="Include Composer" description="Downloaded from getcomposer.org and checked" />
-              </div>
-              <div>
-                <Button
-                  variant="ink"
-                  disabled={busy || !line}
-                  onClick={() =>
-                    work(async () => {
-                      if (!(await run(["php", "install", line], null, onLine))) return;
-                      if (composer && !status?.composer) await run(["composer", "install"], null, onLine);
-                    })
-                  }
-                >
-                  {busy ? "Installing…" : `Install PHP ${line}`}
-                </Button>
-              </div>
-            </div>
+      <Heading title="Welcome to Kiln">
+        Kiln serves your PHP projects at names like shop.test, each with its own PHP and Node, the databases it needs, and HTTPS. First it needs a web server and PHP: Kiln downloads both, checks them against the hashes it
+        pins, and runs them as you, not as an administrator.
+      </Heading>
+      {status && (
+        <div className="flex flex-col gap-4">
+          {needsPhp && lines && (
+            <>
+              <Select label="PHP version" className="w-[160px]" disabled={busy} value={line} onChange={(e) => setLine(e.target.value)} options={lines.map((l) => ({ value: l, label: `PHP ${l}` }))} />
+              {!status.composer && (
+                <div className="max-w-[360px]">
+                  <Switch checked={composer} onChange={setComposer} disabled={busy} label="Include Composer" description="Downloaded from getcomposer.org and checked" />
+                </div>
+              )}
+            </>
           )}
-        </>
+          {needsPhp && !lines && !error && <p className="m-0 text-[13px] text-text-2">Asking which PHP versions there are…</p>}
+          {error && (
+            <p role="alert" className="m-0 max-w-[62ch] whitespace-pre-line text-[13px] text-text">
+              {error}
+            </p>
+          )}
+          <div>
+            {needsPhp && !lines ? (
+              error && <Button onClick={ask}>Try again</Button>
+            ) : (
+              <Button variant="ink" disabled={busy || (needsPhp && !line)} onClick={install}>
+                {busy ? "Working…" : missing.length ? `Install ${missing.join(" and ")}` : "Start the web server"}
+              </Button>
+            )}
+          </div>
+        </div>
       )}
-      {bar}
+      <div className="max-w-[420px]">
+        <ProgressLine progress={progress} />
+      </div>
     </>
   );
 }

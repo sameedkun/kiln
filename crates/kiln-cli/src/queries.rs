@@ -52,7 +52,7 @@ fn folder() -> Result<PathBuf, String> {
         .join("record"))
 }
 
-/// Where the recorder writes: a file per name a site is asked by.
+/// Where the recorder writes: a file per name of Kiln's for a site.
 fn requests_folder() -> Result<PathBuf, String> {
     Ok(folder()?.join("requests"))
 }
@@ -108,46 +108,123 @@ fn site(store: &StateStore, name: &str) -> Result<(kiln_sites::Site, Vec<String>
     Ok((site, names))
 }
 
+/// The names `site` answers for `name`; for a site that isn't served any more, `name` itself.
+fn names(store: &StateStore, name: &str) -> Result<(String, Vec<String>), String> {
+    match site(store, name) {
+        Ok((site, names)) => Ok((site.host.to_string(), names)),
+        Err(why) => {
+            let tld = kiln_runtime::tld(store).map_err(|e| e.to_string())?;
+            let host = kiln_sites::full_name(name, &tld)?.to_string();
+            let left =
+                sites(store).contains(&host) || !files(std::slice::from_ref(&host))?.is_empty();
+            left.then(|| (host.clone(), vec![host])).ok_or(why)
+        }
+    }
+}
+
+/// After a site or a name is gone: nothing of it is recorded any more, and what was is deleted. A
+/// later site of that name starts with nothing, and unrecorded.
+pub fn forget_gone(store: &mut StateStore) -> Result<(), String> {
+    let served: Vec<String> = crate::web::resolved(store)?
+        .sites
+        .iter()
+        .map(|s| s.host.to_string())
+        .collect();
+    let mut recorded = sites(store);
+    let before = recorded.len();
+    recorded.retain(|h| served.contains(h));
+    if recorded.len() < before {
+        store
+            .set_setting(KEY, &recorded.join(","))
+            .map_err(|e| e.to_string())?;
+    }
+    delete_gone(&requests_folder()?, &served);
+    Ok(())
+}
+
+/// Deletes the recordings in `folder` of names that aren't `served`.
+fn delete_gone(folder: &Path, served: &[String]) {
+    for file in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let name = file.file_name().to_string_lossy().into_owned();
+        let host = name
+            .strip_suffix(".jsonl.1")
+            .or_else(|| name.strip_suffix(".jsonl"));
+        if host.is_some_and(|h| !served.iter().any(|s| s == h)) {
+            // One in use now goes the next time.
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
+/// Why the recorder can't be loaded into this project without changing how it runs, if so.
+fn why_not(site: &kiln_sites::Site) -> Option<&'static str> {
+    let read =
+        |file: &str| std::fs::read_to_string(site.document_root.join(file)).unwrap_or_default();
+    let limits = read(".user.ini").lines().any(|l| {
+        l.split_once('=')
+            .is_some_and(|(key, _)| key.trim() == "open_basedir")
+    });
+    if limits {
+        return Some(
+            "its .user.ini limits the folders PHP may read (open_basedir), and the recorder is outside them",
+        );
+    }
+    // Loaded before, `require_once` gives true instead of Composer's loader.
+    let index: String = read("index.php").split_whitespace().collect();
+    index.contains("=require_once").then_some(
+        "its index.php uses what `require_once` gives back, which recording would change",
+    )
+}
+
 /// `kiln record on|off <site>`.
 pub fn record(name: &str, on: bool) -> Result<(), String> {
     let mut store = crate::web::open_store()?;
+    if !on {
+        let (host, _) = names(&store, name)?;
+        return stop(&mut store, &host);
+    }
     let (site, _) = site(&store, name)?;
     let host = site.host.to_string();
     let mut all = sites(&store);
-    if on {
-        if !cfg!(windows) {
-            return Err("recording is for Kiln's PHP on Windows for now".into());
-        }
-        if site.driver != kiln_sites::Driver::Laravel {
-            return Err(format!(
-                "{host} isn't a Laravel site: Kiln can record the queries of Laravel apps only, for now"
-            ));
-        }
-        if all.contains(&host) {
-            say!("{host} is being recorded already.");
-            return Ok(());
-        }
-        all.push(host.clone());
-    } else {
-        if !all.contains(&host) {
-            say!("{host} isn't being recorded.");
-            return Ok(());
-        }
-        all.retain(|h| *h != host);
+    if !cfg!(windows) {
+        return Err("recording is for Kiln's PHP on Windows for now".into());
     }
+    if site.driver != kiln_sites::Driver::Laravel {
+        return Err(format!(
+            "{host} isn't a Laravel site: Kiln can record the queries of Laravel apps only, for now"
+        ));
+    }
+    if all.contains(&host) {
+        say!("{host} is being recorded already.");
+        return Ok(());
+    }
+    if let Some(why) = why_not(&site) {
+        return Err(format!("{host} can't be recorded: {why}"));
+    }
+    all.push(host.clone());
     store
         .set_setting(KEY, &all.join(","))
         .map_err(|e| e.to_string())?;
-    if on {
-        say!(
-            "{host} is being recorded: open a page, then `kiln queries {}`. The values given to queries aren't kept. It costs each request a little; `kiln record off {}` ends it.",
-            short(&host),
-            short(&host)
-        );
-    } else {
-        say!("{host} isn't recorded any more. What was recorded stays until `kiln record clear`.");
-    }
+    say!(
+        "{host} is being recorded: open a page, then `kiln queries {}`. The values given to queries aren't kept. It costs each request a little; `kiln record off {}` ends it.",
+        short(&host),
+        short(&host)
+    );
     crate::web::apply_site_change(&store)
+}
+
+fn stop(store: &mut StateStore, host: &str) -> Result<(), String> {
+    let mut all = sites(store);
+    if !all.iter().any(|h| h == host) {
+        say!("{host} isn't being recorded.");
+        return Ok(());
+    }
+    all.retain(|h| h != host);
+    store
+        .set_setting(KEY, &all.join(","))
+        .map_err(|e| e.to_string())?;
+    say!("{host} isn't recorded any more. What was recorded stays until `kiln record clear`.");
+    crate::web::apply_site_change(store)
 }
 
 fn short(host: &str) -> &str {
@@ -167,12 +244,12 @@ fn files(names: &[String]) -> Result<Vec<PathBuf>, String> {
 
 /// `kiln record clear <site>`: what was recorded of it is deleted.
 pub fn clear(name: &str) -> Result<(), String> {
-    let (site, names) = site(&crate::web::open_store()?, name)?;
+    let (host, names) = names(&crate::web::open_store()?, name)?;
     for file in files(&names)? {
         std::fs::remove_file(&file)
             .map_err(|e| format!("cannot delete {}: {e}", file.display()))?;
     }
-    say!("What was recorded of {} is deleted.", site.host);
+    say!("What was recorded of {host} is deleted.");
     Ok(())
 }
 
@@ -474,6 +551,54 @@ fn show(r: &Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_was_recorded_goes_with_its_site_and_nothing_else_does() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = |n: &str| dir.path().join(n).is_file();
+        for name in [
+            "shop.test.jsonl",
+            "gone.test.jsonl",
+            "gone.test.jsonl.1",
+            "note.txt",
+        ] {
+            std::fs::write(dir.path().join(name), "x").unwrap();
+        }
+        delete_gone(dir.path(), &["shop.test".to_owned()]);
+        assert!(there("shop.test.jsonl") && there("note.txt"));
+        assert!(!there("gone.test.jsonl") && !there("gone.test.jsonl.1"));
+        delete_gone(&dir.path().join("none"), &[]);
+    }
+
+    #[test]
+    fn a_project_the_recorder_would_change_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let public = dir.path().join("shop").join("public");
+        std::fs::create_dir_all(&public).unwrap();
+        std::fs::write(dir.path().join("shop").join("artisan"), "").unwrap();
+        std::fs::write(dir.path().join("shop").join("composer.json"), "{}").unwrap();
+        let index = |text: &str| std::fs::write(public.join("index.php"), text).unwrap();
+        index("<?php require __DIR__.'/../vendor/autoload.php'; (require_once 'app.php')->run();");
+        let link = kiln_sites::Link {
+            host: "shop.test".into(),
+            project: dir.path().join("shop"),
+            secure: false,
+        };
+        let site = kiln_sites::resolve(&[link], &[], &kiln_core::Tld::default())
+            .sites
+            .remove(0);
+        assert_eq!(site.document_root, public);
+        assert_eq!(why_not(&site), None);
+        index("<?php $loader = require_once __DIR__.'/../vendor/autoload.php';");
+        assert!(why_not(&site).unwrap().contains("index.php"));
+        index("<?php");
+        std::fs::write(
+            public.join(".user.ini"),
+            "memory_limit=1G\n open_basedir = C:/x\n",
+        )
+        .unwrap();
+        assert!(why_not(&site).unwrap().contains("open_basedir"));
+    }
 
     /// Its text, its milliseconds, and where it came from.
     type Query<'a> = (&'a str, f64, Option<(&'a str, u64)>);

@@ -1,14 +1,14 @@
 import { LockClosed12Regular, Open16Regular, Play16Filled, Stop16Filled } from "@fluentui/react-icons";
-import type { ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
-import { Detail, Row, RowName, Section } from "../components/Rows";
+import { Detail, Empty, Row, RowName, Section } from "../components/Rows";
 import { Status, type StatusState } from "../components/Status";
 import { Tag } from "../components/Tag";
 import { isDevProcess, type HistoryList, type Instance, type ServicesList, type SetupStatus, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 const siteCols = "minmax(180px,1.3fr) 110px minmax(160px,1.4fr) 40px";
 const serviceCols = "minmax(160px,1.2fr) 90px minmax(120px,1.3fr) 170px";
@@ -85,7 +85,7 @@ export function Home({ go }: { go: (page: string) => void }) {
       )}
 
       <Section title="Sites" meta={sites.data ? `${count(listed.length, "site", "sites")} · ${count(sites.data.proxies.length, "proxy", "proxies")}${tools.length > 0 ? ` · ${count(tools.length, "tool", "tools")}` : ""}` : undefined}>
-        {sites.error && <Empty>{sites.error}</Empty>}
+        <ReadState as="li" read={sites} what="your sites" />
         {sites.data && listed.length + tools.length + sites.data.proxies.length === 0 && (
           <Empty>
             No sites yet. In a terminal, <code className="font-mono text-xs">kiln link</code> in a project folder, or{" "}
@@ -130,7 +130,7 @@ export function Home({ go }: { go: (page: string) => void }) {
       </Section>
 
       <Section title="Services" meta={services.data ? `${instances.filter((i) => i.running).length} of ${instances.length} running` : undefined}>
-        {services.error && <Empty>{services.error}</Empty>}
+        <ReadState as="li" read={services} what="your services" />
         {services.data && instances.length === 0 && (
           <Empty>
             No services yet. In a terminal, <code className="font-mono text-xs">kiln service add mysql</code> (see{" "}
@@ -162,6 +162,7 @@ export function Home({ go }: { go: (page: string) => void }) {
       </Section>
 
       <Section title="Recent changes">
+        <ReadState as="li" read={history} what="what Kiln changed" />
         {history.data && history.data.operations.length === 0 && <Empty>Kiln hasn't changed anything on this PC yet.</Empty>}
         {history.data?.operations.slice(0, 4).map((op) => (
           <Row
@@ -180,8 +181,4 @@ export function Home({ go }: { go: (page: string) => void }) {
       </Section>
     </Page>
   );
-}
-
-function Empty({ children }: { children: ReactNode }) {
-  return <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{children}</li>;
 }

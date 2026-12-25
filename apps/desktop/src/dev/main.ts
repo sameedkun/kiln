@@ -10,6 +10,7 @@
 //   …&page=site:shopchan.test                      opens on a page
 //   …&page=site:shopchan.test&recording            its Queries tab has requests
 //   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server
+//   …&delay=2000                                   every read takes that long; &fail=sites.list: that one fails
 //   …#tray                                         the tray popup
 //
 // In the console, `kilnDev.world` is the fake daemon's state and `kilnDev.changed()` tells

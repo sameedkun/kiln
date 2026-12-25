@@ -39,7 +39,7 @@ export function App({ start = "home" }: { start?: string }) {
   const section = page.startsWith("site:") ? "sites" : page;
   return (
     <div className="backdrop relative grid h-[720px] w-[1120px] shrink-0 grid-rows-[44px_1fr] overflow-hidden rounded-lg shadow-[0_2px_8px_rgba(0,0,0,.18),0_30px_80px_rgba(0,0,0,.35)] outline outline-1 outline-black/25">
-      <TitleBar />
+      <TitleBar onGoTo={() => {}} />
       <div className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
         <Sidebar
           items={pages}

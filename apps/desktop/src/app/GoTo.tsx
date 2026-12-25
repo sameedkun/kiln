@@ -13,6 +13,8 @@ export interface Entry {
   label: string;
   /** What it is, on the right. */
   kind: string;
+  /** The keys that go there, without opening this. */
+  keys?: string;
   /** Other words it is found by. */
   words?: string;
   /** Shown only once something is typed: it does something rather than going somewhere. */
@@ -41,14 +43,14 @@ export function matches(entries: Entry[], typed: string, limit = 9): Entry[] {
     .map((x) => x.e);
 }
 
-export function useEntries(sites: SitesList | undefined, services: ServicesList | undefined, pages: { id: string; label: string }[], go: (page: string) => void): Entry[] {
+export function useEntries(sites: SitesList | undefined, services: ServicesList | undefined, pages: { id: string; label: string; keys?: string }[], go: (page: string) => void): Entry[] {
   const { run, open } = useChanges();
   const hosts = mainSites(sites?.sites ?? []);
   const own = (services?.instances ?? []).filter((i) => !isDevProcess(i));
   return [
     ...hosts.map((s) => ({ id: `site:${s.host}`, label: s.host, kind: "Site", words: s.framework ?? s.driver, run: () => go(`site:${s.host}`) })),
     ...own.map((i) => ({ id: `service:${i.name}`, label: i.name, kind: "Service", words: i.kind, run: () => go(`service:${i.name}`) })),
-    ...pages.map((p) => ({ id: `page:${p.id}`, label: p.label, kind: "Page", run: () => go(p.id) })),
+    ...pages.map((p) => ({ id: `page:${p.id}`, label: p.label, kind: "Page", keys: p.keys, run: () => go(p.id) })),
     { id: "page:migrate", label: "Move databases in", kind: "Page", words: "migrate import herd dbngin xampp copy", run: () => go("migrate") },
     ...hosts.map((s) => ({ id: `open:${s.host}`, label: `Open ${s.host}`, kind: "In the browser", command: true, run: () => void open(s.host) })),
     ...(sites?.proxies ?? []).map((p) => ({ id: `open:${p.host}`, label: `Open ${p.host}`, kind: "In the browser", words: "proxy", command: true, run: () => void open(p.host) })),
@@ -154,6 +156,7 @@ export function GoTo({ open, onClose, entries }: { open: boolean; onClose: () =>
           >
             <span className="min-w-0 flex-1 truncate font-medium">{e.label}</span>
             <span className="shrink-0 text-xs text-text-3">{e.kind}</span>
+            {e.keys && <kbd className="shrink-0 rounded border border-line-strong px-[5px] font-sans text-[11px] text-text-3">{e.keys.replace("+", " ")}</kbd>}
           </li>
         ))}
       </ul>

@@ -4,18 +4,21 @@
 // tab. PHP loads it before the site's own code, only in the workers of sites being recorded.
 //
 // Nothing in here may change what the site does: it adds no output, catches its own failures, and
-// leaves out what a query was given (the values for its ?), as they can be anyone's data.
+// leaves out what a query or an address was given, as that can be anyone's data. It is written for
+// PHP 7.4, the oldest Kiln installs.
 
-(static function (): void {
+(static function () {
     try {
+        // The site's name as Kiln has it, from its own web server: a visitor chooses the Host.
+        $host = $_SERVER['KILN_SITE'] ?? '';
+        unset($_SERVER['KILN_SITE'], $_ENV['KILN_SITE']);
         $folder = get_cfg_var('kiln.record');
         $root = rtrim(str_replace('\\', '/', $_SERVER['DOCUMENT_ROOT'] ?? ''), '/');
         $script = str_replace('\\', '/', $_SERVER['SCRIPT_FILENAME'] ?? '');
         $project = dirname($root);
-        $host = strtolower($_SERVER['SERVER_NAME'] ?? '');
         if (! $folder || strcasecmp($script, "$root/index.php") !== 0
             || ! is_file("$project/artisan") || ! is_file("$project/vendor/autoload.php")
-            || ! preg_match('/^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]*$/', $host)) {
+            || ! preg_match('/^[a-z0-9][a-z0-9-]*(\.[a-z0-9-]+)+$/D', $host)) {
             return;
         }
 
@@ -45,22 +48,63 @@
             return null;
         };
 
-        $listen = static function () use ($seen, $caller): void {
+        // An address without what may be a secret in it: a query's values, and parts that look like a
+        // key. Of another server's, only the parts that are plainly words or versions are kept.
+        $address = static function (string $uri, bool $theirs): string {
+            $uri = explode('#', $uri, 2)[0];
+            [$path, $query] = array_pad(explode('?', $uri, 2), 2, null);
+            $from = $theirs && preg_match('~^[a-z]+://[^/]*~i', $path, $m) ? $m[0] : '';
+            $parts = explode('/', substr($path, strlen($from)));
+            foreach ($parts as $i => $part) {
+                $hidden = $theirs
+                    ? ! preg_match('~^([A-Z]?[a-z][a-z_.-]{0,39}|v?\d{1,12}([.-]\d{1,4})*)?$~D', $part)
+                    : preg_match('~(?=[A-Za-z_]*\d)(?=[\d_]*[A-Za-z])[A-Za-z0-9_]{20,}~', $part);
+                if ($hidden) {
+                    $parts[$i] = '…';
+                }
+            }
+            $kept = preg_replace('~//[^/@]*@~', '//', $from) . implode('/', $parts);
+            if ($query !== null && $query !== '' && ! $theirs) {
+                $names = [];
+                foreach (explode('&', $query) as $given) {
+                    [$name, $value] = array_pad(explode('=', $given, 2), 2, null);
+                    // Without a value, the name may be the secret.
+                    $names[] = $value === null || strlen($name) > 40 ? '…' : "$name=…";
+                }
+                $kept .= '?' . implode('&', array_slice($names, 0, 20));
+            }
+
+            return substr($kept, 0, 1000);
+        };
+
+        // A query without the text written straight into it. MySQL takes "…" for text too; elsewhere it is
+        // a name.
+        $plain = static function (string $sql, string $driver): string {
+            $text = in_array($driver, ['mysql', 'mariadb'], true) ? '~([\'"])(?:(?!\1)[^\\\\]|\\\\.|\1\1)*+(?:\1|\\\\?$)~s' : "~(')(?:[^']|'')*+(?:'|$)~";
+
+            return preg_replace($text, "'…'", substr($sql, 0, 4000)) ?? '(a query Kiln can\'t show)';
+        };
+
+        $write = null;
+        $listen = static function () use ($seen, $caller, $address, $plain, &$write): void {
             $app = \Illuminate\Container\Container::getInstance();
             if (! $app->bound('events')) {
                 return;
             }
             $seen->app = $app;
+            // Not before now: Laravel has registered its own by here, and has to see a fatal error
+            // before anything else runs.
+            register_shutdown_function($write);
             // A listener's failure is Kiln's, never the site's.
             $on = static function (string $event, Closure $do) use ($app): void {
                 $app['events']->listen($event, static function ($e) use ($do): void {
                     try {
                         $do($e);
-                    } catch (\Throwable) {
+                    } catch (\Throwable $ignored) {
                     }
                 });
             };
-            $on('Illuminate\Database\Events\QueryExecuted', static function ($e) use ($seen, $caller): void {
+            $on('Illuminate\Database\Events\QueryExecuted', static function ($e) use ($seen, $caller, $plain): void {
                 $seen->count++;
                 $seen->sql_ms += (float) $e->time;
                 if (count($seen->queries) >= 1000) {
@@ -69,18 +113,17 @@
                     return;
                 }
                 $seen->queries[] = [
-                    'sql' => mb_strcut((string) $e->sql, 0, 4000),
+                    'sql' => $plain((string) $e->sql, $e->connection->getDriverName()),
                     'ms' => round((float) $e->time, 2),
                     'on' => (string) $e->connectionName,
                     'from' => $caller(),
                 ];
             });
-            $on('Illuminate\Http\Client\Events\ResponseReceived', static function ($e) use ($seen, $caller): void {
+            $on('Illuminate\Http\Client\Events\ResponseReceived', static function ($e) use ($seen, $caller, $address): void {
                 if (count($seen->http) < 100) {
                     $seen->http[] = [
                         'method' => $e->request->method(),
-                        // Without its query: a key is often in it.
-                        'url' => mb_strcut(preg_replace('~[?#].*$|(?<=//)[^/@]*@~', '', $e->request->url()), 0, 500),
+                        'url' => $address((string) $e->request->url(), true),
                         'status' => $e->response->status(),
                         'ms' => isset($e->response->transferStats) ? round($e->response->transferStats->getTransferTime() * 1000, 1) : null,
                         'from' => $caller(),
@@ -95,7 +138,7 @@
             });
             $on('Illuminate\Queue\Events\JobQueued', static function ($e) use ($seen): void {
                 if (count($seen->jobs) < 100) {
-                    $seen->jobs[] = is_object($e->job) ? get_class($e->job) : mb_strcut((string) $e->job, 0, 200);
+                    $seen->jobs[] = is_object($e->job) ? get_class($e->job) : substr((string) $e->job, 0, 200);
                 }
             });
             $on('Illuminate\Log\Events\MessageLogged', static function ($e) use ($seen): void {
@@ -109,28 +152,33 @@
         // A compiled Blade view names the file it came from at its end.
         $source = static function (?array $from) use ($project): ?array {
             static $views = [];
-            if ($from === null || ! str_starts_with($from[0], 'storage/framework/views/')) {
+            if ($from === null || strpos($from[0], 'storage/framework/views/') !== 0) {
                 return $from;
             }
-            $views[$from[0]] ??= preg_match(
-                '~/\*\*PATH (.+?) ENDPATH\*\*/~',
-                (string) @file_get_contents("$project/{$from[0]}", false, null, max(0, (int) @filesize("$project/{$from[0]}") - 1500)),
-                $found
-            ) ? str_replace('\\', '/', $found[1]) : $from[0];
+            if (! isset($views[$from[0]])) {
+                $compiled = "$project/{$from[0]}";
+                $end = is_file($compiled) ? (string) file_get_contents($compiled, false, null, max(0, (int) filesize($compiled) - 1500)) : '';
+                $views[$from[0]] = preg_match('~/\*\*PATH (.+?) ENDPATH\*\*/~', $end, $found)
+                    ? str_replace('\\', '/', $found[1]) : $from[0];
+            }
             $view = $views[$from[0]];
             // Its lines aren't the view's, so none is given.
             return [stripos($view, "$project/") === 0 ? substr($view, strlen($project) + 1) : $view, 0];
         };
 
-        register_shutdown_function(static function () use ($seen, $folder, $host, $source): void {
+        $write = static function () use ($seen, $folder, $host, $source, $address): void {
             try {
-                if ($seen->app === null) {
+                // After a page that ran out of memory there is none left for this.
+                if ((error_get_last()['type'] ?? 0) === E_ERROR) {
+                    ini_set('memory_limit', '-1');
+                }
+                if (! is_dir($folder)) {
                     return;
                 }
                 $route = null;
                 try {
                     $route = $seen->app['router']->current();
-                } catch (\Throwable) {
+                } catch (\Throwable $ignored) {
                 }
                 foreach (['queries', 'http'] as $list) {
                     foreach ($seen->$list as &$entry) {
@@ -143,9 +191,9 @@
                     'id' => bin2hex(random_bytes(6)),
                     'at' => round($began, 3),
                     'method' => $_SERVER['REQUEST_METHOD'] ?? '',
-                    'uri' => mb_strcut($_SERVER['REQUEST_URI'] ?? '', 0, 1000),
-                    'route' => $route?->uri(),
-                    'action' => $route?->getActionName(),
+                    'uri' => $address((string) ($_SERVER['REQUEST_URI'] ?? ''), false),
+                    'route' => $route ? $route->uri() : null,
+                    'action' => $route ? $route->getActionName() : null,
                     'status' => http_response_code() ?: 200,
                     'ms' => round((microtime(true) - $began) * 1000, 1),
                     'memory' => memory_get_peak_usage(true),
@@ -164,29 +212,38 @@
                 $file = "$folder/$host.jsonl";
                 // One older file is kept; another worker writing just now keeps this from working, and
                 // the next request tries again.
-                if ((int) @filesize($file) > 8 * 1024 * 1024) {
+                if (is_file($file) && (int) @filesize($file) > 8 * 1024 * 1024) {
                     @rename($file, "$file.1");
                 }
                 @file_put_contents($file, "$line\n", FILE_APPEND | LOCK_EX);
-            } catch (\Throwable) {
+            } catch (\Throwable $ignored) {
             }
-        });
+        };
+    } catch (\Throwable $ignored) {
+        return;
+    }
 
-        // Composer puts its loader before those that are there, so it is loaded first: the site's own
-        // `require` of it then gets the same one back. Laravel asks for BootProviders once every provider
-        // is registered and before any has started, which is the moment to listen.
-        require_once "$project/vendor/autoload.php";
-        $wait = static function (string $class) use (&$wait, $listen): void {
-            if ($class === 'Illuminate\Foundation\Bootstrap\BootProviders') {
-                spl_autoload_unregister($wait);
+    // Composer puts its loader before those that are there, so it is loaded first: the site's own
+    // `require` of it then gets the same one back. What a file it loads throws is the site's own
+    // failure, and goes where it would have gone.
+    require_once "$project/vendor/autoload.php";
+
+    try {
+        // Laravel asks for BootProviders once every provider is registered and before any has started,
+        // which is the moment to listen. This stays registered: PHP passes over the next loader when
+        // one takes itself off the list, and that is Composer's.
+        $done = false;
+        $wait = static function (string $class) use (&$done, $listen): void {
+            if (! $done && $class === 'Illuminate\Foundation\Bootstrap\BootProviders') {
+                $done = true;
                 try {
                     $listen();
-                } catch (\Throwable) {
+                } catch (\Throwable $ignored) {
                 }
             }
         };
         spl_autoload_register($wait, true, true);
-    } catch (\Throwable) {
+    } catch (\Throwable $ignored) {
     }
 })();
 

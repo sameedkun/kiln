@@ -6,6 +6,7 @@ import { Switch } from "../components/Switch";
 import type { QueriesList, RecordedRequest, RequestDetail, Site } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
 // A site's Queries tab (ADR 0105): the database queries of each request, where in the project they
 // came from, and which repeat. Off until the switch is on; `kiln queries` is the same in a terminal.
@@ -39,17 +40,7 @@ export function SiteQueries({ site }: { site: Site }) {
     return () => clearInterval(timer);
   }, [recording, open, reload]);
 
-  if (list.error) {
-    return (
-      <p role="alert" className="m-0 px-1 text-[13px] text-text-2">
-        {list.error}{" "}
-        <button type="button" className="text-text underline" onClick={reload}>
-          Try again
-        </button>
-      </p>
-    );
-  }
-  if (!list.data) return <p className="m-0 px-1 text-[13px] text-text-3">Reading…</p>;
+  if (!list.data) return <ReadState read={list} what="its queries" />;
   if (open) return <Request site={site} id={open} onBack={() => setOpen(null)} />;
 
   const requests = list.data.requests;
@@ -61,6 +52,7 @@ export function SiteQueries({ site }: { site: Site }) {
   };
   return (
     <>
+      {list.error !== undefined && <ReadState read={list} what="its queries" />}
       <div className="mb-6 max-w-[640px] px-1">
         <Switch
           checked={recording}
@@ -108,18 +100,19 @@ export function SiteQueries({ site }: { site: Site }) {
 }
 
 function Request({ site, id, onBack }: { site: Site; id: string; onBack: () => void }) {
-  const { data: r, error } = useRead<RequestDetail>("queries.get", { host: site.host, request: id });
+  const detail = useRead<RequestDetail>("queries.get", { host: site.host, request: id });
+  const r = detail.data;
   const { run } = useChanges();
   const back = (
     <Button variant="quiet" size="sm" icon={<ArrowLeft16Regular />} onClick={onBack}>
       All requests
     </Button>
   );
-  if (error || !r) {
+  if (!r) {
     return (
       <>
         {back}
-        <p className="m-0 mt-3 px-1 text-[13px] text-text-2">{error ?? "Reading…"}</p>
+        <ReadState read={detail} what="the request" />
       </>
     );
   }

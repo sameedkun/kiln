@@ -11,7 +11,7 @@ import {
   TextBulletListLtr20Regular,
 } from "@fluentui/react-icons";
 import { listen } from "@tauri-apps/api/event";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { Sidebar, type NavItem } from "../components/Sidebar";
@@ -21,12 +21,12 @@ import { closeNoticeRead, isDevProcess, setTray, windowAction, type DaemonState,
 import { GoTo, useEntries } from "./GoTo";
 import { Home } from "./Home";
 import { Onboarding } from "./Onboarding";
-import { useDaemon, useRead } from "./hooks";
+import { DaemonContext, useDaemon, useRead } from "./hooks";
 import { KilnUpdateProvider, useKilnUpdate } from "./KilnUpdate";
 import { DoctorPage, HistoryPage } from "./HistoryDoctor";
 import { LogsPage } from "./LogsPage";
 import { MigratePage } from "./Migrate";
-import { Settings } from "./Pages";
+import { Settings, settingsTabs } from "./Pages";
 import { NodePage, PhpPage } from "./RuntimePages";
 import { ServicePage } from "./ServicePage";
 import { SitePage } from "./SitePage";
@@ -39,6 +39,8 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
   if (page.startsWith("service:")) return <ServicePage name={page.slice(8)} go={go} />;
   // A log chosen elsewhere, such as a site's queue worker: logs:<source>.
   if (page.startsWith("logs:")) return <LogsPage first={page.slice(5)} />;
+  // A tab of Settings: settings:<tab>.
+  if (page.startsWith("settings:")) return <Settings tab={page.slice(9)} setUp={setUp} go={go} />;
   switch (page) {
     case "home":
       return <Home go={go} />;
@@ -79,6 +81,9 @@ export function trayState(daemon: DaemonState, services?: ServicesList): { state
   const running = services?.instances.filter((i) => i.running && !isDevProcess(i)).length ?? 0;
   return { state: "running", tooltip: running ? `Kiln: ${running} service${running === 1 ? "" : "s"} running` : "Kiln" };
 }
+
+/** The sidebar's pages in order, for Ctrl+1 to Ctrl+9. */
+export const pageIds = ["home", "sites", "services", "php", "node", "logs", "history", "doctor", "notifications"];
 
 const daemonWords: Record<Exclude<DaemonState, "running">, string> = {
   starting: "Starting Kiln's daemon…",
@@ -135,21 +140,37 @@ function Main() {
     return () => stop?.();
   }, []);
 
-  // Ctrl+K anywhere, but not over a dialog that is asking something.
+  // Ctrl+K anywhere, Ctrl+1 to Ctrl+9 for the sidebar's pages and Ctrl+, for Settings, but not
+  // over a dialog that is asking something.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey || e.key.toLowerCase() !== "k") return;
+      if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+      const to = e.key === "," ? "settings" : pageIds[Number(e.key) - 1];
+      if (e.key.toLowerCase() !== "k" && !to) return;
       e.preventDefault();
-      if (!document.querySelector('dialog[open], [aria-modal="true"]')) setGoingTo(true);
+      if (document.querySelector('dialog[open], [aria-modal="true"]')) return;
+      if (to) setPage(to);
+      else setGoingTo(true);
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // A new page starts at its heading, for the keyboard and for screen readers: without this,
+  // focus stayed on a button that was gone. Not when the app opens, and not for a tab.
+  const screen = page.startsWith("settings:") ? "settings" : page;
+  const shown = useRef(screen);
+  useEffect(() => {
+    if (shown.current === screen) return;
+    shown.current = screen;
+    document.querySelector<HTMLElement>("main h1")?.focus({ preventScroll: true });
+  }, [screen]);
+
   // The Services entry flags services; a site's processes show on its page (ADR 0092 §4).
   const down = services.data?.instances.some((i) => i.enabled && !i.running && !isDevProcess(i)) ?? false;
   const unreadCount = useUnread(page === "notifications");
-  const pages: NavItem[] = [
+  const pages: NavItem[] = (
+    [
     { id: "home", label: "Home", icon: <Home20Regular /> },
     { id: "sites", label: "Sites", icon: <Globe20Regular />, detail: sites.data ? String(mainSites(sites.data.sites).length + sites.data.proxies.length) : undefined },
     { id: "services", label: "Services", icon: <Database20Regular />, attention: down },
@@ -159,19 +180,23 @@ function Main() {
     { id: "history", label: "History", icon: <History20Regular /> },
     { id: "doctor", label: "Doctor", icon: <Stethoscope20Regular /> },
     { id: "notifications", label: "Notifications", icon: <Alert20Regular />, detail: unreadCount ? String(unreadCount) : undefined },
-  ];
+    ] as NavItem[]
+  ).map((p) => ({ ...p, keys: `Ctrl+${pageIds.indexOf(p.id) + 1}` }));
 
-  const entries = useEntries(sites.data, services.data, [...pages, { id: "settings", label: "Settings" }], setPage);
+  const entries = useEntries(sites.data, services.data, [...pages, { id: "settings", label: "Settings", keys: "Ctrl+," }, ...settingsTabs.slice(1).map((t) => ({ id: `settings:${t.id}`, label: `Settings: ${t.label}` }))], setPage);
 
   return (
+    <DaemonContext value={daemon}>
     <div className="backdrop relative grid h-screen w-screen grid-rows-[44px_1fr] overflow-hidden">
-      <TitleBar onGoTo={() => setGoingTo(true)} onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
-      <div className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
+      <TitleBar onGoTo={onboarding ? undefined : () => setGoingTo(true)} onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
+      {/* Behind the set-up nothing can be focused or read; the window's own buttons stay. */}
+      <div inert={onboarding} className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
         <Sidebar
           items={pages}
-          footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined }]}
-          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page}
-          onSelect={setPage}
+          footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined, keys: "Ctrl+," }]}
+          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
+          // Its "Update" leads to where the update is.
+          onSelect={(id) => setPage(id === "settings" && update?.update ? "settings:about" : id)}
           status={
             <>
               <Dot state={daemon === "running" ? "running" : daemon === "starting" ? "busy" : "failed"} />
@@ -187,7 +212,7 @@ function Main() {
           ) : (
             <span />
           )}
-          <Screen key={page} page={page} go={setPage} setUp={() => setOnboarding(true)} />
+          <Screen key={screen} page={page} go={setPage} setUp={() => setOnboarding(true)} />
         </div>
       </div>
 
@@ -226,5 +251,6 @@ function Main() {
         quick menu. Quit is in that menu.
       </Dialog>
     </div>
+    </DaemonContext>
   );
 }

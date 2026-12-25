@@ -19,33 +19,50 @@ that could be someone's data.
 
 1. **Off until the user turns it on, site by site:** the switch on the site's Queries tab, or
    `kiln record on <site>`. The setting `record.sites` has the names.
-2. **Workers of its own.** A recorded site is served by the pool `<version>+record`, three workers whose
+2. **Workers of its own.** A recorded site is served by the pool `<version>+record`, as many workers as
+   the version's own and at least three, whose
    `php.ini` is PHP's own plus `auto_prepend_file`: a small PHP file of Kiln's that runs before the
    site's code. That is ADR 0061's way for Xdebug. Other sites keep their workers, and the project's
    files aren't touched. If that pool isn't there, the site gets the version's usual workers, never its
-   files as text.
+   files as text. The web server tells the recorder which site it is (`KILN_SITE`): the `Host` a visitor
+   sends decides nothing.
 3. **How it listens.** The file loads the project's Composer loader, which the site would load next,
    and puts a loader before it that waits for one class: `BootProviders`, which Laravel asks for when
    every provider is registered and none has started. Then it listens to Laravel's own events:
    queries, calls to other servers, the cache, queued jobs, logged exceptions.
-   - It adds no output and catches its own failures.
+   - It adds no output and catches its own failures. What a file of the project's throws while Composer
+     loads it isn't one of those, and isn't caught.
+   - It writes in a shutdown function that it registers after Laravel's own, which so sees a fatal error
+     first and as it was.
+   - It is written for PHP 7.4, the oldest Kiln installs.
    - A file the user's `php.ini` already prepends still runs, after it.
 4. **What is kept,** one line of JSON per request in `%LOCALAPPDATA%\Kiln\record\requests`: the
    request, its route, status and time; each query's text, time, and the first line of the project's
    own code that led to it, or the Blade view.
-   - **Never the values given to a query.** The text has `?` for them. A value the project writes into
-     the text itself is in it.
-   - Another server's address without its query and login. An exception's class, not its message.
+   - **Never the values given to a query.** The text has `?` for them. Text the project writes
+     into a query itself (`'…'`, and `"…"` on MySQL) is hidden too; a number isn't.
+   - An address with the names in its query and not their values, and without parts that look like a key:
+     20 letters and digits or more, as in a password reset's link.
+   - Of another server's address, its host and the parts that are plainly words or versions, as many
+     services have the key in the path. An exception's class, not its message.
    - 1,000 queries a request, 4 KB of text each; 8 MB a site, and one older file.
 5. **`kiln queries <site> [request]`** (`queries.get`, and `kiln_queries` for assistants) puts the same
    queries from the same line together. Five or more are named as a loop, with the line; a query of
    100 ms or more is named as slow. Lists of any length count as the same query.
-6. **Laravel on Windows,** for now. Other frameworks need their own way to listen.
+6. **It goes with the site.** When a site or a name of it is removed, it is no longer recorded, and what
+   was recorded of it is deleted.
+7. **Laravel on Windows,** for now. Other frameworks need their own way to listen.
 
 ## Consequences
 
-- Checked on Laravel 13 with PHP 8.5: seven kinds of page answer the same with it as without. A page
-  with 23 queries took 2 ms more.
+- Checked on Laravel 8 with PHP 7.4, 11 with 8.2 and 8.5, and 13 with 8.5: twelve kinds of page answer
+  the same with it as without, fatal errors and pages out of memory among them, and Laravel's log gets
+  the same. A page with 23 queries took 2 ms more.
+- Composer's loader is there earlier than without it. A site whose `index.php` uses what `require_once`
+  gives back would break, and is refused. One whose Composer `files` ask whether `LARAVEL_START` is
+  defined gets another answer: nothing known does.
+- A site whose `.user.ini` sets `open_basedir` is refused; set in `php.ini`, the recorder's folder is added.
+  Setting it in `.user.ini` while recording is on stops the site until it is off.
 - What a page does before its providers are registered isn't seen, nor are commands and queue workers.
 - A project with its Composer folder somewhere else than `vendor` isn't recorded; it works as before.
 - A site with a `.user.ini` that prepends a file of its own isn't recorded either: that one wins.

@@ -50,7 +50,7 @@ pub struct Needs {
     pub recording: std::collections::BTreeSet<String>,
 }
 
-/// How many workers record: a request may ask the site for another one while it runs.
+/// The fewest workers that record: a request may ask the site for another one while it runs.
 const RECORD_WORKERS: usize = 3;
 
 /// One pool per version that a PHP site uses ([ADR 0016] §5). With no PHP sites at all, the
@@ -169,16 +169,20 @@ pub fn plan(store: &StateStore, running: Option<&Pools>) -> Result<Option<Pools>
         if needs.recording.contains(&php.version) {
             let id = format!("{}{}", php.version, kiln_web::RECORD_POOL_SUFFIX);
             let now = running.and_then(|r| r.pools.iter().find(|p| p.id == id));
-            let ports = match now {
+            // As many as the version's own: a site isn't served by fewer for being recorded.
+            let count = workers.max(RECORD_WORKERS);
+            let ports = match now.filter(|p| p.workers.len() == count) {
                 Some(pool) => pool.workers.iter().map(|w| w.port).collect(),
-                None => free_ports(RECORD_WORKERS)
-                    .map_err(|e| format!("cannot find free ports: {e}"))?,
+                None => free_ports(count).map_err(|e| format!("cannot find free ports: {e}"))?,
             };
-            let spec = crate::queries::pool(php, &ports, DEFAULT_MAX_REQUESTS)?;
-            pools.push(match now {
-                Some(existing) if *existing == spec => existing.clone(),
-                _ => spec,
-            });
+            // Without them the version's other workers serve the site: recording never stops a change.
+            match crate::queries::pool(php, &ports, DEFAULT_MAX_REQUESTS) {
+                Ok(spec) => pools.push(match now {
+                    Some(existing) if *existing == spec => existing.clone(),
+                    _ => spec,
+                }),
+                Err(e) => say_err!("Nothing is recorded with PHP {}: {e}", php.version),
+            }
         }
         // Its debug worker, when Xdebug is on for it (ADR 0061 §2).
         if crate::xdebug::is_on(store, &php.version) {

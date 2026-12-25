@@ -7,13 +7,59 @@ import { Page } from "../components/Page";
 import { Row, Section } from "../components/Rows";
 import { SettingRow } from "../components/SettingRow";
 import { Switch } from "../components/Switch";
+import { Tabs } from "../components/Tabs";
 import { loginItem, onEvent, pickFolder, setStartIn, setToasts, settingsGet, type AppSettings, type Footprint, type EditorInfo, type KilnSettings, type SnapshotSettings, type SetupStatus } from "./api";
 import { useChanges } from "./Change";
 import { UpdatesSection } from "./KilnUpdate";
 import { useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 
-// Settings: the app's own, then Kiln's (ADR 0058 §5).
-export function Settings({ setUp, go }: { setUp: () => void; go: (page: string) => void }) {
+/** Settings' tabs (ADR 0103), each reached as the page `settings:<id>`. */
+export const settingsTabs = [
+  { id: "general", label: "General" },
+  { id: "sites", label: "Sites" },
+  { id: "data", label: "Data" },
+  { id: "assistants", label: "AI assistants" },
+  { id: "about", label: "About" },
+];
+
+// Settings: the app's own, then Kiln's (ADR 0058 §5), by what they are about.
+export function Settings({ tab, setUp, go }: { tab?: string; setUp: () => void; go: (page: string) => void }) {
+  const current = settingsTabs.some((t) => t.id === tab) ? tab! : "general";
+  return (
+    <Page title="Settings">
+      <Tabs tabs={settingsTabs} current={current} onSelect={(id) => go(`settings:${id}`)}>
+        {current === "general" && <GeneralSettings setUp={setUp} />}
+        {current === "sites" && (
+          <>
+            <KilnSection />
+            <NamesSection />
+          </>
+        )}
+        {current === "data" && (
+          <>
+            <Section title="From other tools">
+              <SettingRow title="Move databases in" control={<Button size="sm" onClick={() => go("migrate")}>Open…</Button>}>
+                Copies databases from DBngin, Herd, XAMPP or another server on this PC, and checks each copy.
+              </SettingRow>
+            </Section>
+            <ServicesSection />
+            <SnapshotsSection />
+          </>
+        )}
+        {current === "assistants" && <AssistantsSection />}
+        {current === "about" && (
+          <>
+            <UpdatesSection />
+            <FootprintSection />
+          </>
+        )}
+      </Tabs>
+    </Page>
+  );
+}
+
+function GeneralSettings({ setUp }: { setUp: () => void }) {
   const [settings, setSettings] = useState<AppSettings | null>(null);
   const [item, setItem] = useState<Awaited<ReturnType<typeof loginItem>> | null>(null);
   const { confirm } = useChanges();
@@ -31,34 +77,7 @@ export function Settings({ setUp, go }: { setUp: () => void; go: (page: string) 
     none: "Starts Kiln's app in the tray, and the app starts Kiln's daemon.",
   };
   return (
-    <Page title="Settings">
-      <Section title="Set-up">
-        <SettingRow title="Set up Kiln" control={<Button size="sm" onClick={setUp}>Open…</Button>}>
-          The first-run steps: the web server, PHP, HTTPS, your projects, the terminal and starting at sign-in. Steps already done say so.
-        </SettingRow>
-        <SettingRow title="Move databases in" control={<Button size="sm" onClick={() => go("migrate")}>Open…</Button>}>
-          Copies databases from DBngin, Herd, XAMPP or another server on this PC, and checks each copy.
-        </SettingRow>
-      </Section>
-      <Section title="Notifications">
-        <SettingRow
-          title="Windows notifications"
-          control={
-            settings && (
-              <Switch
-                label="Windows notifications"
-                checked={!settings.toasts_off}
-                onChange={(on) => {
-                  setToasts(on);
-                  setSettings({ ...settings, toasts_off: !on });
-                }}
-              />
-            )
-          }
-        >
-          Mail Mailpit caught, a dev process that failed and a long job done, shown by Windows (for an installed Kiln). The Notifications page keeps them either way.
-        </SettingRow>
-      </Section>
+    <>
       <Section title="Starting and closing">
         <SettingRow
           title="Start in the tray"
@@ -102,15 +121,33 @@ export function Settings({ setUp, go }: { setUp: () => void; go: (page: string) 
           {item ? itemWords[item] : ""}
         </SettingRow>
       </Section>
-      <KilnSection />
-      <NamesSection />
-      <EditorSection />
-      <ServicesSection />
-      <SnapshotsSection />
-      <AssistantsSection />
-      <UpdatesSection />
-      <FootprintSection />
-    </Page>
+      <Section title="On your desktop">
+        <SettingRow
+          title="Windows notifications"
+          control={
+            settings && (
+              <Switch
+                hideLabel
+                label="Windows notifications"
+                checked={!settings.toasts_off}
+                onChange={(on) => {
+                  setToasts(on);
+                  setSettings({ ...settings, toasts_off: !on });
+                }}
+              />
+            )
+          }
+        >
+          Mail Mailpit caught, a dev process that failed and a long job done, shown by Windows (for an installed Kiln). The Notifications page keeps them either way.
+        </SettingRow>
+        <EditorSetting />
+      </Section>
+      <Section title="Set-up">
+        <SettingRow title="Set up Kiln" control={<Button size="sm" onClick={setUp}>Open…</Button>}>
+          The first-run steps: the web server and PHP, HTTPS and names, your projects, the terminal and starting at sign-in. Steps already done say so.
+        </SettingRow>
+      </Section>
+    </>
   );
 }
 
@@ -135,7 +172,8 @@ function KilnSection() {
     : "";
   return (
     <>
-    <Section title="Kiln">
+    <Section title="Web server">
+      <ReadState as="li" read={settings} what="Kiln's settings" />
       <SettingRow title="Web server ports" control={s && <Button size="sm" onClick={() => setEditing(true)}>Change…</Button>}>
         {portsWords}
       </SettingRow>
@@ -229,7 +267,8 @@ function FootprintSection() {
   const f = footprint.data;
   return (
     <>
-      <Section title="Memory and CPU" meta={f ? `${size(f.memory_bytes)} together` : "measuring…"} action={<Button variant="quiet" size="sm" onClick={footprint.reload}>Measure again</Button>}>
+      <Section title="Memory and CPU" meta={f ? `${size(f.memory_bytes)} together` : undefined} action={<Button variant="quiet" size="sm" disabled={footprint.loading} onClick={footprint.reload}>{footprint.loading ? "Measuring…" : "Measure again"}</Button>}>
+        <ReadState as="li" read={footprint} what="how much Kiln uses" />
         {f && f.processes.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No Kiln process is running.</li>}
         {f?.processes.map((p) => (
           <Row key={p.label} columns="minmax(200px,1fr) 110px 90px">
@@ -286,7 +325,8 @@ function ServicesSection() {
   const settings = useRead<KilnSettings>("settings.get");
   const { run } = useChanges();
   const s = settings.data;
-  if (!s?.services_data_default) return null;
+  if (!s) return <ReadState read={settings} what="Kiln's settings" />;
+  if (!s.services_data_default) return null;
   const chosen = s.services_data_folder ?? null;
   const choose = async () => {
     const folder = await pickFolder("Where new services keep their data");
@@ -321,18 +361,18 @@ function SnapshotsSection() {
   const settings = useRead<SnapshotSettings>("snapshots.settings");
   const { run } = useChanges();
   const s = settings.data;
-  if (!s) return null;
+  if (!s) return <ReadState read={settings} what="how Kiln takes snapshots" />;
   return (
     <Section title="Snapshots">
       <SettingRow
         title="Before risky steps"
-        control={<Switch label="Before risky steps" checked={s.auto} onChange={(on) => run(["db", "snapshot-settings", "--auto", on ? "on" : "off"], on ? "Kiln snapshots first again." : "Kiln won't snapshot before risky steps.")} />}
+        control={<Switch hideLabel label="Before risky steps" checked={s.auto} onChange={(on) => run(["db", "snapshot-settings", "--auto", on ? "on" : "off"], on ? "Kiln snapshots first again." : "Kiln won't snapshot before risky steps.")} />}
       >
         A snapshot of the site's database before a branch switch, migrations from the Commands tab, a drop and a rollback, when the database is on one of Kiln's services.
       </SettingRow>
       <SettingRow
         title="Every day"
-        control={<Switch label="Every day" checked={s.daily} onChange={(on) => run(["db", "snapshot-settings", "--daily", on ? "on" : "off"], on ? "A snapshot of each site's database every day." : "No daily snapshots.")} />}
+        control={<Switch hideLabel label="Every day" checked={s.daily} onChange={(on) => run(["db", "snapshot-settings", "--daily", on ? "on" : "off"], on ? "A snapshot of each site's database every day." : "No daily snapshots.")} />}
       >
         Each database a site uses, once a day, while Kiln's daemon runs.
       </SettingRow>
@@ -340,6 +380,7 @@ function SnapshotsSection() {
         title="How many to keep"
         control={
           <Select
+            hideLabel
             label="Kept per database"
             value={String(s.keep)}
             onChange={(e) => run(["db", "snapshot-settings", "--keep", e.target.value], `Kiln keeps ${e.target.value} of its own snapshots per database.`)}
@@ -354,18 +395,18 @@ function SnapshotsSection() {
 }
 
 /** The editor sites and log lines open in (ADR 0085 §4). */
-function EditorSection() {
+function EditorSetting() {
   const editor = useRead<EditorInfo>("editor.get");
   const { run } = useChanges();
   const e = editor.data;
   const using = e?.found.find((f) => f.id === e.using);
   return (
-    <Section title="Editor">
       <SettingRow
         title={using ? `Sites open in ${using.name}` : "No editor found"}
         control={
           e && (
             <Select
+              hideLabel
               label="Editor"
               value={e.chosen ?? "auto"}
               onChange={(ev) => run(["editor", "use", ev.target.value], ev.target.value === "auto" ? "Kiln picks the editor it finds first." : "Sites open in it now.")}
@@ -381,7 +422,6 @@ function EditorSection() {
           ? "Kiln looks for VS Code, Cursor, PhpStorm, Zed and Sublime Text in their usual places."
           : "The site page's Open button and file links in a site's logs open here."}
       </SettingRow>
-    </Section>
   );
 }
 
@@ -391,6 +431,7 @@ function NamesSection() {
   const settings = useRead<KilnSettings>("settings.get");
   const { confirm } = useChanges();
   const on = settings.data?.wildcard_dns ?? false;
+  if (!settings.data) return null;
   return (
     <Section title="Site names">
       <SettingRow
@@ -440,6 +481,7 @@ function AssistantsSection() {
   const s = settings.data;
   return (
     <Section title="AI assistants">
+      <ReadState as="li" read={settings} what="Kiln's settings" />
       <SettingRow title="Kiln's MCP server" control={<code className="rounded-md bg-hover px-2 py-1 font-mono text-[12.5px]">kiln mcp</code>}>
         Add an MCP server that runs <code className="font-mono text-xs text-text">kiln mcp</code> in your assistant's settings (Claude Code, Cursor, VS Code). It reads your
         sites, services, logs, request timing, history and the doctor's checks. Kiln adds itself to no assistant.

@@ -1734,3 +1734,15 @@ commits and PRs.
 - **Effect:** `cargo test` on a PC with Kiln running could make it stop its services, as for a real
   shutdown. Only for people who build Kiln.
 - **Fix:** it only takes a window of its own process.
+
+### I-152: recording could break or change a site (fixed before it was released)
+
+- **Found:** 2026-12-26, by a review of ADR 0105's first version, on real PHP. Its own tests, on Laravel 13
+  only, passed.
+- **Cause and effect:**
+  - The recorder took itself off PHP's list of class loaders while PHP was going through it. PHP then
+    passed over Composer's, and every page of Laravel 11 and older failed. Laravel 13 asks twice.
+  - PHP 7.4 couldn't read it, and it hid a fatal error from Laravel: a blank page and nothing in the log.
+  - It kept keys that were in an address, and took its file's name from the `Host` a visitor sends.
+  - A removed site's name stayed recorded, for a later site of that name.
+- **Fix:** each of these, and the check now runs on Laravel 8, 11 and 13 with PHP 7.4 to 8.5.

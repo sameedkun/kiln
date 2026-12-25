@@ -27,8 +27,10 @@ export function Page({
         }`}
       >
         {leading}
-        <h1 className="m-0 text-xl leading-7 font-[650] tracking-[-.02em]">{title}</h1>
-        <span className="mr-auto flex items-center gap-2 pl-1">{after}</span>
+        <h1 title={title} tabIndex={-1} className="m-0 min-w-0 outline-none truncate text-xl leading-7 font-[650] tracking-[-.02em]">
+          {title}
+        </h1>
+        <span className="mr-auto flex shrink-0 items-center gap-2 pl-1">{after}</span>
         {actions}
       </div>
       <div
