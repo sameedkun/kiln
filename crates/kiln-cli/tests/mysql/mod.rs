@@ -91,6 +91,10 @@ impl Server {
         query(&self.kilns_programs, self.kilns.as_ref().unwrap().0, sql)
     }
 
+    pub fn kilns_port(&self) -> u16 {
+        self.kilns.as_ref().unwrap().0
+    }
+
     pub fn root(&self) -> &Path {
         self.dir.path()
     }

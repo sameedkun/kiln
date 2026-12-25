@@ -1698,6 +1698,7 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
     store.remove_service(name).map_err(|e| e.to_string())?;
 
     if delete_data {
+        crate::worktree_db::forget(name, None)?;
         // Windows can keep a stopped program's files open for a moment after it exits.
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         loop {
@@ -1824,8 +1825,14 @@ pub(crate) fn data_folders() -> Vec<(PathBuf, u64)> {
         .map(|e| e.path());
     // And each instance's in the folder the user chose for it (ADR 0092 §5).
     let elsewhere = instance_folders_elsewhere();
+    // SQLite databases kept when their worktree went (ADR 0098).
+    let worktrees = crate::worktree::snapshots_folder()
+        .as_deref()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf);
     let mut found: Vec<(PathBuf, u64)> = in_services
         .chain(elsewhere)
+        .chain(worktrees)
         .flat_map(|folder| [folder.join("data"), folder.join("snapshots")])
         .filter(|data| has_files(data))
         .map(|data| {

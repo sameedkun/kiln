@@ -727,6 +727,113 @@ Check 'kiln git (ADR 0075): branches read, no switch over changes, a worktree se
         Remove-Item -Recurse -Force $repo, "$repo-feature-checkout" -ErrorAction SilentlyContinue
     }
 }
+Check 'worktrees ready to use (ADR 0098): two made at once with their own databases, on the main site''s PHP and HTTPS; a change in one reaches neither the other nor the main site; removal keeps a database unless told' {
+    $trees = Join-Path $projects 'trees'
+    robocopy $shop $trees /E /XJ /NFL /NDL /NJH /NJS /XD vendor node_modules /XF .env | Out-Null
+    if ($LASTEXITCODE -ge 8) { throw "robocopy failed ($LASTEXITCODE)" }
+    $global:LASTEXITCODE = 0
+    $running = @()
+    try {
+        Kiln init $trees --db mysql-8.4 --no-build --yes | Out-Null
+        Kiln secure trees | Out-Null
+        Kiln isolate '8.5' trees | Out-Null
+        $g = { param([string[]] $a) & git -C $trees @a 2>&1 | Out-String }
+        & $g init, '-q', '-b', 'main' | Out-Null
+        & $g config, 'user.email', 'ci@kiln.invalid' | Out-Null
+        & $g config, 'user.name', 'Kiln CI' | Out-Null
+        & $g add, '-A' | Out-Null
+        & $g commit, '-q', '-m', 'first' | Out-Null
+        $user = { param($name) "INSERT INTO users (name, email, password) VALUES ('$name', '$name@kiln.invalid', 'x');" }
+        $count = { param($db) [int] [regex]::Match((Client 'mysql-8.4' $db 'SELECT COUNT(*) FROM users;'), '(?m)^\s*(\d+)').Groups[1].Value }
+        Client 'mysql-8.4' 'trees' (& $user 'main') | Out-Null
+
+        # As two assistants would, at the same time.
+        foreach ($pair in @('feature/a', 'empty'), @('feature/b', 'copy')) {
+            $log = Join-Path $dir "worktree-$($pair[1]).log"
+            $running += Start-Process $Kiln -ArgumentList 'git', 'worktree', 'add', 'trees', $pair[0], '--new', '--db', $pair[1] `
+                -RedirectStandardOutput $log -RedirectStandardError "$log.err" -NoNewWindow -PassThru
+        }
+        # Composer runs in both: another change goes through meanwhile.
+        $deadline = (Get-Date).AddSeconds(120)
+        while (-not (Test-Path "$trees-feature-a\vendor") -and -not (Test-Path "$trees-feature-b\vendor") -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 200 }
+        $before = @($running | Where-Object { -not $_.HasExited }).Count
+        Kiln group trees CI | Out-Null
+        $after = @($running | Where-Object { -not $_.HasExited }).Count
+        if ($before -eq 2 -and $after -eq 0) { throw 'another change waited for both worktrees to be done' }
+        foreach ($p in $running) { $p.WaitForExit() }
+        $said = @('empty', 'copy') | ForEach-Object { (Get-Content (Join-Path $dir "worktree-$_.log"), (Join-Path $dir "worktree-$_.log.err") -Raw) -join "`n" }
+        foreach ($text in $said) { Expect 'Ready: https://feature-' $text }
+
+        # Each on its own database, by what the app itself says, with the main site's settings.
+        $sites = (& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.sites
+        foreach ($branch in 'a', 'b') {
+            $site = $sites | Where-Object { $_.host -eq "feature-$branch.trees.test" }
+            if (-not $site.secure -or $site.php.pinned -ne '8.5') { throw "feature-$branch.trees.test: $($site | ConvertTo-Json -Depth 4)" }
+            Expect "trees_feature_$branch" (Kiln tinker "feature-$branch.trees" 'echo DB::connection()->getDatabaseName();')
+            Expect "APP_URL=https://feature-$branch.trees.test" (Get-Content "$trees-feature-$branch\.env" -Raw)
+            $uri = [Uri] $site.url
+            $page = curl.exe -sS -L --max-time 60 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $site.url 2>&1 | Out-String
+            if ($page -notmatch 'Laravel') { throw "$($site.url) answered:`n$($page.Substring(0, [Math]::Min(400, $page.Length)))" }
+        }
+        $counts = { "$(& $count 'trees') $(& $count 'trees_feature_a') $(& $count 'trees_feature_b')" }
+        if ((& $counts) -ne '1 0 1') { throw "users in main, empty and copy: $(& $counts)" }
+        # Changed through one app, then the other: only its own.
+        Kiln tinker feature-a.trees 'DB::table(''users'')->insert([''name'' => ''a'', ''email'' => ''a@kiln.invalid'', ''password'' => ''x'']);' | Out-Null
+        if ((& $counts) -ne '1 1 1') { throw "after a change in feature/a: $(& $counts)" }
+        Kiln run feature-b.trees artisan migrate:fresh --force | Out-Null
+        if ((& $counts) -ne '1 1 0') { throw "after migrate:fresh in feature/b: $(& $counts)" }
+
+        Expect 'trees_feature_a on mysql-8.4 is kept' (Kiln git worktree remove trees feature/a)
+        Expect 'a snapshot is kept' (Kiln git worktree remove trees feature/b --delete-database)
+        foreach ($branch in 'a', 'b') { if (Test-Path "$trees-feature-$branch") { throw "the folder of feature/$branch is still there" } }
+        $left = (& $Kiln --json db list mysql-8.4 | Select-Object -Last 1 | ConvertFrom-Json).data.databases.name | Where-Object { $_ -like 'trees*' }
+        if (($left -join ' ') -ne 'trees trees_feature_a') { throw "databases left: $($left -join ', ')" }
+        if ((& $count 'trees') -ne 1 -or (& $count 'trees_feature_a') -ne 1) { throw 'a removal changed another database' }
+
+        # A second connection, to a database of the project's, and a migration that empties it.
+        Client 'mysql-8.4' $null 'CREATE DATABASE trees_crm; CREATE TABLE trees_crm.leads (id INT); INSERT INTO trees_crm.leads VALUES (1), (2);' | Out-Null
+        & $g checkout, '-q', '-b', 'crm' | Out-Null
+        $config = Join-Path $trees 'config\database.php'
+        $crm = '''connections'' => [ ''crm'' => [''driver'' => ''mysql'', ''host'' => ''127.0.0.1'', ''port'' => env(''DB_PORT''), ''database'' => ''trees_crm'', ''username'' => ''root'', ''password'' => ''''],'
+        Set-Content $config -Encoding ascii -Value ((Get-Content $config -Raw).Replace('''connections'' => [', $crm))
+        Set-Content (Join-Path $trees 'database\migrations\2030_01_01_000000_crm.php') -Encoding ascii -Value '<?php return new class extends Illuminate\Database\Migrations\Migration { public function up(): void { Illuminate\Support\Facades\Schema::connection(''crm'')->drop(''leads''); } };'
+        & $g add, '-A' | Out-Null
+        & $g commit, '-q', '-m', 'crm' | Out-Null
+        & $g checkout, '-q', 'main' | Out-Null
+        $shared = (& $Kiln git worktree add trees crm --db empty 2>&1 | Out-String)
+        $global:LASTEXITCODE = 0
+        if ($shared -notmatch 'also reaches trees_crm' -or $shared -notmatch 'nothing of it was kept') { throw "a second database said:`n$shared" }
+        if ((Client 'mysql-8.4' 'trees_crm' 'SELECT COUNT(*) FROM leads;') -notmatch '(?m)^\s*2\s*$') { throw 'the second database was changed' }
+
+        # PostgreSQL's way of copying, and SQLite, which would go with its folder.
+        Kiln env use postgres-18 --project $trees --yes | Out-Null
+        Client 'postgres-18' 'trees' 'CREATE TABLE marks (v TEXT); INSERT INTO marks VALUES (''kept'');' | Out-Null
+        Kiln git worktree add trees feature/pg --new --db copy --no-install | Out-Null
+        Expect 'kept' (Client 'postgres-18' 'trees_feature_pg' 'SELECT v FROM marks;')
+        Kiln git worktree remove trees feature/pg --delete-database | Out-Null
+        Expect 'kept' (Client 'postgres-18' 'trees' 'SELECT v FROM marks;')
+
+        # A Composer that fails: nothing of the worktree is left.
+        & $g checkout, '-q', '-b', 'broken' | Out-Null
+        Set-Content (Join-Path $trees 'composer.json') -Encoding ascii -Value '{"require": {"kiln-ci/no-such-package": "1.0"}}'
+        Remove-Item (Join-Path $trees 'composer.lock')
+        & $g commit, '-qam', 'broken' | Out-Null
+        & $g checkout, '-q', 'main' | Out-Null
+        $failed = (& $Kiln git worktree add trees broken --db empty 2>&1 | Out-String)
+        $global:LASTEXITCODE = 0
+        if ($failed -notmatch 'nothing of it was kept') { throw "a failed add said:`n$failed" }
+        if ((Test-Path "$trees-broken") -or (Kiln sites) -match 'broken\.trees') { throw 'a failed worktree was left behind' }
+        if ((Client 'postgres-18' $null 'SELECT datname FROM pg_database;') -match 'trees_broken') { throw 'its database was left behind' }
+        if ((& $g branch) -notmatch 'broken') { throw 'the branch that was there is gone' }
+    } finally {
+        foreach ($p in $running) { if (-not $p.HasExited) { $p.WaitForExit(120000) | Out-Null } }
+        foreach ($name in 'trees', 'feature-a.trees', 'feature-b.trees', 'feature-pg.trees', 'broken.trees') { & $Kiln unlink $name 2>&1 | Out-Null }
+        foreach ($db in 'trees', 'trees_feature_a', 'trees_crm') { & $Kiln --json --confirmed db drop mysql-8.4 $db 2>&1 | Out-Null }
+        & $Kiln --json --confirmed db drop postgres-18 trees 2>&1 | Out-Null
+        $global:LASTEXITCODE = 0
+        Remove-Item -Recurse -Force -ErrorAction SilentlyContinue $trees, "$trees-feature-a", "$trees-feature-b", "$trees-feature-pg", "$trees-broken", "$trees-crm"
+    }
+}
 Check 'kiln new blog --template wordpress --db mysql-8.4 (P4D-07): from wordpress.org, its database made, wp-config.php written, its installer served' {
     $refused = (& $Kiln new nodb --template wordpress --path $projects 2>&1 | Out-String)
     $global:LASTEXITCODE = 0

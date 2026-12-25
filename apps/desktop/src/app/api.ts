@@ -91,7 +91,15 @@ export interface GitBranches {
   current: string;
   branches: string[];
   dirty: boolean;
-  worktrees: { path: string; branch: string | null; host: string | null }[];
+  worktrees: { path: string; branch: string | null; host: string | null; /** Made by Kiln for it (ADR 0098). */ database?: SiteDatabase | null }[];
+  /** The database a worktree would share, or why it can't get one of its own. */
+  database?: SiteDatabase | null;
+  shared_only?: string | null;
+}
+/** A database on a service (`on`: its name), or an SQLite file (`on`: "sqlite", `name`: the file). */
+export interface SiteDatabase {
+  on: string;
+  name: string;
 }
 /** `editor.get` (ADR 0085 §2): the editors Kiln finds, and the one sites open in. */
 export interface EditorInfo {

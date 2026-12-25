@@ -16,8 +16,10 @@
 #![cfg(windows)]
 
 mod mysql;
+mod project;
 
 use mysql::Server;
+use project::Project;
 
 #[test]
 #[ignore = "needs MySQL: see the top of this file"]
@@ -304,4 +306,212 @@ fn a_copy_under_another_name_leaves_the_first_ones_database_alone() {
     server.kilns_sql("DROP DATABASE shop2; CREATE DATABASE shop2 COLLATE utf8mb4_general_ci;");
     server.kiln_ok(&["db", "restore", "mysql-9.7", file, "shop2"]);
     assert_eq!(server.kilns_sql(collations), as_made);
+}
+
+/// A project's `.env` with its database, `shop`, on Kiln's server.
+fn env_on(server: &Server) -> String {
+    format!(
+        "APP_URL=http://shop.test\nDB_CONNECTION=mysql\nDB_PORT={}\nDB_DATABASE=shop\nDB_USERNAME=root\n",
+        server.kilns_port()
+    )
+}
+
+/// Two worktrees side by side, one with an empty database and one with a copy: what each does
+/// reaches neither the other nor the project's, and only what Kiln made for one goes with it.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn worktrees_have_databases_of_their_own() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.kilns_sql(
+        "CREATE DATABASE shop COLLATE utf8mb4_unicode_ci; CREATE TABLE shop.users (name TEXT);
+         INSERT INTO shop.users VALUES ('main');
+         CREATE TRIGGER shop.up BEFORE INSERT ON shop.users FOR EACH ROW SET NEW.name = UPPER(NEW.name);
+         CREATE DATABASE shop_taken; CREATE TABLE shop_taken.mine (id INT);",
+    );
+    let env = env_on(&server);
+    let shop = Project::within(server.root(), &env);
+    let add = |branch: &str, db: &str| {
+        let args = [
+            "git", "worktree", "add", "shop", branch, "--new", "--db", db,
+        ];
+        shop.command(&args).spawn().unwrap()
+    };
+    // Both at once, as two assistants would.
+    for child in [add("a", "empty"), add("b", "copy")] {
+        let out = child.wait_with_output().unwrap();
+        assert!(
+            out.status.success(),
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    let named = |branch: &str| {
+        let tree = shop.beside(&format!("shop-{branch}"));
+        std::fs::read_to_string(tree.join(".env")).unwrap()
+    };
+    assert_eq!(
+        named("b"),
+        env.replace("shop.test", "b.shop.test")
+            .replace("DATABASE=shop", "DATABASE=shop_b")
+    );
+    assert!(named("a").contains("DB_DATABASE=shop_a\n"));
+    assert_eq!(shop.env(), env);
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop_a"), "");
+    assert_eq!(
+        server.kilns_sql(
+            "SELECT default_collation_name FROM information_schema.schemata WHERE schema_name IN ('shop_a', 'shop_b')"
+        ),
+        "utf8mb4_unicode_ci\nutf8mb4_unicode_ci"
+    );
+    server
+        .kilns_sql("INSERT INTO shop_b.users VALUES ('b'); CREATE TABLE shop_a.users (name TEXT);");
+    let rows = "SELECT name FROM shop.users; SELECT name FROM shop_b.users ORDER BY name;";
+    assert_eq!(server.kilns_sql(rows), "main\nB\nmain");
+    let out = shop.kiln_ok(&["--json", "git", "branches", "shop"]);
+    assert!(
+        out.contains(r#""name":"shop_a""#) && out.contains(r#""name":"shop_b""#),
+        "{out}"
+    );
+
+    // One that is there is somebody's: the next name is taken.
+    let args = [
+        "git", "worktree", "add", "shop", "taken", "--new", "--db", "empty",
+    ];
+    let out = shop.kiln_ok(&args);
+    assert!(out.contains("shop_taken_2"), "{out}");
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop_taken"), "mine");
+
+    // Kept unless asked for, and then with a snapshot, whatever the setting for those says.
+    let out = shop.kiln_ok(&["git", "worktree", "remove", "shop", "b"]);
+    assert!(out.contains("shop_b on mysql-9.7 is kept"), "{out}");
+    assert_eq!(server.kilns_sql("SELECT COUNT(*) FROM shop_b.users"), "2");
+    shop.kiln_ok(&["db", "snapshot-settings", "--auto", "off"]);
+    // Another site moved to it: not deleted under that one.
+    let main_env = shop.folder().join(".env");
+    std::fs::write(&main_env, env.replace("DATABASE=shop", "DATABASE=shop_a")).unwrap();
+    let drop_a = [
+        "git",
+        "worktree",
+        "remove",
+        "shop",
+        "a",
+        "--delete-database",
+    ];
+    let (ok, out) = shop.kiln(&drop_a);
+    assert!(!ok && out.contains("used by shop.test"), "{out}");
+    assert!(shop.beside("shop-a").exists());
+    std::fs::write(&main_env, &env).unwrap();
+    let out = shop.kiln_ok(&drop_a);
+    assert!(out.contains("--before-drop.sql"), "{out}");
+    let left = server.kilns_sql("SHOW DATABASES LIKE 'shop%'");
+    assert_eq!(left, "shop\nshop_b\nshop_taken\nshop_taken_2");
+
+    // Dropped with Kiln, and made again by the user: theirs now.
+    let drop = [
+        "--json",
+        "--confirmed",
+        "db",
+        "drop",
+        "mysql-9.7",
+        "shop_taken_2",
+    ];
+    shop.kiln_ok(&drop);
+    server.kilns_sql("CREATE DATABASE shop_taken_2;");
+    let args = [
+        "git",
+        "worktree",
+        "remove",
+        "shop",
+        "taken",
+        "--delete-database",
+    ];
+    let (ok, out) = shop.kiln(&args);
+    assert!(!ok && out.contains("made no database"), "{out}");
+    assert_eq!(server.kilns_sql(rows), "main\nB\nmain");
+}
+
+/// A database's name doesn't make it Kiln's: dropped and made again outside Kiln it is the
+/// user's. Rolled back by Kiln, which makes it again itself, it is still the worktree's.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_worktrees_database_made_again_by_someone_else_is_never_deleted() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.kilns_sql("CREATE DATABASE shop; CREATE TABLE shop.users (name TEXT);");
+    let shop = Project::within(server.root(), &env_on(&server));
+    let args = [
+        "git", "worktree", "add", "shop", "r", "--new", "--db", "copy",
+    ];
+    shop.kiln_ok(&args);
+    shop.kiln_ok(&["db", "snapshot", "mysql-9.7", "shop_r"]);
+    let list = shop.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    let snapshot = list
+        .split_whitespace()
+        .find(|w| w.starts_with("shop_r--"))
+        .unwrap();
+    shop.kiln_ok(&[
+        "--json",
+        "--confirmed",
+        "db",
+        "rollback",
+        "mysql-9.7",
+        snapshot,
+    ]);
+    let drop_r = [
+        "git",
+        "worktree",
+        "remove",
+        "shop",
+        "r",
+        "--delete-database",
+    ];
+    server.kilns_sql(
+        "DROP DATABASE shop_r; CREATE DATABASE shop_r; CREATE TABLE shop_r.mine (id INT);",
+    );
+    let (ok, out) = shop.kiln(&drop_r);
+    assert!(!ok && out.contains("made again since"), "{out}");
+    assert!(shop.beside("shop-r").join(".env").exists());
+    shop.kiln_ok(&drop_r[..5]);
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM shop_r"), "mine");
+    server.kilns_sql("DROP DATABASE shop_r;");
+    shop.kiln_ok(&["git", "worktree", "add", "shop", "r", "--db", "copy"]);
+    let list = shop.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    let snapshot = list
+        .split_whitespace()
+        .find(|w| w.starts_with("shop_r--"))
+        .unwrap();
+    shop.kiln_ok(&[
+        "--json",
+        "--confirmed",
+        "db",
+        "rollback",
+        "mysql-9.7",
+        snapshot,
+    ]);
+    shop.kiln_ok(&drop_r);
+}
+
+/// A database that can't be copied: the worktree, its branch, its site and the half-made
+/// database are all gone again.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_worktree_whose_database_cant_be_copied_isnt_made() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.kilns_sql(
+        "CREATE DATABASE shop; CREATE TABLE shop.t (id INT); CREATE VIEW shop.v AS SELECT * FROM shop.t;
+         DROP TABLE shop.t;",
+    );
+    let shop = Project::within(server.root(), &env_on(&server));
+    let args = [
+        "git", "worktree", "add", "shop", "x", "--new", "--db", "copy",
+    ];
+    let (ok, out) = shop.kiln(&args);
+    assert!(!ok && out.contains("nothing of it was kept"), "{out}");
+    assert_eq!(server.kilns_sql("SHOW DATABASES LIKE 'shop%'"), "shop");
+    assert!(!shop.beside("shop-x").exists());
+    assert!(!shop.git(&["branch"]).contains('x'));
+    let left: Vec<_> = std::fs::read_dir(shop.local().join("worktrees"))
+        .unwrap()
+        .collect();
+    assert!(left.is_empty(), "{left:?}");
 }

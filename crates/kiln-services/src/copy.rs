@@ -254,13 +254,53 @@ impl Endpoint<'_> {
             .provider
             .create_database(self.dirs, self.ports, database)
             .ok_or("this server has no databases")??;
-        if made && is_word(&defaults.charset) && is_word(&defaults.collation) {
+        if made {
+            self.set_defaults(database, defaults)?;
+        }
+        Ok(made)
+    }
+
+    /// What tells `database` from one made later under its name: `PostgreSQL`'s number for it, or
+    /// for `MySQL` and `MariaDB`, which keep none, the identity of its folder in `data`. None
+    /// when that can't be found out, as for a server whose data Kiln doesn't have.
+    #[must_use]
+    pub fn mark(&self, database: &str, data: Option<&std::path::Path>) -> Option<String> {
+        if self.engine().ok()? == Engine::Postgres {
+            check_source_name(database).ok()?;
+            let sql = format!(
+                "SELECT oid FROM pg_database WHERE datname = {};",
+                literal(database)
+            );
+            let oid = self.ask(&sql).ok()?.trim().to_owned();
+            return (!oid.is_empty()).then_some(oid);
+        }
+        // A folder's name has only these as they are.
+        let plain = |c: char| c.is_ascii_alphanumeric() || c == '_';
+        let name: String = database
+            .chars()
+            .map(|c| {
+                if plain(c) {
+                    c.to_string()
+                } else {
+                    format!("@{:04x}", c as u32)
+                }
+            })
+            .collect();
+        kiln_sys::file_id(&data?.join(name)).ok()
+    }
+
+    /// Gives `database`, which Kiln has just made, the character set `defaults` says.
+    ///
+    /// # Errors
+    /// The server refused.
+    pub fn set_defaults(&self, database: &str, defaults: &Defaults) -> Result<(), String> {
+        if is_word(&defaults.charset) && is_word(&defaults.collation) {
             self.ask(&format!(
                 "ALTER DATABASE `{database}` CHARACTER SET {} COLLATE {};",
                 defaults.charset, defaults.collation
             ))?;
         }
-        Ok(made)
+        Ok(())
     }
 }
 

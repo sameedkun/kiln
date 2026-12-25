@@ -237,6 +237,7 @@ a new terminal to use it.
 | `kiln link shop --secure` | Serve the current folder at `https://shop.test` |
 | `kiln new shop --template react --secure` | Create a Laravel project and serve it |
 | `kiln init --db mysql` | Set up the cloned project you're in |
+| `kiln git worktree add shop fix/cart --new --db copy` | A second checkout with its own address and database ([guide](docs/guides/parallel-work.md)) |
 | `kiln proxy app 5173` | Give a local dev server a name |
 | `kiln sites` | List the sites |
 | `kiln php install 8.4` | Install a PHP version |

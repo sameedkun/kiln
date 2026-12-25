@@ -117,6 +117,6 @@ export function demoReads(dir: string): Record<string, (p: Record<string, unknow
         { area: "services", status: "ok", message: "5 of 5 services answer" },
       ],
     }),
-    "git.branches": ({ host }) => ({ host, current: "main", branches: ["main", "feature/checkout"], dirty: false, worktrees: [] }),
+    "git.branches": ({ host }) => ({ host, current: "main", branches: ["main", "feature/checkout"], dirty: false, worktrees: [], database: { on: "mysql-9.7", name: "shop" }, shared_only: null }),
   };
 }

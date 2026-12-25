@@ -262,6 +262,11 @@ pub fn resolve(links: &[Link], parked: &[PathBuf], tld: &Tld) -> Resolved {
                     continue;
                 }
             };
+            // A worktree beside its project, linked as `<branch>.<project>` (ADR 0098): one
+            // site, not a second one with its folder's name and none of the link's settings.
+            if is_worktree(&folder) && links.iter().any(|l| l.project == folder) {
+                continue;
+            }
             if let Some(existing) = by_host.get(host.as_str()) {
                 let winner = match &existing.source {
                     Source::Link => "a link".to_owned(),
@@ -536,6 +541,29 @@ mod tests {
         // On its own, with the project not served, a worktree has them.
         let resolved = resolve(&links[1..], &[], &Tld::default());
         assert_eq!(hosts(&resolved), ["admin.test", "feature.shop.test"]);
+    }
+
+    /// Beside a project in a parked folder, a linked worktree was a second site, `shop-x.test`,
+    /// without the link's HTTPS and PHP version.
+    #[test]
+    fn a_linked_worktree_in_a_parked_folder_is_one_site() {
+        let dir = tempfile::tempdir().unwrap();
+        let parked = dir.path().join("Sites");
+        let (shop, worktree) = (parked.join("shop"), parked.join("shop-x"));
+        touch(&shop.join("index.php"));
+        touch(&worktree.join("index.php"));
+        fs::write(worktree.join(".git"), "gitdir: ../shop/.git/worktrees/x").unwrap();
+        let link = Link {
+            host: "x.shop.test".into(),
+            project: worktree.clone(),
+            secure: true,
+        };
+        let resolved = resolve(&[link], std::slice::from_ref(&parked), &Tld::default());
+        assert_eq!(hosts(&resolved), ["shop.test", "x.shop.test"]);
+        assert_eq!(resolved.skipped, Vec::new());
+        // Not linked, it is a parked folder like any other.
+        let resolved = resolve(&[], &[parked], &Tld::default());
+        assert_eq!(hosts(&resolved), ["shop-x.test", "shop.test"]);
     }
 
     #[test]

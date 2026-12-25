@@ -286,7 +286,10 @@ fn wordpress_keys(
 
 /// A server Kiln doesn't run logs in its own way (ADR 0091 §2): its user and password in
 /// place of Kiln's defaults.
-fn with_external_login(name: &str, mut keys: Vec<(String, String)>) -> Vec<(String, String)> {
+pub(crate) fn with_external_login(
+    name: &str,
+    mut keys: Vec<(String, String)>,
+) -> Vec<(String, String)> {
     if let Some(e) = crate::external::get(name) {
         for (key, value) in &mut keys {
             match key.as_str() {

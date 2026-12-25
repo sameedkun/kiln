@@ -30,8 +30,8 @@ Windows itself.
 | Moved from another server, and checked | yes, in the app and the terminal | `migrate.rs`, `kiln-migrate`, `Migrate.tsx` | a guide | ? |
 | Moved to a newer major version | yes, in the terminal | `migrate.rs` | yes | ? |
 | **Parallel work** | | | | |
-| A worktree as a site | part: checked out and served only | `git.rs` | yes | yes, as copies |
-| A database for each | no | | yes | yes |
+| A worktree as a site | yes: `.env`, address, PHP, HTTPS, packages | `worktree.rs` | yes | yes, as copies |
+| A database for each | yes: shared, empty or copied | `worktree_db.rs` | yes | yes |
 | **Assistants (MCP)** | | | | |
 | Reading | yes | `mcp.rs` | yes | yes |
 | Changing | part: services and undo | `mcp.rs` | yes | yes |
@@ -59,4 +59,5 @@ Sources: Lerd's [features](https://lerd.sh/features/) and
 ## What it says to do
 
 For a Laravel team leaving Herd: databases (done), then its sites, then queries. For agents working
-side by side: worktrees that work when made, a database for each, then the MCP tools to make them.
+side by side: worktrees that work when made and a database for each (done), then the MCP tools to make
+them.

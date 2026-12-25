@@ -15,8 +15,8 @@ import { Tabs } from "../components/Tabs";
 import { Tag } from "../components/Tag";
 import { useToast } from "../components/Toast";
 import { TextField } from "../components/TextField";
-import { call, message, openFolder, runJob, type EditorInfo, type EnvShow, type GitBranches, type Instance, type LogSources, type RequestsList, type PhpList, type ServicesList, type Site, type SitesList } from "./api";
-import { useChanges } from "./Change";
+import { call, message, openFolder, runJob, type EditorInfo, type EnvShow, type GitBranches, type Instance, type LogSources, type RequestsList, type PhpList, type ServicesList, type Site, type SiteDatabase, type SitesList } from "./api";
+import { progressText, useChanges } from "./Change";
 import { downLabel } from "./Home";
 import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
@@ -560,6 +560,7 @@ function SiteGit({ site, go }: { site: Site; go: (page: string) => void }) {
   const { run, ask, open } = useChanges();
   const [branch, setBranch] = useState("");
   const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<Worktree | null>(null);
   if (git.error) {
     // Git refuses a folder another Windows account owns: say why, and offer what Git suggests.
     const owned = /dubious ownership/i.test(git.error);
@@ -619,20 +620,8 @@ function SiteGit({ site, go }: { site: Site; go: (page: string) => void }) {
           columns="minmax(140px,1fr) minmax(160px,1.6fr) auto"
           actions={
             w.branch && (
-              <Button
-                variant="quiet"
-                size="sm"
-                onClick={() =>
-                  ask(
-                    `Remove the worktree of ${w.branch}?`,
-                    `Kiln stops serving it, then Git removes ${w.path}; Git refuses if it has uncommitted changes. The branch stays.`,
-                    "Remove",
-                    ["git", "worktree", "remove", site.host, w.branch!],
-                    `Removed the worktree of ${w.branch}.`,
-                  )
-                }
-              >
-                Remove
+              <Button variant="quiet" size="sm" aria-label={`Remove the worktree of ${w.branch}`} onClick={() => setRemoving(w)}>
+                Remove…
               </Button>
             )
           }
@@ -648,20 +637,130 @@ function SiteGit({ site, go }: { site: Site; go: (page: string) => void }) {
             ) : (
               "not served"
             )}
+            {w.database && <span className="block truncate text-xs text-text-3" title={databaseName(w.database)}>{`its own database, ${databaseName(w.database)}`}</span>}
           </span>
           <span>{w.host && <Button variant="quiet" size="sm" aria-label={`Open ${w.host}`} icon={<Open16Regular />} onClick={() => open(w.host!)} />}</span>
         </Row>
       ))}
-      {adding && <WorktreeDialog site={site} branches={g.branches} onClose={() => setAdding(false)} />}
+      {adding && <WorktreeDialog site={site} git={g} onClose={() => setAdding(false)} />}
+      {removing && <RemoveWorktreeDialog site={site} tree={removing} onClose={() => setRemoving(null)} />}
     </Section>
   );
 }
 
-/** A branch's worktree beside the project, served as <branch>.<site> (ADR 0075). */
-function WorktreeDialog({ site, branches, onClose }: { site: Site; branches: string[]; onClose: () => void }) {
-  const { run } = useChanges();
-  const [branch, setBranch] = useState("");
+type Worktree = GitBranches["worktrees"][number];
+
+/** A database in words: "shop on mysql-9.7", or an SQLite file's name. */
+function databaseName(d: SiteDatabase): string {
+  return d.on === "sqlite" ? (d.name.split(/[\\/]/).pop() ?? d.name) : `${d.name} on ${d.on}`;
+}
+
+/** The databases a new worktree can have, as `--db` takes them (ADR 0098). */
+const worktreeDatabases = (host: string) => [
+  { value: "shared", label: `The same one as ${host}`, hint: `What the worktree changes there, ${host} sees too: migrations as well.` },
+  { value: "empty", label: "Its own, empty", hint: "Made for it, with the branch's migrations run." },
+  { value: "copy", label: `Its own, a copy of ${host}'s`, hint: `Everything ${host} has now. Changing one leaves the other alone.` },
+];
+
+/** A job run in its dialog: what it is doing, and why it failed, are shown there and nowhere else. */
+function useDialogJob() {
   const [busy, setBusy] = useState(false);
+  const [line, setLine] = useState("");
+  const [error, setError] = useState("");
+  const start = async (args: string[]): Promise<boolean> => {
+    setBusy(true);
+    setError("");
+    setLine("");
+    try {
+      const end = await runJob(args, "apply", (e) => {
+        if (e.type === "progress") setLine(progressText(e));
+        else if ((e.type === "step" || e.type === "note") && e.text?.trim()) setLine(e.text.trim());
+      });
+      if (!end.ok) setError(end.last.message ?? "That didn't work.");
+      return end.ok;
+    } catch (e) {
+      setError(message(e));
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const shown = (
+    <>
+      {busy && (
+        <p role="status" className="mb-0 mt-4 truncate text-xs text-text-2" title={line}>
+          {line || "Starting…"}
+        </p>
+      )}
+      {error && (
+        <p role="alert" className="mb-0 mt-4 whitespace-pre-line text-[13px] text-text">
+          {error}
+        </p>
+      )}
+    </>
+  );
+  return { busy, start, shown };
+}
+
+/** Takes a worktree away. A database Kiln made for it stays, unless the switch says otherwise. */
+function RemoveWorktreeDialog({ site, tree, onClose }: { site: Site; tree: Worktree; onClose: () => void }) {
+  const toast = useToast();
+  const { busy, start, shown } = useDialogJob();
+  const [drop, setDrop] = useState(false);
+  const own = tree.database;
+  return (
+    <Dialog
+      open
+      onClose={() => !busy && onClose()}
+      title={`Remove the worktree of ${tree.branch}?`}
+      footer={
+        <>
+          <Button onClick={onClose} disabled={busy}>
+            Cancel
+          </Button>
+          <Button
+            variant="ink"
+            disabled={busy}
+            onClick={async () => {
+              if (!(await start(["git", "worktree", "remove", site.host, tree.branch!, ...(drop ? ["--delete-database"] : [])]))) return;
+              onClose();
+              toast({ message: `Removed the worktree of ${tree.branch}.${own ? (drop ? " Its database is deleted; a snapshot is kept." : " Its database is kept.") : ""}` });
+            }}
+          >
+            {busy ? "Removing…" : "Remove"}
+          </Button>
+        </>
+      }
+    >
+      <p className="m-0">
+        Kiln stops serving it, then Git removes {tree.path}, with the files Git ignores there (.env, uploads). Git refuses if it has uncommitted changes. The branch stays.
+      </p>
+      {own && (
+        <div className="mt-4">
+          <Switch
+            label={`Delete its database too (${databaseName(own)})`}
+            description={drop ? "Kiln keeps a snapshot of it first." : "It stays, and is yours to use or delete later."}
+            checked={drop}
+            onChange={setDrop}
+            disabled={busy}
+          />
+        </div>
+      )}
+      {shown}
+    </Dialog>
+  );
+}
+
+/** A branch's worktree beside the project, served as <branch>.<site> and ready to use (ADR 0098). */
+function WorktreeDialog({ site, git, onClose }: { site: Site; git: GitBranches; onClose: () => void }) {
+  const { names } = useChanges();
+  const toast = useToast();
+  const { busy, start, shown } = useDialogJob();
+  const [branch, setBranch] = useState("");
+  const [database, setDatabase] = useState("shared");
+  const [install, setInstall] = useState(true);
+  const { branches } = git;
+  const databases = worktreeDatabases(site.host);
   const name = branch.trim();
   const valid = name !== "" && !name.startsWith("-") && !/\s|\.\.|[~^:?*[\\]/.test(name);
   const isNew = valid && !branches.includes(name);
@@ -679,10 +778,11 @@ function WorktreeDialog({ site, branches, onClose }: { site: Site; branches: str
             variant="ink"
             disabled={!valid || busy}
             onClick={async () => {
-              setBusy(true);
-              const ok = await run(["git", "worktree", "add", site.host, name, ...(isNew ? ["--new"] : [])], `The worktree of ${name} is served.`);
-              setBusy(false);
-              if (ok) onClose();
+              const args = ["git", "worktree", "add", site.host, name, ...(isNew ? ["--new"] : []), "--db", database, ...(install ? [] : ["--no-install"])];
+              if (!(await start(args))) return;
+              onClose();
+              toast({ message: `The worktree of ${name} is ready.` });
+              names();
             }}
           >
             {busy ? "Making…" : "Make it"}
@@ -690,14 +790,34 @@ function WorktreeDialog({ site, branches, onClose }: { site: Site; branches: str
         </>
       }
     >
-      <p className="mt-0">A second checkout of a branch, in a folder beside {site.host}'s, served as a site of its own: work on two branches at once.</p>
-      <TextField label="Branch" list="kiln-branches" placeholder="feature/checkout" value={branch} onChange={(e) => setBranch(e.target.value)} error={branch && !valid ? "Not a branch name Git takes." : undefined} />
+      <p className="mb-4 mt-0">A second checkout of a branch, in a folder beside {site.host}'s, served as a site of its own with {site.host}'s settings: work on two branches at once.</p>
+      <TextField label="Branch" disabled={busy} list="kiln-branches" placeholder="feature/checkout" value={branch} onChange={(e) => setBranch(e.target.value)} error={branch && !valid ? "Not a branch name Git takes." : undefined} />
       <datalist id="kiln-branches">
         {branches.map((b) => (
           <option key={b} value={b} />
         ))}
       </datalist>
       <p className="mb-0 mt-2 text-xs text-text-3">{isNew ? `A new branch, from the one ${site.host} is on.` : valid ? "An existing branch." : ""}</p>
+      {git.shared_only ? (
+        <p className="mb-0 mt-4 text-xs text-text-2">
+          It uses the same database settings as {site.host}, and can't get a database of its own: {git.shared_only}.
+        </p>
+      ) : (
+        <>
+          <Select label="Database" className="mt-4 w-full" disabled={busy} value={database} onChange={(e) => setDatabase(e.target.value)} options={databases.map(({ value, label }) => ({ value, label }))} />
+          <p className="mb-0 mt-1.5 text-xs text-text-3">{databases.find((d) => d.value === database)?.hint}</p>
+        </>
+      )}
+      <div className="mt-4">
+        <Switch
+          label="Install its packages"
+          description="Composer, and npm with its build. They run the project's own scripts, and can take a few minutes."
+          checked={install}
+          onChange={setInstall}
+          disabled={busy}
+        />
+      </div>
+      {shown}
     </Dialog>
   );
 }
