@@ -1,6 +1,7 @@
 # 0066. An MCP server for AI assistants: `kiln mcp`
 
-- **Status:** accepted
+- **Status:** accepted; §3 extended by [ADR 0100](0100-what-assistants-may-do.md) (levels, more tools, a
+  record)
 - **Date:** 2026-11-14
 - **Task:** P4-19 · Builds on [ADR 0004](0004-reversible-operation-engine.md), [0053](0053-api-v2-and-json-output.md)
 

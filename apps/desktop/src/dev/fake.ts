@@ -128,7 +128,7 @@ function world(scenario: Scenario, dns: boolean): World {
     sites: [],
     proxies: [],
     instances: [],
-    settings: { tld: "test", http: { port: 80, auto: true }, https: { port: 443, auto: true }, php_workers: 4, mcp_allow_changes: false, check_kiln_updates: true, wildcard_dns: dns, services_data_folder: null as string | null, services_data_default: `${DIR}\\services` },
+    settings: { tld: "test", http: { port: 80, auto: true }, https: { port: 443, auto: true }, php_workers: 4, mcp_allow_changes: false, mcp_access: "read", check_kiln_updates: true, wildcard_dns: dns, services_data_folder: null as string | null, services_data_default: `${DIR}\\services` },
     app: { start_in: "window", close_notice_shown: true, onboarding_dismissed: scenario !== "fresh", toasts_off: false },
     hosts: [],
     web: { installed: false, running: false },

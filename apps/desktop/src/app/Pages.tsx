@@ -417,6 +417,23 @@ function NamesSection() {
   );
 }
 
+/** How far assistants may go, as `kiln mcp access` takes it (ADR 0100). */
+const assistantAccess = [
+  { value: "read", label: "Only read", what: "Sites, services, logs, databases' names and sizes, history. Nothing changes.", done: "Assistants can only read now." },
+  {
+    value: "isolate",
+    label: "Work on their own copies",
+    what: "Make worktrees and databases of their own, run tests on a database no site uses, and change or remove what they made. Your checkout, sites and databases stay as they are.",
+    done: "Assistants can make worktrees and databases of their own.",
+  },
+  {
+    value: "change",
+    label: "Change what is yours",
+    what: "All of that on your own sites and databases too: roll a database back, share one with a worktree, start and stop services, undo changes.",
+    done: "Assistants can change your sites, databases and services.",
+  },
+];
+
 function AssistantsSection() {
   const settings = useRead<KilnSettings>("settings.get");
   const { run } = useChanges();
@@ -428,21 +445,37 @@ function AssistantsSection() {
         sites, services, logs, request timing, history and the doctor's checks. Kiln adds itself to no assistant.
       </SettingRow>
       <SettingRow
-        title="Let assistants make changes"
+        title="What assistants may do"
         control={
           s && (
-            <Switch
+            <Select
               hideLabel
-              label="Let assistants make changes"
-              checked={s.mcp_allow_changes ?? false}
-              onChange={(on) => run(["mcp", "allow-changes", on ? "on" : "off"], on ? "Assistants may start, stop and restart services and undo changes." : "Assistants can only read now.")}
+              label="What assistants may do"
+              value={s.mcp_access ?? "read"}
+              onChange={(e) => {
+                const chosen = assistantAccess.find((a) => a.value === e.target.value)!;
+                run(["mcp", "access", chosen.value], chosen.done);
+              }}
+              options={assistantAccess.map(({ value, label }) => ({ value, label }))}
             />
           )
         }
       >
-        Start, stop and restart services, and undo changes from History: the same commands you could run in a terminal. Restart the assistant's connection to Kiln after
-        switching.
+        {assistantAccess.find((a) => a.value === (s?.mcp_access ?? "read"))?.what} Every change is recorded: Logs → What AI assistants changed. Restart the assistant's connection
+        to Kiln after switching.
       </SettingRow>
+      {s?.mcp_allow_changes && s.mcp_access !== "change" && (
+        <SettingRow
+          title="Services and undo"
+          control={
+            <Button size="sm" onClick={() => run(["mcp", "access", s.mcp_access ?? "read"], "Assistants can't start or stop services any more.")}>
+              Take it back
+            </Button>
+          }
+        >
+          You also let assistants start, stop and restart services and undo changes from History.
+        </SettingRow>
+      )}
     </Section>
   );
 }

@@ -3,8 +3,11 @@
 
 #![allow(dead_code)] // each test file uses some of it
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+
+use serde_json::{Value, json};
 
 pub struct Project {
     dir: tempfile::TempDir,
@@ -16,6 +19,16 @@ impl Project {
     pub fn new(env: &str) -> Self {
         let project = Self::sandbox();
         project.fill(env, ".env\n*.sqlite\npublic/storage\n");
+        project
+    }
+
+    /// A site of plain files, which has no database.
+    pub fn of_plain_files() -> Self {
+        let project = Self::sandbox();
+        let folder = project.folder();
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.html"), "<h1>shop</h1>").unwrap();
+        project.first_commit();
         project
     }
 
@@ -58,6 +71,11 @@ impl Project {
         std::fs::write(folder.join("index.php"), "<?php echo 'shop';").unwrap();
         std::fs::write(folder.join(".gitignore"), ignore).unwrap();
         std::fs::write(folder.join(".env"), env).unwrap();
+        self.first_commit();
+    }
+
+    fn first_commit(&self) {
+        let folder = self.folder();
         self.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.email", "ci@kiln.invalid"),
@@ -154,4 +172,35 @@ pub fn junction(link: &Path, to: &Path) {
         .output()
         .unwrap();
     assert!(made.status.success());
+}
+
+/// One connection of an assistant: each call's text and whether it failed.
+pub fn session(project: &Project, calls: &[(&str, Value)]) -> Vec<(String, bool)> {
+    let mut child = project
+        .command(&["mcp"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = child.stdin.take().unwrap();
+    let start = json!({"jsonrpc": "2.0", "id": 0, "method": "initialize", "params": {"clientInfo": {"name": "ci", "version": "1"}}});
+    writeln!(input, "{start}").unwrap();
+    for (id, (name, args)) in calls.iter().enumerate() {
+        let call = json!({"jsonrpc": "2.0", "id": id + 1, "method": "tools/call", "params": {"name": name, "arguments": args}});
+        writeln!(input, "{call}").unwrap();
+    }
+    drop(input);
+    let output = child.wait_with_output().unwrap();
+    let replies: Vec<Value> = String::from_utf8(output.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(replies.len(), calls.len() + 1);
+    replies[1..]
+        .iter()
+        .map(|r| {
+            let text = r["result"]["content"][0]["text"].as_str().unwrap();
+            (text.to_owned(), r["result"]["isError"] == true)
+        })
+        .collect()
 }

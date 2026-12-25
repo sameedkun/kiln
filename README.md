@@ -220,7 +220,9 @@ Coming from Herd? In a project with a `herd.yml`, `kiln import herd` writes the 
 ### AI assistants
 
 `kiln mcp` is an MCP server that lets an assistant read your sites, services, logs and history.
-It can't change anything unless you allow it in **Settings → AI assistants**. For Claude Code:
+Allow it in **Settings → AI assistants**, and it can also work in a copy of your project, with its own
+branch, address and database, and run the tests there. The [guide](docs/guides/ai-assistants.md) says
+what each level allows. For Claude Code:
 
 ```powershell
 claude mcp add kiln -- kiln mcp
@@ -252,6 +254,7 @@ a new terminal to use it.
 | `kiln migrate databases old mysql-9.7` | Copy databases into one of Kiln's servers, checked |
 | `kiln tool add phpmyadmin` | Serve phpMyAdmin at `pma.test` |
 | `kiln run shop artisan migrate` | Run a command with the site's PHP |
+| `kiln test shop` | Run a site's tests, never on a database a site uses |
 | `kiln share shop` | Share a site publicly; `--stop` ends it |
 | `kiln logs` | List the logs Kiln knows of |
 | `kiln doctor` | Check everything, or one site: `kiln doctor shop` |

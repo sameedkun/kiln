@@ -19,7 +19,8 @@ mod mysql;
 mod project;
 
 use mysql::Server;
-use project::Project;
+use project::{Project, session};
+use serde_json::json;
 
 #[test]
 #[ignore = "needs MySQL: see the top of this file"]
@@ -514,4 +515,77 @@ fn a_worktree_whose_database_cant_be_copied_isnt_made() {
         .unwrap()
         .collect();
     assert!(left.is_empty(), "{left:?}");
+}
+
+/// An assistant may roll back a database it made, whatever capitals it was asked for in, and
+/// after a rollback, which makes it anew. One the user made since under its name is the user's.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn an_assistants_database_is_its_own_until_the_user_makes_one_of_that_name() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    let shop = Project::within(server.root(), "A=b\n");
+    shop.kiln_ok(&["mcp", "access", "isolate"]);
+    let on = |database: &str| json!({"service": "mysql-9.7", "database": database});
+    let said = session(
+        &shop,
+        &[
+            ("kiln_database_create", on("Demo")),
+            ("kiln_database_snapshot", on("Demo")),
+        ],
+    );
+    assert!(!said[0].1 && !said[1].1, "{said:?}");
+    server.kilns_sql("CREATE TABLE demo.later (id INT);");
+    let list = shop.kiln_ok(&["db", "snapshots", "mysql-9.7"]);
+    let snapshot = list
+        .split_whitespace()
+        .find(|w| w.to_lowercase().starts_with("demo--"))
+        .unwrap();
+    let back = (
+        "kiln_database_rollback",
+        json!({"service": "mysql-9.7", "snapshot": snapshot}),
+    );
+    for _ in 0..2 {
+        let said = session(&shop, std::slice::from_ref(&back));
+        assert!(!said[0].1, "{said:?}");
+        assert_eq!(server.kilns_sql("SHOW TABLES FROM demo"), "");
+    }
+    server.kilns_sql("DROP DATABASE demo; CREATE DATABASE demo; CREATE TABLE demo.mine (id INT);");
+    let said = session(&shop, &[back]);
+    assert!(
+        said[0].1 && said[0].0.contains("needs `change`"),
+        "{said:?}"
+    );
+    assert_eq!(server.kilns_sql("SHOW TABLES FROM demo"), "mine");
+}
+
+/// Nothing tells a MySQL database on a server Kiln doesn't run from a later one of its name.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn on_an_attached_server_no_database_is_deleted_by_its_name() {
+    let server = Server::start("theirs");
+    server.sql("CREATE DATABASE shop;");
+    let env = format!(
+        "DB_CONNECTION=mysql\nDB_PORT={}\nDB_DATABASE=shop\nDB_USERNAME=root\n",
+        server.port()
+    );
+    let shop = Project::within(server.root(), &env);
+    let add = [
+        "git", "worktree", "add", "shop", "x", "--new", "--db", "empty",
+    ];
+    shop.kiln_ok(&add);
+    server.sql("DROP DATABASE shop_x; CREATE DATABASE shop_x; CREATE TABLE shop_x.mine (id INT);");
+    let remove = [
+        "git",
+        "worktree",
+        "remove",
+        "shop",
+        "x",
+        "--delete-database",
+    ];
+    let (ok, out) = shop.kiln(&remove);
+    assert!(!ok && out.contains("can't tell"), "{out}");
+    assert_eq!(server.sql("SHOW TABLES FROM shop_x"), "mine");
+    let out = shop.kiln_ok(&remove[..5]);
+    assert!(out.contains("shop_x on theirs is kept"), "{out}");
+    assert_eq!(server.sql("SHOW TABLES FROM shop_x"), "mine");
 }

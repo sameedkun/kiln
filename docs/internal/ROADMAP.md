@@ -8,7 +8,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 0 | **Discovery**: the code read, claims checked, a baseline, these documents | done 2026-12-24 | 605 Rust tests passed on `main` before any change |
 | 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
 | 2 | **Moving in** | databases done, in the terminal and the app; sites next | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
-| 3 | **Parallel work**: worktrees and agents | next | two agents work on two branches with their own site and database, and neither can touch the main one |
+| 3 | **Parallel work**: worktrees and agents | done 2026-12-25, but for `kiln new` and `kiln init` holding the lock | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | after 3 | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | after 4 | a slow page names its slow query and where it came from |
 | 6 | **Other languages** | after 3 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
@@ -30,8 +30,8 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] A worktree leaves its project's other names alone ([I-122](../issues.md#i-122))
 - [x] A worktree that works when it is made: `.env`, `APP_URL`, packages, HTTPS, PHP version ([ADR 0098](../adr/0098-worktrees-ready-to-use.md))
 - [x] A database for each worktree: shared, empty or copied; on removal Kiln asks, and keeps it by default
-- [ ] MCP: worktrees, databases, snapshots, sites, tests
-- [ ] MCP: what an assistant may do, by kind of change, and a record of what it did
+- [x] MCP: worktrees, databases, snapshots, sites, tests ([ADR 0100](../adr/0100-what-assistants-may-do.md))
+- [x] MCP: what an assistant may do, by kind of change, and a record of what it did
 - [x] A worktree's checkout, copy and installs outside the change lock, so one agent doesn't hold up another
 - [ ] The same for `kiln new` and `kiln init`
 

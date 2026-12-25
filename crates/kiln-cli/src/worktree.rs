@@ -105,6 +105,7 @@ fn file_name_for(tree: &Path) -> String {
 }
 
 /// What a worktree gets from its project, all found out before anything is made.
+#[allow(clippy::struct_excessive_bools)] // one per fact
 struct Plan {
     /// The project's site.
     main: String,
@@ -123,6 +124,8 @@ struct Plan {
     /// The database the project uses, or why there can't be another beside it.
     database: Result<Database, String>,
     install: bool,
+    /// `--db empty` for a site of plain files: there is no database to make.
+    needs_none: bool,
 }
 
 /// What this run has made so far, for [`undo`].
@@ -164,6 +167,17 @@ fn free_host(store: &kiln_state::StateStore, host: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// The project's `.env`, if it has one.
+fn read_env(project: &Path) -> Result<Option<String>, String> {
+    let file = project.join(".env");
+    if !file.is_file() {
+        return Ok(None);
+    }
+    std::fs::read_to_string(&file)
+        .map(Some)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))
+}
+
 fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Plan, String> {
     let slug = slug(o.branch);
     let host = host_for(&main, &slug);
@@ -186,6 +200,14 @@ fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Pl
         } else {
             format!("{} already exists", folder.display())
         });
+    }
+    if aside_of(&folder).exists() {
+        return Err(format!(
+            "removing an earlier worktree of {} was cut off, and what was in it is in {}: `kiln git worktree remove {main} {}` finishes what is left, then look there and delete that folder",
+            o.branch,
+            aside_of(&folder).display(),
+            o.branch
+        ));
     }
     let there = branch_tip(&project, o.branch).is_some();
     if o.new && there {
@@ -220,20 +242,14 @@ fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Pl
     let secure = sites
         .iter()
         .any(|s| s.host.as_str() == main && s.alias_of.is_none() && s.secure);
-    let env_file = project.join(".env");
-    let env = if env_file.is_file() {
-        Some(
-            std::fs::read_to_string(&env_file)
-                .map_err(|e| format!("cannot read {}: {e}", env_file.display()))?,
-        )
-    } else {
-        None
-    };
+    let env = read_env(&project)?;
     let database = match &env {
         Some(text) => db::of_project(&store, &project, text),
         None => Err("it has no .env".to_owned()),
     };
+    let needs_none = o.database == Choice::Empty && db::is_static(&project);
     if o.database != Choice::Shared
+        && !needs_none
         && let Err(why) = &database
     {
         return Err(format!(
@@ -251,7 +267,12 @@ fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Pl
         folder,
         secure,
         env,
-        choice: o.database,
+        choice: if needs_none {
+            Choice::Shared
+        } else {
+            o.database
+        },
+        needs_none,
         database,
         install: o.install,
     })
@@ -297,6 +318,19 @@ pub fn add(o: &Add<'_>) -> Result<(), String> {
 /// Makes everything; what is left to the user.
 fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String> {
     let mut notes = Vec::new();
+    // What nobody can ask isn't an assistant's to risk (ADR 0100): an app that isn't Laravel's, or
+    // one without its packages, may have another database in its settings.
+    let can_ask = plan.install && plan.project.join("artisan").is_file();
+    if plan.choice != Choice::Shared
+        && !can_ask
+        && crate::mcp_made::for_assistant()
+        && crate::mcp::Allowed::now().access < crate::mcp::Access::Change
+    {
+        return Err(format!(
+            "Kiln can only ask a Laravel app with its packages installed which databases it uses, and can't tell whether this worktree would share another of {}'s: that needs `change`, which the user hasn't allowed (`kiln mcp access change`)",
+            plan.main
+        ));
+    }
     check_out(plan, made)?;
     db::give_id(&plan.folder)?;
     let own_env = plan.folder.join(".env").exists();
@@ -313,6 +347,10 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
         // Asked again under the lock: one linked since isn't this run's to change or unlink.
         free_host(&store, &plan.host)?;
         made.linked = true;
+        // An earlier one in this folder that was deleted by hand.
+        let key = db::folder_key(&plan.folder);
+        db::forget_tree(&mut store, &key)?;
+        crate::mcp_made::note(&mut store, Some(&plan.folder), None)?;
         if let Some(php) = &plan.php {
             store.isolate(&plan.host, php).map_err(|e| e.to_string())?;
         }
@@ -364,6 +402,12 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
             Choice::Empty => "Its packages aren't installed and its database has no tables: `composer install`, then `php artisan migrate`.".to_owned(),
             _ => "Its packages aren't installed: `composer install`, and npm if it has a front end.".to_owned(),
         });
+    }
+    if plan.needs_none {
+        notes.push(format!(
+            "{} is a site of plain files, so no database was made.",
+            plan.main
+        ));
     }
     if plan.choice == Choice::Copy {
         notes.push(
@@ -729,14 +773,19 @@ fn undo(plan: &Plan, made: &Made) -> Vec<String> {
         left.push(format!("The new branch {branch} is still there: {e}."));
     }
     if let Some(own) = &made.database {
-        let gone = crate::change_lock().and_then(|_lock| {
-            if own.file().is_none() {
-                db::drop_on_server(own)?;
-            }
-            db::forget_tree(&mut crate::web::open_store()?, &key)
+        let gone = crate::change_lock().and_then(|_lock| match own.file() {
+            Some(_) => Ok(()),
+            None => db::drop_on_server(own),
         });
         if let Err(e) = gone {
             left.push(format!("The database {own} is still there: {e}."));
+        }
+    }
+    if !tree.exists() {
+        let forgotten = crate::change_lock()
+            .and_then(|_lock| db::forget_tree(&mut crate::web::open_store()?, &key));
+        if let Err(e) = forgotten {
+            left.push(format!("Kiln still lists it: {e}."));
         }
     }
     left
@@ -837,6 +886,9 @@ pub fn remove(site: &str, branch: &str, delete: bool) -> Result<(), String> {
     let (main, project) = crate::git::site(site)?;
     crate::git::check_branch(&project, branch)?;
     let trees = worktrees(&project)?;
+    if !trees.iter().any(|(_, b)| b.as_deref() == Some(branch)) {
+        return finish_cut_off(&main, &worktree_folder(&project, branch), branch);
+    }
     let (at, tree) = trees
         .iter()
         .enumerate()
@@ -867,6 +919,52 @@ pub fn remove(site: &str, branch: &str, delete: bool) -> Result<(), String> {
         busy.done();
     }
     result
+}
+
+/// Git has no worktree on the branch. If that is because an earlier removal was cut off after
+/// Git had forgotten it, the rest is done here, all but deleting the folder: it may have been
+/// used since, so it is only named.
+fn finish_cut_off(main: &str, tree: &Path, branch: &str) -> Result<(), String> {
+    let none = || format!("{main} has no worktree on {branch}");
+    let aside = aside_of(tree);
+    if tree.exists() || !aside.exists() {
+        return Err(none());
+    }
+    let busy = Busy::take(&folder()?, tree)?;
+    let key = db::folder_key(tree);
+    let store = crate::web::open_store()?;
+    let hosts: Vec<String> = store
+        .sites()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|s| db::folder_key(&s.root) == key)
+        .map(|s| s.host)
+        .collect();
+    let record = db::recorded(&store, tree);
+    drop(store);
+    unlink(&hosts)?;
+    let own = record.map(|r| r.database).filter(|d| d.file().is_none());
+    if let Some(own) = &own {
+        settle(&Fate::Kept(own.clone()))?;
+    }
+    {
+        let _lock = crate::change_lock()?;
+        db::forget_tree(&mut crate::web::open_store()?, &key)?;
+    }
+    busy.done();
+    say!(
+        "An earlier removal of the worktree of {branch} was cut off, and is finished now but for its folder: what was in it is in {}. Look at it, then delete it.",
+        aside.display()
+    );
+    crate::out::data(json!({
+        "path": tree,
+        "branch": branch,
+        "site": main,
+        "left_in": aside,
+        "files": [],
+        "database": own.map(|d| json!({"state": "kept", "on": d.on, "name": d.name})),
+    }));
+    Ok(())
 }
 
 fn take_away(
@@ -993,6 +1091,18 @@ fn refuse_if_working(tree: &Path) -> Result<(), String> {
             changed[..changed.len().min(5)].join(", ")
         ));
     }
+    // A database among them is copied out instead.
+    let hidden: Vec<String> = hidden_changes(tree)?
+        .into_iter()
+        .filter(|f| !is_sqlite(&tree.join(f)))
+        .collect();
+    if !hidden.is_empty() {
+        return Err(format!(
+            "{} has changes Git was told not to look at ({}), which would go with it: copy them, or `git update-index --no-skip-worktree --no-assume-unchanged` and commit them",
+            tree.display(),
+            hidden[..hidden.len().min(5)].join(", ")
+        ));
+    }
     // Git keeps a submodule's own commits in the worktree's folder of its own, and would delete
     // them with it.
     let git_folder = git(tree, &["rev-parse", "--absolute-git-dir"])?;
@@ -1045,11 +1155,7 @@ fn decide(
                 "the worktree's folder is gone, so Kiln can't tell whether {own} was made for it"
             ));
         }
-        if !record.is_still_there() {
-            return Err(format!(
-                "{own} isn't the one Kiln made any more: it was made again since"
-            ));
-        }
+        record.is_still_there()?;
         let others = db::others_using(&own, tree)?;
         if !others.is_empty() {
             return Err(format!("{own} is used by {} too", others.join(", ")));
@@ -1095,12 +1201,20 @@ fn copy_out(
 ) -> Result<Vec<CopiedOut>, String> {
     let mut files = Vec::new();
     databases_in(aside, true, &mut files)?;
+    let hidden = hidden_changes(aside)?;
     let mut lost = Vec::new();
     for file in files {
-        // One Git has is on the branch.
         let name = file.strip_prefix(aside).unwrap_or(&file);
         let name = name.to_string_lossy().replace('\\', "/");
-        if git(aside, &["ls-files", "--error-unmatch", "--", &name]).is_err() {
+        // One Git has is on the branch, but for what Git was told not to look at, and what is
+        // still in its write-ahead log.
+        let mut log = file.clone().into_os_string();
+        log.push("-wal");
+        let logged = std::fs::metadata(&log).is_ok_and(|m| m.len() > 0);
+        if logged
+            || hidden.contains(&name)
+            || git(aside, &["ls-files", "--error-unmatch", "--", &name]).is_err()
+        {
             lost.push((file, name));
         }
     }
@@ -1132,6 +1246,39 @@ fn copy_out(
         }
     }
     Ok(out)
+}
+
+/// The files Git has and was told not to look at (`--skip-worktree`, `--assume-unchanged`) that
+/// aren't as it has them: changes no `git status` shows, which would go with the worktree.
+fn hidden_changes(tree: &Path) -> Result<Vec<String>, String> {
+    let listed = git(tree, &["ls-files", "-v", "-z"])?;
+    let mut changed = Vec::new();
+    for entry in listed.split('\0') {
+        // `H` is a file like any other.
+        let Some((_, name)) = entry.split_once(' ').filter(|(flag, _)| *flag != "H") else {
+            continue;
+        };
+        // Not checked out at all, as in a sparse checkout: nothing to lose.
+        if std::fs::symlink_metadata(tree.join(name)).is_err() {
+            continue;
+        }
+        let has = git(tree, &["ls-files", "-s", "-z", "--", name])?;
+        let is = git(tree, &["hash-object", "--", name]).unwrap_or_default();
+        let same = has.split(' ').nth(1) == Some(is.trim());
+        if !same {
+            changed.push(name.to_owned());
+        }
+    }
+    Ok(changed)
+}
+
+/// Whether a file starts as an SQLite database does.
+fn is_sqlite(file: &Path) -> bool {
+    use std::io::Read;
+    let mut head = Vec::new();
+    std::fs::File::open(file)
+        .and_then(|f| f.take(16).read_to_end(&mut head))
+        .is_ok_and(|_| head == b"SQLite format 3\0")
 }
 
 /// Every SQLite database under `dir`, by what is in the file. Not in the packages, and links

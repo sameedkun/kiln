@@ -39,7 +39,14 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
   its server as an account of its own, uses WordPress, or has a second connection that leads to a database
   that is there, also one it doesn't use. With `--no-install` the second connection isn't looked for.
 - Composer's own scripts run before Kiln asks the app about its databases.
-- `composer.lock` decides a worktree's packages; pnpm, Yarn and Bun are named, not run.
+- On a MySQL or MariaDB server Kiln doesn't run, `--delete-database` is refused: nothing tells the
+  database from a later one of its name. `kiln db drop` deletes it.
+- A site whose code or committed config names its database, with nothing in `.env`, isn't seen as using it.
+- `composer.lock` decides a worktree's packages; pnpm, Yarn and Bun are named, not run. In a project
+  that commits no lock file, Composer and npm write one, which has to be committed or deleted before the
+  worktree can be removed.
+- A WordPress worktree isn't ready when it is made: `wp-config.php` isn't copied, and Bedrock's `WP_HOME`
+  still names the project's site.
 - `kiln new` and `kiln init` still hold the change lock while Composer runs.
 - `composer.json` and `.php-version` don't choose the PHP version; `kiln.toml` and `kiln isolate` do.
 - One site per folder. A repository with several apps is linked folder by folder.
@@ -47,9 +54,16 @@ What Kiln doesn't do, or does only in part, as of 2026-12-25. Bugs are in [issue
 
 ## AI assistants
 
-- `kiln mcp` reads sites, services, logs, requests, history and Doctor. With changes allowed, it starts,
-  stops and restarts services and undoes changes. Nothing else.
-- Changes are allowed for every assistant or none, and there is no record of which one made them.
+- The levels bound what Kiln does for an assistant. They are no sandbox: one that may run commands can do
+  what the user can, and a project's scripts and tests run as the user.
+- One level holds for every assistant. The record has the name each program gives itself.
+- A connection waits while a worktree is made or tests run, and a call can't be cancelled.
+- `kiln test` asks a Laravel app about its configured connections. A test that makes a connection of its
+  own while it runs isn't seen. Other projects are refused unless `phpunit.xml` and the project's own
+  settings both name the database.
+- On `isolate`, an assistant gets a worktree of a project that isn't Laravel's only when it is a site of
+  plain files.
+- Not through MCP: linking, PHP versions, extensions, dropping a database, Composer or artisan commands.
 
 ## The app
 

@@ -75,7 +75,7 @@ impl Database {
         json!({"on": self.on, "name": self.name})
     }
 
-    fn from_json(v: &Value) -> Option<Self> {
+    pub fn from_json(v: &Value) -> Option<Self> {
         Some(Self {
             on: v["on"].as_str()?.to_owned(),
             name: v["name"].as_str()?.to_owned(),
@@ -114,9 +114,22 @@ pub struct Record {
 }
 
 impl Record {
-    /// Whether the database is still the one Kiln made, as far as anyone can tell.
-    pub fn is_still_there(&self) -> bool {
-        mark(&self.database) == self.mark
+    /// Whether the database is still the one Kiln made.
+    ///
+    /// # Errors
+    /// It isn't, or nobody can tell, as for `MySQL` on a server Kiln doesn't run.
+    pub fn is_still_there(&self) -> Result<(), String> {
+        match (&self.mark, mark(&self.database)) {
+            (Some(then), Some(now)) if *then == now => Ok(()),
+            (Some(_), Some(_)) => Err(format!(
+                "{} isn't the one Kiln made any more: it was made again since",
+                self.database
+            )),
+            _ => Err(format!(
+                "Kiln can't tell whether {} is still the one it made",
+                self.database
+            )),
+        }
     }
 }
 
@@ -236,12 +249,18 @@ fn remember(store: &mut StateStore, tree: &Path, database: &Database) -> Result<
             mark: mark(database),
         },
     );
-    save(store, &every)
+    save(store, &every)?;
+    // An SQLite file is in the folder, and an assistant's with it.
+    match database.file() {
+        Some(_) => Ok(()),
+        None => crate::mcp_made::note(store, None, Some(database)),
+    }
 }
 
 /// Forgets what Kiln made for `tree`: what is left is the user's. The caller holds the change
 /// lock.
 pub fn forget_tree(store: &mut StateStore, tree: &str) -> Result<(), String> {
+    crate::mcp_made::forget_worktree(store, tree)?;
     let mut every = all(store);
     if every.remove(tree).is_some() {
         save(store, &every)?;
@@ -261,7 +280,48 @@ pub fn forget(on: &str, name: Option<&str>) -> Result<(), String> {
     if every.len() != before {
         save(&mut store, &every)?;
     }
-    Ok(())
+    crate::mcp_made::forget_databases(&mut store, on, name)
+}
+
+/// Whether a project is a site of plain files, which can't use a database: nothing in it is
+/// code that runs on a server, nor settings for any. Of any other project without a database in
+/// its `.env` nobody knows: its own code may name one.
+#[must_use]
+pub fn is_static(project: &Path) -> bool {
+    fn plain(dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return false;
+        };
+        for entry in entries {
+            let (Ok(kind), path) = (match entry {
+                Ok(e) => (e.file_type(), e.path()),
+                Err(_) => return false,
+            }) else {
+                return false;
+            };
+            let name = path
+                .file_name()
+                .map(|n| n.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            let ok = if name == ".git" {
+                true
+            } else if kind.is_dir() {
+                plain(&path)
+            } else {
+                !(kind.is_symlink()
+                    || name.starts_with(".env")
+                    || path
+                        .extension()
+                        .is_some_and(|x| x.eq_ignore_ascii_case("php"))
+                    || matches!(name.as_str(), "package.json" | "composer.json" | "artisan"))
+            };
+            if !ok {
+                return false;
+            }
+        }
+        true
+    }
+    plain(project)
 }
 
 /// Kiln has replaced a database itself (a rollback drops it and makes it again): what was marked
@@ -284,10 +344,9 @@ pub fn replaced(on: &str, name: &str, old: Option<&str>) -> Result<(), String> {
         }
     }
     if any {
-        save(&mut store, &every)
-    } else {
-        Ok(())
+        save(&mut store, &every)?;
     }
+    crate::mcp_made::replaced(&mut store, on, old, new.as_deref())
 }
 
 /// The database a project uses, from its `.env`'s text, if Kiln can make another beside it.
@@ -561,121 +620,321 @@ pub fn is_there(database: &Database) -> Result<bool, String> {
         .any(|(n, _)| *n == database.name))
 }
 
-/// The sites outside `tree` whose files name `database`, which is on a server. Of the server
-/// only the port counts: `localhost` and `127.0.0.1` are the same one.
+/// The sites outside `tree` whose files name `database`, which is on a server.
 ///
 /// # Errors
 /// The sites can't be read, so nobody knows.
 pub fn others_using(database: &Database, tree: &Path) -> Result<Vec<String>, String> {
+    let tree = folder_key(tree);
+    Ok(projects_using(database)?
+        .into_iter()
+        .filter(|(_, project)| folder_key(project) != tree)
+        .map(|(host, _)| host)
+        .collect())
+}
+
+/// Every site, with its folder, whose `.env` names `database`, which is on a server. Of the
+/// server only the port counts: `localhost` and `127.0.0.1` are the same one.
+///
+/// # Errors
+/// The sites can't be read, so nobody knows.
+pub fn projects_using(database: &Database) -> Result<Vec<(String, PathBuf)>, String> {
     let store = crate::web::open_store()?;
     let record = crate::service::record_of(&store, &database.on)?;
-    let tree = folder_key(tree);
     Ok(crate::web::resolved(&store)?
         .sites
-        .iter()
-        .filter(|s| s.alias_of.is_none() && folder_key(&s.project) != tree)
+        .into_iter()
+        .filter(|s| s.alias_of.is_none())
         .filter(|s| {
             named_in(&s.project)
                 .iter()
                 .any(|n| is_on(n, &record, &database.name))
         })
-        .map(|s| s.host.to_string())
+        .map(|s| (s.host.to_string(), s.project))
         .collect())
 }
 
-/// A database as a project's settings name it, and the port, where that is said.
+/// A database as a project's settings name it, as far as they can be read here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
-    pub name: String,
-    pub port: Port,
+    /// None: one nobody can tell, such as `${APP_NAME}`. It may be any.
+    pub name: Option<String>,
+    port: Port,
+    /// Whether it is an SQLite file, where that is known.
+    file: Option<bool>,
 }
 
 /// The port a project's settings give for a database.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Port {
+enum Port {
     Given(u16),
     /// None given: the engine's usual one.
     Usual,
-    /// One nobody can read here, such as `${PORT}`: it may be any.
+    /// One nobody can tell: it may be any.
     Unknown,
 }
 
 impl Port {
-    fn read(text: Option<String>) -> Self {
-        match text.filter(|p| !p.is_empty()) {
-            None => Self::Usual,
-            Some(p) => p.parse().map_or(Self::Unknown, Self::Given),
+    /// Whether it may be `port`, on a server whose engine usually has `usual`.
+    fn may_be(self, port: u16, usual: u16) -> bool {
+        match self {
+            Self::Given(p) => p == port,
+            Self::Usual => port == usual,
+            Self::Unknown => true,
         }
     }
 }
 
-/// The database in `mysql://user:password@host:3306/shop?options`; an SQLite file's URL gives its
-/// path.
-fn in_url(url: &str) -> Option<Named> {
-    let (_, rest) = url.split_once("://")?;
-    let rest = rest.split(['?', '#']).next()?;
-    let (authority, name) = rest.split_once('/')?;
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    let port = host.rsplit_once(':').map(|(_, p)| p.to_owned());
-    (!name.is_empty()).then(|| Named {
-        name: name.to_owned(),
-        port: Port::read(port),
-    })
+/// One of a project's settings.
+enum Setting {
+    Missing,
+    /// There, and taken from somewhere else: a variable, or code.
+    Elsewhere,
+    Is(String),
 }
 
-/// Every database the settings in `text` name, by any of the names Laravel, Bedrock, Symfony and
-/// `WordPress` have for it. `value` reads one.
-fn named_by(value: impl Fn(&str) -> Option<String>) -> Vec<Named> {
-    let value = |k: &str| value(k).filter(|v| !v.is_empty());
-    let mut all: Vec<Named> = ["DB_URL", "DATABASE_URL"]
-        .iter()
-        .filter_map(|k| in_url(&value(k)?))
-        .collect();
-    all.extend(value("DB_DATABASE").map(|name| Named {
-        name,
-        port: Port::read(value("DB_PORT")),
-    }));
-    // `WordPress` has the port in the host.
-    all.extend(value("DB_NAME").map(|name| {
-        Named {
-            name,
-            port: Port::read(
-                value("DB_HOST")
-                    .and_then(|h| h.rsplit_once(':').map(|(_, p)| p.to_owned()))
-                    .or_else(|| value("DB_PORT")),
-            ),
+impl Setting {
+    /// From a value as a dotenv file has it: `${NAME}` is another setting's.
+    fn in_env(value: Option<String>) -> Self {
+        match value {
+            None => Self::Missing,
+            Some(v) if v.is_empty() => Self::Missing,
+            Some(v) if v.contains('$') => Self::Elsewhere,
+            Some(v) => Self::Is(v),
         }
-    }));
-    all
+    }
+
+    fn port(&self) -> Option<Port> {
+        match self {
+            Self::Missing => None,
+            Self::Elsewhere => Some(Port::Unknown),
+            Self::Is(p) => Some(p.parse().map_or(Port::Unknown, Port::Given)),
+        }
+    }
 }
 
-/// Every database the files of `project` name: `.env`, `.env.local` and `wp-config.php`.
+/// What a file of settings says of databases, gathered: a URL's parts and the single keys fill
+/// each other's gaps, so every name counts with every port.
+#[derive(Default)]
+struct Said {
+    names: Vec<Option<String>>,
+    ports: Vec<Port>,
+    file: Option<bool>,
+    /// It uses a server, whether or not it names a database there.
+    server: bool,
+}
+
+impl Said {
+    /// `mysql://user:password@host:3306/shop?options`; an SQLite file's URL gives its path.
+    fn url(&mut self, url: &str) {
+        let Some((scheme, rest)) = url.split_once("://") else {
+            self.names.push(None);
+            self.ports.push(Port::Unknown);
+            return;
+        };
+        let file = scheme.starts_with("sqlite");
+        self.file = Some(file);
+        self.server |= !file;
+        let rest = rest.split(['?', '#']).next().unwrap_or_default();
+        let (authority, name) = rest.split_once('/').unwrap_or((rest, ""));
+        // `%` stands for another character.
+        if name.contains(['$', '%']) {
+            self.names.push(None);
+        } else if !name.is_empty() {
+            self.names.push(Some(name.to_owned()));
+        }
+        let host = authority.rsplit('@').next().unwrap_or_default();
+        self.host(host);
+    }
+
+    /// The port in `host:3306`, or a host nobody can tell.
+    fn host(&mut self, host: &str) {
+        if let Some((_, port)) = host.rsplit_once(':') {
+            self.ports
+                .push(port.parse().map_or(Port::Unknown, Port::Given));
+        } else if host.contains('$') {
+            self.ports.push(Port::Unknown);
+        }
+    }
+
+    fn all(mut self) -> Vec<Named> {
+        // Laravel's config has a name of its own for a server without one.
+        if self.names.is_empty() && self.server {
+            self.names.push(None);
+        }
+        if self.ports.is_empty() {
+            self.ports.push(Port::Usual);
+        }
+        let (ports, file) = (self.ports, self.file);
+        self.names
+            .into_iter()
+            .flat_map(|name| {
+                ports.iter().map(move |port| Named {
+                    name: name.clone(),
+                    port: *port,
+                    file,
+                })
+            })
+            .collect()
+    }
+}
+
+/// Every database the settings `read` gives name, by any of the names Laravel, Bedrock, Symfony
+/// and `WordPress` have for it.
+fn named_by(read: impl Fn(&str) -> Setting) -> Vec<Named> {
+    let mut said = Said::default();
+    match read("DB_CONNECTION") {
+        Setting::Is(c) if c == "sqlite" => said.file = Some(true),
+        Setting::Is(c) if matches!(c.as_str(), "mysql" | "mariadb" | "pgsql" | "sqlsrv") => {
+            said.file = Some(false);
+            // A URL names it, where there is one.
+            let url = |k| !matches!(read(k), Setting::Missing);
+            said.server = !url("DB_URL") && !url("DATABASE_URL");
+        }
+        _ => {}
+    }
+    said.ports.extend(read("DB_PORT").port());
+    for key in ["DB_DATABASE", "DB_NAME"] {
+        match read(key) {
+            Setting::Missing => {}
+            Setting::Elsewhere => said.names.push(None),
+            Setting::Is(name) => said.names.push(Some(name)),
+        }
+    }
+    // `WordPress` has the port in the host.
+    match read("DB_HOST") {
+        Setting::Missing => {}
+        Setting::Elsewhere => said.host("$"),
+        Setting::Is(host) => said.host(&host),
+    }
+    said.all()
+}
+
+/// The same for `DB_URL` and `DATABASE_URL`, of which only the parts that matter have to be
+/// readable, with the single keys filling their gaps.
+fn named_by_urls(value: impl Fn(&str) -> Option<String>) -> Vec<Named> {
+    let urls: Vec<String> = ["DB_URL", "DATABASE_URL"]
+        .iter()
+        .filter_map(|k| value(k).filter(|v| !v.is_empty()))
+        .collect();
+    if urls.is_empty() {
+        return Vec::new();
+    }
+    let mut said = Said::default();
+    for url in urls {
+        said.url(&url);
+    }
+    match Setting::in_env(value("DB_DATABASE")) {
+        Setting::Missing => {}
+        Setting::Elsewhere => said.names.push(None),
+        Setting::Is(name) => said.names.push(Some(name)),
+    }
+    said.ports.extend(Setting::in_env(value("DB_PORT")).port());
+    said.all()
+}
+
+/// A project's file as text: None when there is none.
+///
+/// # Errors
+/// There is one, and it can't be read as text.
+fn text_of(file: &Path) -> Result<Option<String>, ()> {
+    match std::fs::read(file) {
+        Ok(bytes) => String::from_utf8(bytes).map(Some).map_err(|_| ()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(_) => Err(()),
+    }
+}
+
+/// Every database the files of `project` name: `.env`, `.env.local` and `wp-config.php`. A file
+/// that is there and can't be read may name any.
 #[must_use]
 pub fn named_in(project: &Path) -> Vec<Named> {
-    let read = |file: &str| std::fs::read_to_string(project.join(file)).unwrap_or_default();
-    let (env, local, wordpress) = (read(".env"), read(".env.local"), read("wp-config.php"));
-    let mut all = named_by(|k| value_of(&env, k));
-    all.extend(named_by(|k| value_of(&local, k)));
-    all.extend(named_by(|k| {
-        kiln_platform::php_defines::value_of(&wordpress, k)
-    }));
+    let any = || {
+        vec![Named {
+            name: None,
+            port: Port::Unknown,
+            file: None,
+        }]
+    };
+    let mut all = Vec::new();
+    for file in [".env", ".env.local"] {
+        match text_of(&project.join(file)) {
+            Ok(None) => {}
+            Ok(Some(env)) => {
+                all.extend(named_by(|k| Setting::in_env(value_of(&env, k))));
+                all.extend(named_by_urls(|k| value_of(&env, k)));
+            }
+            Err(()) => all.extend(any()),
+        }
+    }
+    match text_of(&project.join("wp-config.php")) {
+        Ok(None) => {}
+        Ok(Some(config)) => all.extend(named_by(|k| {
+            match kiln_platform::php_defines::value_of(&config, k) {
+                Some(v) if v.is_empty() => Setting::Missing,
+                Some(v) => Setting::Is(v),
+                // Defined by code, such as `getenv()`.
+                None if config.contains(&format!("'{k}'"))
+                    || config.contains(&format!("\"{k}\"")) =>
+                {
+                    Setting::Elsewhere
+                }
+                None => Setting::Missing,
+            }
+        })),
+        Err(()) => all.extend(any()),
+    }
     all
 }
 
-/// Whether `named` is `database` on the server `record`. When the port can't be told, it is.
+impl Named {
+    /// Whether it may be `database` on a server at `port`, whose engine usually has `usual`.
+    fn may_be_on(&self, database: &str, port: u16, usual: u16) -> bool {
+        self.port.may_be(port, usual)
+            && match &self.name {
+                Some(name) => name.eq_ignore_ascii_case(database),
+                None => self.file != Some(true),
+            }
+    }
+}
+
+/// Whether `named` is `database` on the server `record`, or may be.
 fn is_on(named: &Named, record: &ServiceRecord, database: &str) -> bool {
     let usual = if record.kind == "postgres" {
         5432
     } else {
         3306
     };
-    let port = match named.port {
-        Port::Given(p) => Some(p),
-        Port::Usual => Some(usual),
-        Port::Unknown => None,
-    };
-    named.name.eq_ignore_ascii_case(database)
-        && port.is_none_or(|p| record.ports.values().any(|q| *q == p))
+    record
+        .ports
+        .values()
+        .any(|port| named.may_be_on(database, *port, usual))
+}
+
+/// Whether a project's files name the database that `to`, a connection of another app's, leads
+/// to, or may: what can't be told counts.
+#[must_use]
+pub fn names(project: &Path, to: &crate::app_databases::Connection) -> bool {
+    let named = named_in(project);
+    if to.driver != "sqlite" {
+        let usual = if to.driver == "pgsql" { 5432 } else { 3306 };
+        return named
+            .iter()
+            .any(|n| n.may_be_on(&to.database, to.port, usual));
+    }
+    let key = folder_key(Path::new(&to.database));
+    let used = [".env", ".env.local"].map(|f| {
+        let env = text_of(&project.join(f)).ok().flatten()?;
+        crate::init::sqlite_file(project, &env)
+    });
+    let is_it = |file: &Path| folder_key(file) == key;
+    // Laravel's own place for it, with nothing said.
+    is_it(&project.join("database").join("database.sqlite"))
+        || used.iter().flatten().any(|f| is_it(f))
+        || named.iter().any(|n| match &n.name {
+            Some(name) => is_it(&project.join(name)) || is_it(Path::new(name)),
+            None => n.file != Some(false),
+        })
 }
 
 #[cfg(test)]
@@ -757,8 +1016,10 @@ mod tests {
     #[test]
     fn a_site_uses_a_database_by_its_name_and_port_however_the_host_is_written() {
         let mysql = store().service("mysql-9.7").unwrap().unwrap();
+        let dir = tempfile::tempdir().unwrap();
         let names = |env: &str, database: &str| {
-            named_by(|k| value_of(env, k))
+            std::fs::write(dir.path().join(".env"), env).unwrap();
+            named_in(dir.path())
                 .iter()
                 .any(|n| is_on(n, &mysql, database))
         };
@@ -783,6 +1044,59 @@ mod tests {
         }
     }
 
+    /// What can't be read may name any database: it counts as naming the one asked about.
+    #[test]
+    fn settings_nobody_can_read_count_as_using_the_database() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("shop");
+        std::fs::create_dir(&project).unwrap();
+        let shop = crate::app_databases::Connection {
+            name: "mysql".into(),
+            default: true,
+            driver: "mysql".into(),
+            host: "127.0.0.1".into(),
+            port: 3307,
+            database: "shop".into(),
+            state: crate::app_databases::State::There,
+        };
+        let uses = |env: &[u8]| {
+            std::fs::write(project.join(".env"), env).unwrap();
+            names(&project, &shop)
+        };
+        for env in [
+            // Laravel takes what a URL leaves out from the other keys.
+            &b"DB_URL=mysql://root@127.0.0.1/shop\nDB_PORT=3307\n"[..],
+            b"DB_URL=mysql://root@127.0.0.1:3307\nDB_DATABASE=shop\n",
+            b"DB_CONNECTION=mysql\nDB_PORT=3307\nDB_DATABASE=${APP_NAME}\n",
+            b"DB_URL=${MYSQL_URL}\n",
+            // Named in its config, or by nothing: Laravel's own default.
+            b"DB_CONNECTION=mysql\nDB_PORT=3307\n",
+            b"# caf\xe9\nDB_PORT=3307\nDB_DATABASE=blog\n",
+        ] {
+            assert!(uses(env), "{}", String::from_utf8_lossy(env));
+        }
+        for env in [
+            &b"DB_PORT=3307\nDB_DATABASE=blog\n"[..],
+            b"DB_PORT=3306\nDB_DATABASE=${APP_NAME}\n",
+            b"DB_URL=mysql://root@127.0.0.1:3306/shop\n",
+            b"DB_CONNECTION=mysql\nDB_URL=mysql://root:${PW}@127.0.0.1:3307/blog\n",
+            b"APP_NAME=x\n",
+        ] {
+            assert!(!uses(env), "{}", String::from_utf8_lossy(env));
+        }
+        // There, and not readable at all.
+        std::fs::remove_file(project.join(".env")).unwrap();
+        assert!(!names(&project, &shop));
+        std::fs::create_dir(project.join(".env")).unwrap();
+        assert!(names(&project, &shop));
+        // WordPress's, taken from somewhere else.
+        std::fs::remove_dir(project.join(".env")).unwrap();
+        let config =
+            "<?php define('DB_NAME', getenv('WP_DB')); define('DB_HOST', 'localhost:3307');";
+        std::fs::write(project.join("wp-config.php"), config).unwrap();
+        assert!(names(&project, &shop));
+    }
+
     #[test]
     fn a_projects_databases_are_read_from_each_of_its_files() {
         let dir = tempfile::tempdir().unwrap();
@@ -793,7 +1107,11 @@ mod tests {
             "wp-config.php",
             "<?php define( 'DB_NAME', 'three' ); define('DB_HOST', 'x:1');",
         );
-        let names: Vec<String> = named_in(dir.path()).into_iter().map(|n| n.name).collect();
+        let mut names: Vec<_> = named_in(dir.path())
+            .into_iter()
+            .map(|n| n.name.unwrap())
+            .collect();
+        names.dedup();
         assert_eq!(names, ["one", "two", "three"]);
     }
 

@@ -2,8 +2,8 @@
 
 A worktree is a second checkout of your project, on another branch, in a folder beside it. Kiln
 makes one that works: with its own address, your settings, its packages and, if you want, its own
-database. Use it to review a colleague's branch without touching yours, or to let an AI assistant
-work without disturbing your site.
+database. Use it to review a colleague's branch without touching yours, or to let
+[an AI assistant](ai-assistants.md) work without disturbing your site.
 
 You need Git, and a project Kiln serves that is a Git repository.
 
