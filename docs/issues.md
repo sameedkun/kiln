@@ -1725,3 +1725,26 @@ commits and PRs.
 - **Effect:** `shop-x.test` beside `x.shop.test`, without the link's HTTPS and PHP version. Which of
   the two decided the `php` used in that folder depended on their names.
 - **Fix:** a parked folder that is a linked worktree is served by its link only.
+
+### I-140: the app promised an undo that doesn't exist (fixed)
+
+- **Found:** the design work of 2026-12-26.
+- **Cause:** "Unlink", "Unpark" and a proxy's "Remove" said "History can undo this". They change Kiln's own
+  records, which aren't journalled; only changes to the PC and to projects' files are.
+- **Effect:** the site was gone with its PHP version, HTTPS and other names, and History had nothing to undo.
+- **Fix:** the questions say what is forgotten and how to bring it back. The dev harness's sample History,
+  which had such entries too, now has only kinds Kiln writes.
+
+### I-141: a site's figures were said to be of the last 24 hours (fixed)
+
+- **Found:** the same work.
+- **Cause:** `kiln requests` counts requests and failures by hour for a day, but its median, slowest 5%,
+  failures and statuses are of the whole log. The page put them all under "the last 24 hours".
+- **Effect:** a failure of last week showed in red as today's.
+- **Fix:** the day's failures are the sum of the hourly ones, and the other figures say since when.
+
+### I-142: a port's change was said to reach the sites (fixed)
+
+- **Found:** the same work.
+- **Cause:** a service's Tools tab said "sites wired to it are updated". The command doesn't, and says so.
+- **Fix:** the tab says that they keep the old port until they are wired again.

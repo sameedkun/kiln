@@ -107,7 +107,7 @@ export function NotificationsPage() {
         )
       }
     >
-      <p className="m-0 max-w-[68ch] px-1 text-[13px] text-text-2">
+      <p className="m-0 mb-4 max-w-[68ch] px-1 text-[13px] text-text-2">
         Mail Mailpit caught, a dev process that failed, and a long job when it ends. Kiln keeps the newest 50; Windows shows each too unless it's turned off in Settings.
       </p>
       <ReadState read={read} what="the notifications" />

@@ -5,9 +5,9 @@ import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
 import type { DoctorReport, Finding, Site } from "./api";
 import { useChanges } from "./Change";
-import { byArea, fixWay, statusOf, statusWord } from "./HistoryDoctor";
+import { byArea, fixWay, statusOf, statusWord, worstFirst } from "./HistoryDoctor";
 
-export { fixWay };
+export { fixWay, worstFirst };
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
 
@@ -18,15 +18,6 @@ const areaTitles: Record<string, string> = {
   database: "Database",
   answer: "The site's answer",
 };
-
-/** Problems first, then notes, then what's fine; each group in the doctor's order. */
-export function worstFirst(findings: Finding[]): Finding[] {
-  const rank = { fail: 0, warn: 1, info: 2, ok: 3 } as const;
-  return findings
-    .map((f, i) => [f, i] as const)
-    .sort(([a, i], [b, j]) => rank[a.status] - rank[b.status] || i - j)
-    .map(([f]) => f);
-}
 
 // The site's own checks (ADR 0081 §8): `kiln doctor <site>`, each fix run through its preview
 // or a question first.

@@ -5,6 +5,7 @@ import { defineConfig } from "@playwright/test";
 // same Chromium engine as WebView2, already on Windows, so nothing is downloaded.
 export default defineConfig({
   testDir: "e2e",
+  fullyParallel: true,
   outputDir: "test-results",
   reporter: [["list"]],
   use: {

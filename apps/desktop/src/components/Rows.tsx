@@ -33,9 +33,14 @@ export function Row({ columns, children, actions }: { columns: string; children:
   );
 }
 
-/** What a list says when there is nothing in it. */
-export function Empty({ children }: { children: ReactNode }) {
-  return <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{children}</li>;
+/** What a list says when there is nothing in it, and the button that changes that. */
+export function Empty({ children, action }: { children: ReactNode; action?: ReactNode }) {
+  return (
+    <li className="flex items-center gap-4 border-b border-line px-1 py-4 text-[13px] text-text-2">
+      <span className="min-w-0 flex-1">{children}</span>
+      {action}
+    </li>
+  );
 }
 
 /** A row's name, with an optional quiet line under it (a path, a proxy target). */
@@ -52,6 +57,10 @@ export function RowName({ children, sub, before, mono }: { children: ReactNode; 
 }
 
 /** A quiet detail cell. */
-export function Detail({ children, mono, title }: { children: ReactNode; mono?: boolean; title?: string }) {
-  return <span title={title} className={`figures text-[12.5px] text-text-2 ${mono ? "font-mono text-xs" : ""}`}>{children}</span>;
+export function Detail({ children, mono, title, truncate }: { children: ReactNode; mono?: boolean; title?: string; truncate?: boolean }) {
+  return (
+    <span title={title} className={`figures text-[12.5px] text-text-2 ${mono ? "font-mono text-xs" : ""} ${truncate ? "min-w-0 truncate" : ""}`}>
+      {children}
+    </span>
+  );
 }
