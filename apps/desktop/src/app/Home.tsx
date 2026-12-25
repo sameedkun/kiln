@@ -1,17 +1,19 @@
-import { LockClosed12Regular, Open16Regular, Play16Filled, Stop16Filled } from "@fluentui/react-icons";
+import { LockClosed12Regular, Open16Regular, Play16Filled } from "@fluentui/react-icons";
 import { Button } from "../components/Button";
+import { FrameworkMark } from "../components/FrameworkMark";
 import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
 import { Detail, Empty, Row, RowName, Section } from "../components/Rows";
-import { Status, type StatusState } from "../components/Status";
-import { Tag } from "../components/Tag";
+import { Dot, type StatusState } from "../components/Status";
 import { isDevProcess, type HistoryList, type Instance, type ServicesList, type SetupStatus, type SitesList } from "./api";
 import { useChanges } from "./Change";
+import { dayOf, OperationText, undoable } from "./HistoryDoctor";
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { framework, frameworkId, projectSites } from "./SitesPage";
 
-const siteCols = "minmax(180px,1.3fr) 110px minmax(160px,1.4fr) 40px";
-const serviceCols = "minmax(160px,1.2fr) 90px minmax(120px,1.3fr) 170px";
+/** How many sites Home lists; the rest are a click away. */
+const SITES = 6;
 
 export function serviceState(i: Instance): StatusState {
   if (i.running) return "running";
@@ -32,8 +34,12 @@ export function mainPort(i: Instance): number | undefined {
  * run's point 1). */
 export function WebStopped() {
   const setup = useRead<SetupStatus>("setup.status");
+  return <WebNotice web={setup.data?.web} />;
+}
+
+function WebNotice({ web }: { web?: SetupStatus["web"] }) {
   const { run } = useChanges();
-  if (!setup.data?.web.installed || setup.data.web.running) return null;
+  if (!web?.installed || web.running) return null;
   return (
     <Notice
       tone="attention"
@@ -49,136 +55,211 @@ export function WebStopped() {
   );
 }
 
-const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+const count = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
-// Home, from Kiln's own answers: what needs the user first, then sites, services and the
-// latest changes (ADR 0051 §4, ADR 0054 §5).
-export function Home({ go }: { go: (page: string) => void }) {
+/**
+ * Home's sentence when nothing needs the user (ADR 0051 §4): what runs, and what the user has
+ * stopped. Null while something that should run doesn't, or before it is known.
+ */
+export function wellText(web: SetupStatus["web"] | undefined, instances: Instance[] | undefined): { title: string; rest: string } | null {
+  if (!web?.running || !instances || instances.some((i) => i.enabled && !i.running)) return null;
+  const running = instances.filter((i) => i.running);
+  const services = running.filter((i) => !isDevProcess(i)).length;
+  const processes = running.length - services;
+  const stopped = instances.filter((i) => !i.running && !isDevProcess(i));
+  const parts = ["The web server", ...(services ? [count(services, "service")] : []), ...(processes ? [count(processes, "dev process", "dev processes")] : [])];
+  const list = parts.length > 1 ? `${parts.slice(0, -1).join(", ")} and ${parts.at(-1)}` : parts[0];
+  const off = stopped.length === 0 ? "" : stopped.length === 1 ? ` You stopped ${stopped[0].name}.` : ` You stopped ${stopped.length} services.`;
+  return { title: stopped.length ? "Everything you left on is running" : "Everything's running", rest: `${list}.${off}` };
+}
+
+// Home, from Kiln's own answers: one sentence about what matters with its action, then a way to
+// the sites, the services' state, and the latest changes (ADR 0051 §4, ADR 0103). The Sites and
+// Services pages have the rest; Home doesn't repeat them.
+export function Home({ go, setUp }: { go: (page: string) => void; setUp: () => void }) {
   const sites = useRead<SitesList>("sites.list");
   const services = useRead<ServicesList>("services.list");
   const history = useRead<HistoryList>("history.list");
+  const setup = useRead<SetupStatus>("setup.status").data;
   const { run, confirm, open } = useChanges();
   const all = services.data?.instances ?? [];
-  // Any that should run and doesn't is news; the list and its count are services only, a
-  // site's processes being on its page (ADR 0092 §4).
+  // Any that should run and doesn't is news; the list is services only, a site's processes
+  // being on its page (ADR 0092 §4).
   const down = all.filter((i) => i.enabled && !i.running);
+  const failing = down.find((d) => d.failing);
   const instances = all.filter((i) => !isDevProcess(i));
-  const listed = sites.data?.sites.filter((s) => s.source !== "alias" && !s.tool) ?? [];
-  // phpMyAdmin and Adminer are listed with the proxies, not as projects (ADR 0043).
-  const tools = sites.data?.sites.filter((s) => s.tool) ?? [];
+  const listed = projectSites(sites.data?.sites ?? []);
+  const well = wellText(setup?.web, services.data?.instances);
 
   return (
     <Page title="Home">
-      <WebStopped />
-      {down.length > 0 && (
+      {setup && !setup.ready && !(setup.web.installed && setup.php.versions.length > 0) ? (
         <Notice
           tone="attention"
-          title={down.length === 1 ? `${down[0].name} isn't running` : `${down.length} services aren't running`}
+          title="Kiln isn't set up yet"
           actions={
-            <Button variant="ink" icon={<Play16Filled />} onClick={() => run(["service", "start", ...down.map((d) => d.name)], `Started ${down.map((d) => d.name).join(", ")}.`)}>
-              {down.length === 1 ? `Start ${down[0].name}` : "Start them"}
+            <Button variant="ink" onClick={setUp}>
+              Set it up…
             </Button>
           }
         >
-          {down.map((d) => d.name).join(", ")} should be running but {down.length === 1 ? "doesn't" : "don't"} answer.{down.some((d) => d.failing) ? " One that keeps crashing says why in its log (Logs)." : ""}
+          It needs its web server and PHP before it can serve a site.
+        </Notice>
+      ) : (
+        <WebNotice web={setup?.web} />
+      )}
+      {down.length > 0 && (
+        <Notice
+          tone="attention"
+          title={down.length === 1 ? `${down[0].name} ${failing ? "keeps crashing" : "isn't running"}` : `${down.length} programs that should run don't`}
+          actions={
+            <>
+              {failing && <Button onClick={() => go(`logs:service:${failing.name}`)}>See its log</Button>}
+              <Button variant="ink" icon={<Play16Filled />} onClick={() => run(["service", "start", ...down.map((d) => d.name)], `Started ${down.map((d) => d.name).join(", ")}.`)}>
+                {down.length === 1 ? "Start it" : "Start them"}
+              </Button>
+            </>
+          }
+        >
+          {down.length === 1
+            ? failing
+              ? "Kiln starts it again each time. Its log says why it stops."
+              : "It should be running, but doesn't answer."
+            : `${down.map((d) => d.name).join(", ")}.${failing ? ` ${failing.name} keeps crashing: its log says why.` : ""}`}
         </Notice>
       )}
+      {well && (
+        <p role="status" className="m-0 mb-6 mt-1 flex flex-wrap items-baseline gap-x-2.5 px-1 text-sm">
+          <span className="font-semibold">
+            <span className="mr-2.5 inline-flex -translate-y-px">
+              <Dot state="running" />
+            </span>
+            {well.title}
+          </span>
+          <span className="text-[13px] text-text-2">{well.rest}</span>
+        </p>
+      )}
 
-      <Section title="Sites" meta={sites.data ? `${count(listed.length, "site", "sites")} · ${count(sites.data.proxies.length, "proxy", "proxies")}${tools.length > 0 ? ` · ${count(tools.length, "tool", "tools")}` : ""}` : undefined}>
+      <Section
+        title="Sites"
+        action={
+          listed.length > 0 && (
+            <Button variant="quiet" size="sm" onClick={() => go("sites")}>
+              {listed.length > SITES ? `All ${listed.length} sites` : "All sites"}
+            </Button>
+          )
+        }
+      >
         <ReadState as="li" read={sites} what="your sites" />
-        {sites.data && listed.length + tools.length + sites.data.proxies.length === 0 && (
-          <Empty>
-            No sites yet. In a terminal, <code className="font-mono text-xs">kiln link</code> in a project folder, or{" "}
-            <code className="font-mono text-xs">kiln park</code> in a folder of projects. Adding sites here comes with the Sites page.
+        {sites.data && listed.length === 0 && (
+          <Empty
+            action={
+              <Button size="sm" onClick={() => go("sites")}>
+                Add a site…
+              </Button>
+            }
+          >
+            No sites yet: a project you have, a folder of them, or a new one.
           </Empty>
         )}
-        {listed.map((s) => (
-          <Row key={s.host} columns={siteCols} actions={<Button variant="quiet" aria-label={`Open ${s.host}`} icon={<Open16Regular />} onClick={() => open(s.host)} />}>
-            <RowName before={<LockClosed12Regular aria-label={s.secure ? "HTTPS" : undefined} aria-hidden={s.secure ? undefined : true} className={`shrink-0 text-text-3 ${s.secure ? "" : "invisible"}`} />} sub={s.document_root} mono>
+        {listed.slice(0, SITES).map((s) => (
+          <Row key={s.host} columns="minmax(150px,1.3fr) minmax(110px,1fr) 32px" actions={<Button variant="quiet" aria-label={`Open ${s.host}`} title={s.url} icon={<Open16Regular />} onClick={() => open(s.host)} />}>
+            <RowName
+              before={
+                <>
+                  <LockClosed12Regular aria-label={s.secure ? "HTTPS" : undefined} aria-hidden={s.secure ? undefined : true} className={`shrink-0 text-text-3 ${s.secure ? "" : "invisible"}`} />
+                  <FrameworkMark framework={frameworkId(s)} label={framework(s)} />
+                </>
+              }
+            >
               <button type="button" className="hover:underline" onClick={() => go(`site:${s.host}`)}>
                 {s.host}
               </button>
             </RowName>
-            <Detail>
-              <Tag>{s.driver}</Tag>
-            </Detail>
-            <Detail>{s.php?.version ? `PHP ${s.php.version}` : s.php ? "PHP: none installed" : "static"}</Detail>
-          </Row>
-        ))}
-        {tools.map((s) => (
-          <Row key={s.host} columns={siteCols} actions={<Button variant="quiet" aria-label={`Open ${s.host}`} icon={<Open16Regular />} onClick={() => open(s.host)} />}>
-            <RowName before={<LockClosed12Regular aria-label={s.secure ? "HTTPS" : undefined} aria-hidden={s.secure ? undefined : true} className={`shrink-0 text-text-3 ${s.secure ? "" : "invisible"}`} />} sub={<span className="font-sans">{s.tool!.display}</span>} mono>
-              {s.host}
-            </RowName>
-            <Detail>
-              <Tag>tool</Tag>
-            </Detail>
-            <Detail>{s.in_hosts ? (s.php?.version ? `PHP ${s.php.version}` : "PHP: none installed") : "not found by name yet"}</Detail>
-          </Row>
-        ))}
-        {sites.data?.proxies.map((p) => (
-          <Row key={p.host} columns={siteCols} actions={<Button variant="quiet" aria-label={`Open ${p.host}`} icon={<Open16Regular />} onClick={() => open(p.host)} />}>
-            <RowName before={<LockClosed12Regular aria-label={p.url.startsWith("https") ? "HTTPS" : undefined} aria-hidden={p.url.startsWith("https") ? undefined : true} className={`shrink-0 text-text-3 ${p.url.startsWith("https") ? "" : "invisible"}`} />} sub={p.target ? `→ ${p.target}` : undefined} mono>
-              {p.host}
-            </RowName>
-            <Detail>
-              <Tag>proxy</Tag>
-            </Detail>
-            <Detail>{p.in_hosts ? "" : "not found by name yet"}</Detail>
+            <Detail>{s.in_hosts ? framework(s) : <span className="text-warn">Browsers can't find it by name yet</span>}</Detail>
           </Row>
         ))}
       </Section>
 
-      <Section title="Services" meta={services.data ? `${instances.filter((i) => i.running).length} of ${instances.length} running` : undefined}>
+      <Section
+        title="Services"
+        meta={instances.length ? `${instances.filter((i) => i.running).length} of ${instances.length} running` : undefined}
+        action={
+          instances.length > 0 && (
+            <Button variant="quiet" size="sm" onClick={() => go("services")}>
+              All services
+            </Button>
+          )
+        }
+      >
         <ReadState as="li" read={services} what="your services" />
         {services.data && instances.length === 0 && (
-          <Empty>
-            No services yet. In a terminal, <code className="font-mono text-xs">kiln service add mysql</code> (see{" "}
-            <code className="font-mono text-xs">kiln service catalog</code>).
-          </Empty>
-        )}
-        {instances.map((i) => {
-          const state = serviceState(i);
-          const running = state === "running";
-          return (
-            <Row key={i.name} columns={serviceCols}>
-              <RowName>
-                {i.name} <span className="figures text-[12.5px] font-normal text-text-2">{i.version}</span>
-              </RowName>
-              <Detail mono>{mainPort(i) ? `:${mainPort(i)}` : ""}</Detail>
-              <Detail>{i.project ? `runs in ${i.project}` : i.kind}</Detail>
-              <span className="flex items-center justify-end gap-2">
-                <Status state={state} label={state === "attention" ? downLabel(i) : undefined} />
-                <Button
-                  variant="quiet"
-                  aria-label={`${running ? "Stop" : "Start"} ${i.name}`}
-                  icon={running ? <Stop16Filled /> : <Play16Filled />}
-                  onClick={() => run(["service", running ? "stop" : "start", i.name], `${running ? "Stopped" : "Started"} ${i.name}.`)}
-                />
-              </span>
-            </Row>
-          );
-        })}
-      </Section>
-
-      <Section title="Recent changes">
-        <ReadState as="li" read={history} what="what Kiln changed" />
-        {history.data && history.data.operations.length === 0 && <Empty>Kiln hasn't changed anything on this PC yet.</Empty>}
-        {history.data?.operations.slice(0, 4).map((op) => (
-          <Row
-            key={op.id}
-            columns="72px 1fr auto"
-            actions={
-              <Button variant="quiet" size="sm" onClick={() => confirm(`Undo #${op.id}?`, ["undo", String(op.id)], `Undid #${op.id}.`)}>
-                Undo
+          <Empty
+            action={
+              <Button size="sm" onClick={() => go("services")}>
+                Add a service…
               </Button>
             }
           >
-            <span className="figures text-xs text-text-3">{op.at_ms ? new Date(op.at_ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : `#${op.id}`}</span>
-            <span>{op.description}</span>
+            No services yet: a database, Redis, a mail catcher.
+          </Empty>
+        )}
+        {instances.length > 0 && (
+          <li className="flex flex-wrap gap-x-7 gap-y-2.5 border-b border-line px-1 py-3.5">
+            {instances.map((i) => {
+              const state = serviceState(i);
+              return (
+                <button key={i.name} type="button" className="group inline-flex items-center gap-2 text-sm font-semibold" onClick={() => go(`service:${i.name}`)}>
+                  <Dot state={state} />
+                  <span className="group-hover:underline">{i.name}</span>
+                  {/* The dot is never alone: what isn't running says so (ADR 0051 §4). */}
+                  {state === "running" ? (
+                    <span className="sr-only">Running</span>
+                  ) : (
+                    <span className={`text-[12.5px] font-normal ${state === "attention" ? "text-warn" : "text-text-2"}`}>{state === "attention" ? downLabel(i) : "Stopped"}</span>
+                  )}
+                </button>
+              );
+            })}
+          </li>
+        )}
+      </Section>
+
+      <Section
+        title="Recent changes"
+        action={
+          !!history.data?.operations.length && (
+            <Button variant="quiet" size="sm" onClick={() => go("history")}>
+              History
+            </Button>
+          )
+        }
+      >
+        <ReadState as="li" read={history} what="what Kiln changed" />
+        {history.data && history.data.operations.length === 0 && <Empty>Kiln hasn't changed any settings on this PC yet.</Empty>}
+        {history.data?.operations.slice(0, 3).map((op) => (
+          <Row
+            key={op.id}
+            columns="84px minmax(0,1fr) 56px"
+            actions={
+              undoable(op) && (
+                <Button variant="quiet" size="sm" aria-label={`Undo #${op.id}`} onClick={() => confirm(`Undo #${op.id}?`, ["undo", String(op.id)], `Undid #${op.id}.`)}>
+                  Undo
+                </Button>
+              )
+            }
+          >
+            <span className="figures text-xs text-text-3">{when(op.at_ms)}</span>
+            <OperationText op={op} />
           </Row>
         ))}
       </Section>
     </Page>
   );
+}
+
+/** Today's changes by the clock, older ones by their day. */
+function when(at: number | null): string {
+  const day = dayOf(at);
+  return at !== null && day === "Today" ? new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : day;
 }

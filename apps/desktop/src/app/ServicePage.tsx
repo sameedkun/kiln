@@ -2,6 +2,7 @@ import { ArrowDownload16Regular, Camera16Regular, ArrowLeft16Regular, Delete16Re
 import { useState } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
+import { Notice } from "../components/Notice";
 import { Page } from "../components/Page";
 import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Select } from "../components/Select";
@@ -13,7 +14,7 @@ import { type Instance, type LogSources, type ServiceSnapshotsList, type Service
 import { useChanges } from "./Change";
 import { ConfigEditor } from "./ConfigEditor";
 import { downLabel, mainPort, serviceState } from "./Home";
-import { fewNames, useRead } from "./hooks";
+import { useRead } from "./hooks";
 import { LogPanel } from "./LogsPage";
 import { ReadState } from "./ReadState";
 import { databaseName, DumpDialog, JobDialog, PortsDialog, RemoveDialog, RestoreDialog, WireDialog } from "./ServicesPage";
@@ -100,17 +101,6 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
               Open {i.web}
             </Button>
           )}
-          {update?.newer && (
-            <Button variant="ink" onClick={() => confirm(`Update ${i.name}?`, ["service", "update", i.name], `${i.name} runs ${update.newer} now.`)}>
-              Update to {update.newer}…
-            </Button>
-          )}
-          {update?.previous && !update.newer && (
-            <Button onClick={() => confirm(`Put ${i.name} back on ${update.previous}?`, ["service", "rollback", i.name], `${i.name} runs ${update.previous} again.`)}>
-              Back to {update.previous}…
-            </Button>
-          )}
-          {["mysql", "mariadb", "postgres"].includes(i.kind) && !i.external && <Button onClick={() => setEditing(true)}>Edit settings…</Button>}
           {/* A server Kiln doesn't run is never started or stopped by it (ADR 0091). */}
           {!i.external && (
             <Button
@@ -123,6 +113,19 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
         </>
       }
     >
+      {update?.newer && (
+        <Notice
+          tone="attention"
+          title={`${update.newer} is out`}
+          actions={
+            <Button variant="ink" onClick={() => confirm(`Update ${i.name}?`, ["service", "update", i.name], `${i.name} runs ${update.newer} now.`)}>
+              Update…
+            </Button>
+          }
+        >
+          {i.name} runs {i.version}. Its data stays{i.databases ? ", and its databases are snapshotted first" : ""}.
+        </Notice>
+      )}
       {editing && <ConfigEditor target={`service:${i.name}`} onClose={() => setEditing(false)} />}
       <Tabs tabs={tabs} current={tabs.some((t) => t.id === tab) ? tab : "overview"} onSelect={setTab}>
         {tab === "databases" && hasDatabases ? (
@@ -134,7 +137,7 @@ export function ServicePage({ name, go }: { name: string; go: (page: string) => 
         ) : tab === "env" ? (
           <ServiceEnv instance={i} />
         ) : tab === "tools" ? (
-          <ServiceTools instance={i} hosts={(sites.data?.sites ?? []).map((s) => s.host)} pgadmin={services.data?.instances.find((x) => x.kind === "pgadmin")} onOpen={setOpen} />
+          <ServiceTools instance={i} hosts={(sites.data?.sites ?? []).map((s) => s.host)} pgadmin={services.data?.instances.find((x) => x.kind === "pgadmin")} previous={update?.newer ? null : update?.previous} onEdit={() => setEditing(true)} onOpen={setOpen} />
         ) : (
           <ServiceOverview instance={i} go={go} />
         )}
@@ -175,10 +178,12 @@ export function signIn(env: [string, string][]): [string, string][] {
   return user && secret ? [["Console sign-in", `${user} / ${secret}`]] : [];
 }
 
+/** Facts that are words, not something to copy. */
+const plain = new Set(["Kind", "Starts"]);
+
 function ServiceOverview({ instance: i, go }: { instance: Instance; go: (page: string) => void }) {
   const facts: [string, string][] = [
     ["Kind", i.kind],
-    ["Version", i.version],
     ...Object.entries(i.ports).map(([role, port]): [string, string] => [`Port (${role})`, `127.0.0.1:${port}`]),
     ...(i.project ? [["Runs in", i.project] as [string, string]] : []),
     ["Starts", i.enabled ? "with Kiln's services" : "only when started"],
@@ -191,13 +196,13 @@ function ServiceOverview({ instance: i, go }: { instance: Instance; go: (page: s
         {facts.map(([label, value]) => (
           <Row key={label} columns="180px minmax(0,1fr)">
             <span className="text-[13px] text-text-2">{label}</span>
-            <span className="truncate font-mono text-xs" title={value}>
+            <span className={`truncate ${plain.has(label) ? "text-[13px]" : "font-mono text-xs"}`} title={value}>
               {value}
             </span>
           </Row>
         ))}
       </Section>
-      <Section title="Sites that use it" meta={i.used_by.length ? fewNames(i.used_by) : undefined}>
+      <Section title="Sites that use it">
         {i.used_by.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">{i.project ? "It runs for its project." : "No site's .env points at it yet. Tools has \"Wire a site to it\"."}</li>}
         {i.used_by.map((host) => (
           <Row key={host} columns="minmax(0,1fr)">
@@ -423,8 +428,23 @@ function ServiceEnv({ instance: i }: { instance: Instance }) {
   );
 }
 
-function ServiceTools({ instance: i, hosts, pgadmin, onOpen }: { instance: Instance; hosts: string[]; pgadmin?: Instance; onOpen: (o: Open) => void }) {
-  const { run, open: visit } = useChanges();
+function ServiceTools({
+  instance: i,
+  hosts,
+  pgadmin,
+  previous,
+  onEdit,
+  onOpen,
+}: {
+  instance: Instance;
+  hosts: string[];
+  pgadmin?: Instance;
+  /** The version before its last update, to go back to. */
+  previous?: string | null;
+  onEdit: () => void;
+  onOpen: (o: Open) => void;
+}) {
+  const { run, open: visit, confirm } = useChanges();
   const tool = (name: string) => hosts.find((h) => h.startsWith(`${name}.`));
   const browsers = i.databases && i.kind !== "mongodb" ? (i.kind === "postgres" ? [["adminer", "Adminer"]] : [["pma", "phpMyAdmin"], ["adminer", "Adminer"]]) : [];
   const item = (title: string, detail: string, action: string, onClick: () => void, danger = false) => (
@@ -438,7 +458,8 @@ function ServiceTools({ instance: i, hosts, pgadmin, onOpen }: { instance: Insta
   return (
     <Section title="Tools">
       {!i.project && item("Wire a site to it", "Points a site's .env at it; shows the old and new values first.", "Choose a site…", () => onOpen("wire"))}
-      {Object.keys(i.ports).length > 0 && item("Change a port", "Moves it to another port; sites wired to it are updated.", "Change…", () => onOpen("ports"))}
+      {Object.keys(i.ports).length > 0 && item("Change a port", "Moves it to another port. Sites wired to it keep the old one until you wire them again.", "Change…", () => onOpen("ports"))}
+      {["mysql", "mariadb", "postgres"].includes(i.kind) && !i.external && item("Edit its settings", "Its own configuration file, checked before it's saved.", "Edit…", onEdit)}
       {i.databases && i.kind !== "mongodb" && item("Dump", "Every database, or one, to a .sql file with its own tool.", "Dump…", () => onOpen("dump"))}
       {i.databases && i.kind !== "mongodb" && item("Restore", "Loads a .sql file into it.", "Restore…", () => onOpen("restore"))}
       {browsers.map(([site, label]) => {
@@ -459,6 +480,7 @@ function ServiceTools({ instance: i, hosts, pgadmin, onOpen }: { instance: Insta
           pgadmin ? "Open pgAdmin" : "Add pgAdmin…",
           () => (pgadmin ? visit(pgadmin.web ?? "pgadmin.test") : onOpen("pgadmin")),
         )}
+      {previous && item("Undo the last update", `Puts it back on ${previous}.`, `Back to ${previous}…`, () => confirm(`Put ${i.name} back on ${previous}?`, ["service", "rollback", i.name], `${i.name} runs ${previous} again.`))}
       {item("Restart", "Stops it and starts it again.", "Restart", () => run(["service", "restart", i.name], `Restarted ${i.name}.`))}
       {item("Remove", "Removes it from Kiln; you choose whether its data stays.", "Remove…", () => onOpen("remove"), true)}
     </Section>

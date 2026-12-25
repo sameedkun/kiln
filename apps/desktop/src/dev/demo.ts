@@ -36,13 +36,13 @@ export const demoInstances = (instance: (name: string, kind: string, extra?: Par
 
 export const demoHistory = (now: number): Operation[] =>
   [
-    [21, 0.2, "service_add", `Run vite-shop for ${CODE}\\shop`],
+    [21, 0.2, "php.ini.extension", "PHP 8.5.1: imagick turned on"],
     [20, 0.4, "project.env.keys", `${CODE}\\shop\\.env: CACHE_STORE, SESSION_DRIVER, QUEUE_CONNECTION`],
-    [19, 2, "project.env.keys", `${CODE}\\api\\.env: DB_CONNECTION, DB_HOST, DB_PORT, DB_DATABASE, DB_USERNAME`],
-    [18, 3, "link", "Link api.test"],
+    [19, 2, "project.env.keys", `${CODE}\\api\\.env: DB_CONNECTION, DB_HOST, DB_PORT, DB_DATABASE and 2 more`],
+    [18, 3, "daemon.autostart", "Kiln's app (in the tray) starts at login (HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Run)"],
     [17, 26, "env.user_path.prepend", "C:\\Users\\you\\AppData\\Local\\Kiln\\bin\\shims first on your user PATH"],
     [16, 26.1, "nrpt_rule", "every .test name answered by Kiln (Windows name resolution policy)"],
-    [15, 26.2, "cert.trust", "trusted for your account: Kiln Local CA"],
+    [15, 26.2, "trust.ca.user", "trusted for your account: CN=Kiln Local Development CA"],
   ].map(([id, hours, kind, description]) => ({ id: Number(id), at_ms: now - Number(hours) * HOUR, state: "in effect", kind: String(kind), description: String(description) }));
 
 /** What `kiln env use` shows before it writes, for api.test and Redis. */
