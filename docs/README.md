@@ -121,6 +121,7 @@ working name). Start here.
 | [0103](adr/0103-the-app-finished.md) | The desktop app's design, finished: pages start with what they are opened for, Settings in tabs, the set-up in five steps, one form for loading and errors, the keyboard | accepted |
 | [0105](adr/0105-queries-per-request.md) | The queries of each request to a Laravel site, recorded when asked by workers of its own, with the line they came from and without their values; the project isn't changed | accepted |
 | [0106](adr/0106-php-version-files.md) | A site's PHP also comes from its `.php-version`, and from `composer.json` when the default doesn't meet it | accepted |
+| [0107](adr/0107-the-queue.md) | A Laravel site's queue, asked of the app itself: what waits, whether anything runs it, what failed; run again, or deleted after asking | accepted |
 
 ## Conventions
 

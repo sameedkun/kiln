@@ -44,7 +44,7 @@ Windows itself.
 | Requests: time, status, slowest | yes | `requests.rs` | yes | yes |
 | Queries of a request, where they came from, which repeat | yes, Laravel | `queries.rs`, `record.php` | yes | yes, in Pro |
 | Dumps | yes | `devprocs.rs` | yes | yes, in Pro |
-| Failed jobs and queue length | no | | yes | part |
+| Failed jobs and queue length | yes, for Laravel | `queue.rs`, `Queue.tsx` | yes | part |
 | **The product** | | | | |
 | Undo for changes to the PC | yes | `kiln-ops` | not described | not described |
 | Updates itself, signed | yes | `self_update.rs` | yes | ? |

@@ -23,6 +23,7 @@ import { WireDialog } from "./ServicesPage";
 import { LogPanel } from "./LogsPage";
 import { useRead } from "./hooks";
 import { SiteQueries } from "./Queries";
+import { SiteQueue } from "./Queue";
 import { ReadState } from "./ReadState";
 import { framework, frameworkId, unlinkText } from "./SitesPage";
 import { FrameworkMark } from "../components/FrameworkMark";
@@ -142,10 +143,10 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
           ...(site.driver === "laravel" ? [{ id: "queries", label: "Queries" }] : []),
           { id: "logs", label: "Logs" },
           { id: "dumps", label: "Dumps" },
+          ...(site.driver === "laravel" ? [{ id: "queue", label: "Queue" }] : []),
           { id: "env", label: ".env" },
           ...(site.php ? [{ id: "commands", label: "Commands" }] : []),
           { id: "check", label: "Check" },
-          ...(site.driver === "laravel" ? [{ id: "tinker", label: "Tinker" }] : []),
         ]}
         current={tab}
         onSelect={setTab}
@@ -154,14 +155,22 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
       {site.php && (
         <div hidden={tab !== "commands"}>
           <SiteCommands site={site} />
+          {site.driver === "laravel" && (
+            <section aria-labelledby="tinker" className="mt-8 border-t border-line pt-5">
+              <h2 id="tinker" className="m-0 mb-3 text-sm font-semibold">
+                Tinker
+              </h2>
+              <SiteTinker site={site} />
+            </section>
+          )}
         </div>
       )}
       {tab === "commands" ? null : tab === "check" ? (
         <SiteCheck site={site} />
       ) : tab === "queries" ? (
         <SiteQueries site={site} />
-      ) : tab === "tinker" ? (
-        <SiteTinker site={site} />
+      ) : tab === "queue" ? (
+        <SiteQueue site={site} onWorker={() => setTab("overview")} />
       ) : tab === "env" ? (
         <SiteEnv site={site} />
       ) : tab === "requests" ? (
@@ -961,7 +970,7 @@ function SiteTinker({ site }: { site: Site }) {
       />
       <div className="mt-2 flex items-center gap-3">
         <Button variant="ink" disabled={!code.trim() || busy} onClick={go}>
-          {busy ? "Running…" : "Run"}
+          {busy ? "Running…" : "Run the code"}
         </Button>
         <span className="text-xs text-text-3">Ctrl+Enter runs it, with php artisan tinker and the site's PHP. It runs in your app: changes it makes are real.</span>
       </div>

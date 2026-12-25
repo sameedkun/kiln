@@ -44,6 +44,7 @@ mod pool;
 mod project;
 mod proxy;
 mod queries;
+mod queue;
 mod requests;
 mod run;
 mod self_update;
@@ -184,6 +185,11 @@ enum Command {
         site: String,
         /// The PHP to run, e.g. `User::count()`.
         code: String,
+    },
+    /// A Laravel site's queue: how many jobs wait, and which failed (ADR 0107).
+    Queue {
+        #[command(subcommand)]
+        action: QueueAction,
     },
     /// Share a site through a Cloudflare quick tunnel: a public https://….trycloudflare.com
     /// address that reaches it while it's shared (ADR 0076). Anyone with the address can open it.
@@ -527,6 +533,34 @@ enum MigrateAction {
         keep_dumps: bool,
         /// Do not ask for confirmation.
         #[arg(long, short)]
+        yes: bool,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum QueueAction {
+    /// How many jobs wait, and the newest that failed; with an id, that one's whole error.
+    Show {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id.
+        id: Option<String>,
+    },
+    /// Put a failed job back on its queue, where a worker runs it again.
+    Retry {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id, or `all`.
+        id: String,
+    },
+    /// Delete a failed job. It can't be run again after.
+    Forget {
+        /// The site, e.g. shop.
+        site: String,
+        /// A failed job's id, or `all`.
+        id: String,
+        /// Don't ask.
+        #[arg(long)]
         yes: bool,
     },
 }
@@ -1403,6 +1437,8 @@ fn changes_state(command: &Command) -> bool {
                 ..
             }
             | Command::Tinker { .. }
+            // The app's own jobs, not Kiln's state.
+            | Command::Queue { .. }
             // A big database takes many minutes. It changes nothing of Kiln's state, and has a
             // lock of its own for each database it makes (ADR 0097).
             | Command::Migrate { .. }
@@ -1889,6 +1925,7 @@ fn is_site_tool(command: &Command) -> bool {
             | Command::Git { .. }
             | Command::Share { .. }
             | Command::Tinker { .. }
+            | Command::Queue { .. }
             | Command::Init { .. }
             | Command::Domain { .. }
             | Command::Run { .. }
@@ -1912,6 +1949,11 @@ fn run_site_tools(command: Command) -> Result<(), String> {
         Command::Git { action } => run_git(action),
         Command::Share { site, stop, lan } => share::run(&site, stop, lan),
         Command::Tinker { site, code } => tinker::run(&site, &code),
+        Command::Queue { action } => match action {
+            QueueAction::Show { site, id } => queue::show(&site, id.as_deref()),
+            QueueAction::Retry { site, id } => queue::retry(&site, &id),
+            QueueAction::Forget { site, id, yes } => queue::forget(&site, &id, yes),
+        },
         Command::Init {
             path,
             db,

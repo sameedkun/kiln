@@ -329,6 +329,7 @@ impl Daemon {
         "updates.check_now",
         "requests.get",
         "queries.get",
+        "queue.get",
         "services.databases",
         "git.branches",
         "services.snapshots",
@@ -849,6 +850,30 @@ impl Daemon {
         }
     }
 
+    /// `queue.get` ([ADR 0107]): a Laravel site's queue and its failed jobs, or with `job` one of
+    /// those in full. Only a site's name and an id reach the command line.
+    ///
+    /// [ADR 0107]: ../../../docs/adr/0107-the-queue.md
+    fn queue(&self, params: &Value) -> Result<Value, RpcError> {
+        let plain = |s: &str, dot: bool| {
+            !s.is_empty()
+                && !s.starts_with(['-', '.'])
+                && s.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || (dot && c == '.'))
+        };
+        let host = params["host"]
+            .as_str()
+            .ok_or_else(|| RpcError::kiln("params.host (a site) is missing"))?;
+        if !plain(host, true) {
+            return Err(RpcError::kiln(format!("{host:?} isn't a site's name")));
+        }
+        match params["job"].as_str() {
+            Some(id) if plain(id, false) => self.read(&["queue", "show", host, id]),
+            Some(id) => Err(RpcError::kiln(format!("{id:?} isn't a failed job's id"))),
+            None => self.read(&["queue", "show", host]),
+        }
+    }
+
     /// `git.branches` ([ADR 0075]): a site's branches and worktrees. Only a site's name
     /// reaches the command line.
     ///
@@ -1240,6 +1265,7 @@ impl Handler for Daemon {
             "logs.tail" => self.log_tail(params),
             "requests.get" => self.requests(params),
             "queries.get" => self.queries(params),
+            "queue.get" => self.queue(params),
             "services.logs" => self.service_logs(params),
             "services.databases" => self.service_databases(params),
             "services.snapshots" => {
