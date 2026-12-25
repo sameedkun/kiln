@@ -75,14 +75,29 @@ MAIL_PORT = "{port}"
     Expect 'Restarted postbox' (Kiln service restart postbox)
     $row = (Kiln service list) -split "`n" | Where-Object { $_ -like 'postbox *' }
     if ($row -notmatch 'running' -or $row -match 'not running') { throw "listed as: $row" }
-    # A file that is wrong: said, and the others start.
-    [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", 'name = 1')
-    Expect 'line 1' (Kiln service restart mailpit-1)
-    [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
-    $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
-    if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
-    $global:LASTEXITCODE = 0
-    Kiln service remove postbox --delete-data | Out-Null
+    try {
+        # A file that is wrong: what runs goes on, also when another service is started again.
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", 'name = 1')
+        $was = (Get-Process postbox).Id
+        Kiln service restart mailpit-1 | Out-Null
+        if ((Get-Process postbox).Id -ne $was) { throw 'another service''s restart touched it' }
+        # Started anew it is left out, with the reason, and the others run.
+        Kiln service stop postbox | Out-Null
+        $out = & $Kiln service start postbox 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $out -notmatch 'line 1' -or $out -notmatch 'not started: postbox') { throw "a file that can't be read: $out" }
+        $global:LASTEXITCODE = 0
+        $row = (Kiln service list) -split "`n" | Where-Object { $_ -like 'mailpit-1 *' }
+        if ($row -match 'not running') { throw "it stopped another: $row" }
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
+        Expect 'Running: postbox' (Kiln service start postbox)
+        $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        $global:LASTEXITCODE = 0
+    } finally {
+        # Left behind, it would fail the checks that count services.
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
+        Kiln service remove postbox --delete-data | Out-Null
+    }
     Expect 'Forgot postbox' (Kiln service undefine postbox --yes)
 }
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
