@@ -14,7 +14,10 @@ async function open(page: Page, at: string, scenario = "demo") {
   await page.evaluate(() => document.fonts.ready);
 }
 
-const pages: { at: string; tabs?: string[]; ready: string }[] = [{ at: "site:shop.test", tabs: ["Overview", "Requests"], ready: "mysql-9.7" }];
+const pages: { at: string; tabs?: string[]; ready: string }[] = [
+  { at: "site:shop.test", tabs: ["Overview", "Requests"], ready: "mysql-9.7" },
+  { at: "settings", tabs: ["General", "Sites", "Data", "AI assistants", "About"], ready: "Set up Kiln" },
+];
 
 for (const theme of ["light", "dark"] as const) {
   for (const { at, tabs, ready } of pages) {
@@ -31,6 +34,29 @@ for (const theme of ["light", "dark"] as const) {
     });
   }
 }
+
+test("the set-up: each step passes, and the keyboard can't leave it", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await page.goto(`${HARNESS}/dev.html?scenario=fresh`);
+  const setUp = page.getByRole("dialog", { name: "Welcome to Kiln" });
+  await expect(setUp).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByRole("heading", { name: "Welcome to Kiln" })).toBeFocused();
+  await expect(page.getByRole("button", { name: /^Install the web server/ })).toBeVisible();
+  // Every stop of Tab, twice round: the set-up's own controls and the window's buttons.
+  const outside = new Set<string>();
+  for (let i = 0; i < 30; i++) {
+    await page.keyboard.press("Tab");
+    const at = await page.evaluate(() => (document.activeElement?.closest('[role="dialog"], header') || document.activeElement === document.body ? null : document.activeElement?.outerHTML.slice(0, 120)));
+    if (at) outside.add(at);
+  }
+  expect([...outside]).toEqual([]);
+  for (const step of ["Web server and PHP", "HTTPS and names", "Projects", "Terminal and sign-in", "Ready"]) {
+    await page.getByRole("button", { name: new RegExp(`${step}$`) }).click();
+    const { violations, unexplained } = await scan(page);
+    expect(violations, step).toEqual([]);
+    expect(unexplained, step).toEqual([]);
+  }
+});
 
 test("nothing runs out of the smallest window", async ({ page }) => {
   // The window's own minimum (ADR 0051).

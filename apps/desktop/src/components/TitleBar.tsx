@@ -9,6 +9,7 @@ export function TitleBar({
   onMaximise,
   onClose,
 }: {
+  /** Left out while there is nowhere to go, such as during the set-up. */
   onGoTo?: () => void;
   onMinimise?: () => void;
   onMaximise?: () => void;
@@ -24,7 +25,7 @@ export function TitleBar({
       <button
         type="button"
         onClick={onGoTo}
-        className="mx-auto flex h-[30px] w-[min(420px,40%)] min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap rounded-control border border-line bg-hover pl-2.5 pr-2 text-left text-[13px] text-text-3 hover:border-line-strong"
+        className={`mx-auto flex h-[30px] w-[min(420px,40%)] min-w-0 items-center gap-2 overflow-hidden whitespace-nowrap rounded-control border border-line bg-hover pl-2.5 pr-2 text-left text-[13px] text-text-3 hover:border-line-strong ${onGoTo ? "" : "invisible"}`}
       >
         <Search16Regular aria-hidden="true" className="shrink-0" />
         <span className="truncate">Go to a site, service or command</span>

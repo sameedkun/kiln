@@ -26,7 +26,7 @@ import { KilnUpdateProvider, useKilnUpdate } from "./KilnUpdate";
 import { DoctorPage, HistoryPage } from "./HistoryDoctor";
 import { LogsPage } from "./LogsPage";
 import { MigratePage } from "./Migrate";
-import { Settings } from "./Pages";
+import { Settings, settingsTabs } from "./Pages";
 import { NodePage, PhpPage } from "./RuntimePages";
 import { ServicePage } from "./ServicePage";
 import { SitePage } from "./SitePage";
@@ -39,6 +39,8 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
   if (page.startsWith("service:")) return <ServicePage name={page.slice(8)} go={go} />;
   // A log chosen elsewhere, such as a site's queue worker: logs:<source>.
   if (page.startsWith("logs:")) return <LogsPage first={page.slice(5)} />;
+  // A tab of Settings: settings:<tab>.
+  if (page.startsWith("settings:")) return <Settings tab={page.slice(9)} setUp={setUp} go={go} />;
   switch (page) {
     case "home":
       return <Home go={go} />;
@@ -161,17 +163,19 @@ function Main() {
     { id: "notifications", label: "Notifications", icon: <Alert20Regular />, detail: unreadCount ? String(unreadCount) : undefined },
   ];
 
-  const entries = useEntries(sites.data, services.data, [...pages, { id: "settings", label: "Settings" }], setPage);
+  const entries = useEntries(sites.data, services.data, [...pages, { id: "settings", label: "Settings" }, ...settingsTabs.slice(1).map((t) => ({ id: `settings:${t.id}`, label: `Settings: ${t.label}` }))], setPage);
 
   return (
     <div className="backdrop relative grid h-screen w-screen grid-rows-[44px_1fr] overflow-hidden">
-      <TitleBar onGoTo={() => setGoingTo(true)} onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
-      <div className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
+      <TitleBar onGoTo={onboarding ? undefined : () => setGoingTo(true)} onMinimise={() => windowAction("minimise")} onMaximise={() => windowAction("maximise")} onClose={() => windowAction("close")} />
+      {/* Behind the set-up nothing can be focused or read; the window's own buttons stay. */}
+      <div inert={onboarding} className="grid min-h-0 grid-cols-[220px_1fr] gap-2 px-2 pb-2">
         <Sidebar
           items={pages}
           footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined }]}
-          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page}
-          onSelect={setPage}
+          current={page.startsWith("site:") ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
+          // Its "Update" leads to where the update is.
+          onSelect={(id) => setPage(id === "settings" && update?.update ? "settings:about" : id)}
           status={
             <>
               <Dot state={daemon === "running" ? "running" : daemon === "starting" ? "busy" : "failed"} />
@@ -187,7 +191,7 @@ function Main() {
           ) : (
             <span />
           )}
-          <Screen key={page} page={page} go={setPage} setUp={() => setOnboarding(true)} />
+          <Screen key={page.startsWith("settings:") ? "settings" : page} page={page} go={setPage} setUp={() => setOnboarding(true)} />
         </div>
       </div>
 

@@ -214,9 +214,8 @@ describe("Settings", () => {
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
     });
-    shell(<Settings setUp={() => {}} go={() => {}} />);
-    expect(await screen.findByText(/HTTP on 8080, HTTPS on 8443\. Kiln picks them/)).toBeTruthy();
-    expect(screen.getByText(".test")).toBeTruthy();
+    const went: string[] = [];
+    const { unmount } = shell(<Settings tab="about" setUp={() => {}} go={(page) => went.push(page)} />);
     expect(await screen.findByText("PHP 8.4.27 workers")).toBeTruthy();
     expect(screen.getByText("100.0 MB")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clear the download cache" })).toBeTruthy();
@@ -225,6 +224,14 @@ describe("Settings", () => {
     expect(screen.getByText(/runs from a build folder/)).toBeTruthy();
     expect(screen.queryByRole("button", { name: "Update to 0.2.0" })).toBeNull();
     expect(screen.getByRole("switch", { name: "Check GitHub for a new Kiln" })).toBeTruthy();
+    // Each tab is a page of its own, so links can lead to one.
+    await userEvent.click(screen.getByRole("tab", { name: "Sites" }));
+    expect(went).toEqual(["settings:sites"]);
+    unmount();
+
+    shell(<Settings tab="sites" setUp={() => {}} go={() => {}} />);
+    expect(await screen.findByText(/HTTP on 8080, HTTPS on 8443\. Kiln picks them/)).toBeTruthy();
+    expect(screen.getByText(".test")).toBeTruthy();
     expect((screen.getByRole("combobox", { name: "PHP workers" }) as HTMLSelectElement).value).toBe("4");
 
     await userEvent.click(screen.getByRole("button", { name: "Change…" }));
@@ -244,7 +251,7 @@ describe("Settings", () => {
     answers.login_item = () => "none";
     answers["settings.get"] = () => ({ tld: "test", http: { port: 80, auto: true }, https: { port: 443, auto: true }, php_workers: 4, mcp_access: "read", mcp_allow_changes: true });
     answers["jobs.start"] = () => ({ job: 1 });
-    shell(<Settings setUp={() => {}} go={() => {}} />);
+    shell(<Settings tab="assistants" setUp={() => {}} go={() => {}} />);
     const level = (await screen.findByRole("combobox", { name: "What assistants may do" })) as HTMLSelectElement;
     expect(level.value).toBe("read");
     expect(screen.getByText(/You also let assistants start, stop and restart services/)).toBeTruthy();
@@ -265,7 +272,7 @@ describe("Settings", () => {
     });
     answers.pick_folder = () => "F:\\Databases";
     answers["jobs.start"] = () => ({ job: 1 });
-    shell(<Settings setUp={() => {}} go={() => {}} />);
+    shell(<Settings tab="data" setUp={() => {}} go={() => {}} />);
     expect(await screen.findByText("E:\\KilnData")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Use Kiln's folder" })).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Choose…" }));

@@ -168,23 +168,26 @@ describe("first-run onboarding (ADR 0057)", async () => {
   const at = (id: string) => steps.findIndex((s) => s.id === id);
 
   it("walks every step on a fresh PC", () => {
-    expect(nextStep(fresh, at("welcome"))).toBe(at("web"));
-    expect(nextStep(fresh, at("web"))).toBe(at("php"));
+    expect(steps.map((s) => s.id)).toEqual(["server", "names", "projects", "windows", "done"]);
+    expect(nextStep(fresh, at("server"))).toBe(at("names"));
+    expect(nextStep(fresh, at("names"))).toBe(at("projects"));
   });
 
   it("skips what's already done", () => {
     const halfway = { ...fresh, web: { installed: true, running: true }, php: { versions: ["8.4.27"], default: "8.4.27" }, ca: { exists: true, trusted: true } };
     // Site names come next: Kiln answering every name, offered before any project (point 11).
-    expect(nextStep(halfway, at("welcome"))).toBe(at("names"));
-    expect(nextStep({ ...halfway, wildcard_dns: true }, at("welcome"))).toBe(at("projects"));
+    expect(nextStep(halfway, at("server"))).toBe(at("names"));
+    expect(nextStep({ ...halfway, wildcard_dns: true }, at("server"))).toBe(at("projects"));
     const finished = { ...halfway, wildcard_dns: true, hosts: { sites: 2, missing: [] }, shims_on_path: true, login_item: "app" as const };
-    expect(nextStep(finished, at("welcome"))).toBe(at("done"));
+    expect(nextStep(finished, at("server"))).toBe(at("done"));
+    // One of a step's two changes isn't the step.
+    expect(nextStep({ ...finished, login_item: "none" as const }, at("server"))).toBe(at("windows"));
   });
 
   it("doesn't count HTTPS done while Windows doesn't trust the CA", () => {
-    const https = steps[at("https")];
-    expect(https.done({ ...fresh, ca: { exists: true, trusted: false } })).toBe(false);
-    expect(https.done({ ...fresh, ca: { exists: true, trusted: true } })).toBe(true);
+    const names = steps[at("names")];
+    expect(names.done({ ...fresh, wildcard_dns: true, ca: { exists: true, trusted: false } })).toBe(false);
+    expect(names.done({ ...fresh, wildcard_dns: true, ca: { exists: true, trusted: true } })).toBe(true);
   });
 });
 
