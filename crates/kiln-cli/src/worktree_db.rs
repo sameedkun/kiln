@@ -747,9 +747,17 @@ impl Said {
         self.host(host);
     }
 
-    /// The port in `host:3306`, or a host nobody can tell.
+    /// The port in `host:3306` or `[::1]:3306`, or a host nobody can tell. An IPv6 address by
+    /// itself is all colons and has none.
     fn host(&mut self, host: &str) {
-        if let Some((_, port)) = host.rsplit_once(':') {
+        let port = match host.rsplit_once(']') {
+            Some((_, after)) => after.strip_prefix(':'),
+            None => host
+                .split_once(':')
+                .map(|(_, port)| port)
+                .filter(|_| host.parse::<std::net::Ipv6Addr>().is_err()),
+        };
+        if let Some(port) = port {
             self.ports
                 .push(port.parse().map_or(Port::Unknown, Port::Given));
         } else if host.contains('$') {
@@ -1045,6 +1053,32 @@ mod tests {
     }
 
     /// What can't be read may name any database: it counts as naming the one asked about.
+    /// `::1` has no port in it: read as port 1, a site there wasn't seen to use its database, and
+    /// `kiln test` could have run on it.
+    #[test]
+    fn an_ipv6_host_isnt_taken_for_a_port() {
+        let dir = tempfile::tempdir().unwrap();
+        let on = |env: &str, port: u16| {
+            std::fs::write(dir.path().join(".env"), env).unwrap();
+            named_in(dir.path())
+                .iter()
+                .any(|n| n.may_be_on("shop", port, 3306))
+        };
+        for host in ["::1", "[::1]", "0:0:0:0:0:0:0:1"] {
+            let env = format!("DB_CONNECTION=mysql\nDB_HOST={host}\nDB_DATABASE=shop\n");
+            assert!(on(&env, 3306), "{host}");
+            assert!(!on(&env, 3307), "{host}");
+            assert!(on(&format!("{env}DB_PORT=3307\n"), 3307), "{host}");
+        }
+        assert!(on("DB_HOST=[::1]:3307\nDB_NAME=shop\n", 3307));
+        assert!(!on("DB_HOST=[::1]:3307\nDB_NAME=shop\n", 3306));
+        assert!(on("DB_URL=mysql://root@[::1]/shop\n", 3306));
+        assert!(on("DB_URL=mysql://root@[::1]:3307/shop\n", 3307));
+        // A socket, and what nobody can read, may still be any.
+        assert!(on("DB_HOST=localhost:/tmp/x.sock\nDB_NAME=shop\n", 3307));
+        assert!(on("DB_HOST=${H}\nDB_NAME=shop\n", 3307));
+    }
+
     #[test]
     fn settings_nobody_can_read_count_as_using_the_database() {
         let dir = tempfile::tempdir().unwrap();

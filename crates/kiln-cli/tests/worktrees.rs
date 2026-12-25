@@ -333,13 +333,31 @@ fn two_names_of_a_project_cant_make_or_remove_one_worktree_at_once() {
     let folder = shop.folder();
     shop.kiln_ok(&["link", "store", "--path", folder.to_str().unwrap()]);
     let hook = folder.join(".git").join("hooks").join("post-checkout");
-    write(&hook, "#!/bin/sh\nsleep 3\n");
+    // The hook says when the first one is at work, and holds it there until it is told to go on.
+    let (at_work, go_on) = (shop.beside("at-work"), shop.beside("go-on"));
+    let slashes = |p: &std::path::Path| p.to_string_lossy().replace('\\', "/");
+    write(
+        &hook,
+        &format!(
+            "#!/bin/sh\ntouch '{}'\nn=0\nwhile [ ! -f '{}' ] && [ $n -lt 300 ]; do sleep 0.2; n=$((n+1)); done\n",
+            slashes(&at_work),
+            slashes(&go_on)
+        ),
+    );
     let first = shop.command(&ADD).spawn().unwrap();
-    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+    while !at_work.exists() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the first add never began"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
     let (ok, out) = shop.kiln(&["git", "worktree", "add", "store", "x", "--new"]);
     assert!(!ok && out.contains("another kiln"), "{out}");
     let (ok, out) = shop.kiln(&["git", "worktree", "remove", "store", "x"]);
     assert!(!ok && out.contains("another kiln"), "{out}");
+    write(&go_on, "");
     let first = first.wait_with_output().unwrap();
     assert!(first.status.success());
     assert!(shop.beside("shop-x").join("index.php").exists());
@@ -465,6 +483,14 @@ fn a_removal_cut_off_late_says_where_the_folder_is() {
     let again = ["git", "worktree", "add", "shop", "x"];
     let (ok, out) = shop.kiln(&again);
     assert!(!ok && out.contains(".shop-x.kiln-removing"), "{out}");
+    // Also when something, such as an editor, has made the worktree's folder again meanwhile.
+    write(&tree.join("cache.txt"), "x");
+    for command in [&again[..], &REMOVE] {
+        let (ok, out) = shop.kiln(command);
+        assert!(!ok && out.contains(".shop-x.kiln-removing"), "{out}");
+    }
+    assert!(tree.join("cache.txt").exists() && aside.join("index.php").exists());
+    std::fs::remove_dir_all(&tree).unwrap();
     let out = shop.kiln_ok(&REMOVE);
     assert!(out.contains(".shop-x.kiln-removing"), "{out}");
     assert!(!shop.kiln_ok(&["sites"]).contains("x.shop.test"));

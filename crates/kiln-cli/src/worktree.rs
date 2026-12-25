@@ -198,7 +198,7 @@ fn plan(o: &Add<'_>, main: String, project: PathBuf, cut_off: bool) -> Result<Pl
                 o.branch
             )
         } else {
-            format!("{} already exists", folder.display())
+            format!("{} already exists{}", folder.display(), set_aside(&folder))
         });
     }
     if aside_of(&folder).exists() {
@@ -702,8 +702,9 @@ fn theirs(at: &Path, made: &Made) -> Result<Vec<String>, String> {
 fn changes(at: &Path, ignored: bool) -> Result<Vec<(String, String)>, String> {
     if !at.join(".git").is_file() {
         return Err(format!(
-            "{} isn't a worktree any more: its .git file is gone",
-            at.display()
+            "{} isn't a worktree any more: its .git file is gone{}",
+            at.display(),
+            set_aside(at)
         ));
     }
     let mut args = vec!["status", "--porcelain", "-z"];
@@ -799,6 +800,19 @@ fn aside_of(tree: &Path) -> PathBuf {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     tree.with_file_name(format!(".{name}.kiln-removing"))
+}
+
+/// For an error about `tree`: where an earlier removal that was cut off left what was in it.
+fn set_aside(tree: &Path) -> String {
+    let aside = aside_of(tree);
+    if aside.exists() {
+        format!(
+            ". An earlier removal of it was cut off, and what was in it then is in {}",
+            aside.display()
+        )
+    } else {
+        String::new()
+    }
 }
 
 /// Moves a worktree out of its place, whole. Windows does that only when no program has
@@ -925,7 +939,7 @@ pub fn remove(site: &str, branch: &str, delete: bool) -> Result<(), String> {
 /// Git had forgotten it, the rest is done here, all but deleting the folder: it may have been
 /// used since, so it is only named.
 fn finish_cut_off(main: &str, tree: &Path, branch: &str) -> Result<(), String> {
-    let none = || format!("{main} has no worktree on {branch}");
+    let none = || format!("{main} has no worktree on {branch}{}", set_aside(tree));
     let aside = aside_of(tree);
     if tree.exists() || !aside.exists() {
         return Err(none());
