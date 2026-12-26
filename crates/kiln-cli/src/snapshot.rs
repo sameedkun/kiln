@@ -338,6 +338,12 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
     say!(
         "This replaces everything in {database} on {name} with the snapshot {file}. Kiln keeps a snapshot of it as it is now first."
     );
+    let (record, provider, dirs) = crate::dump::running(name)?;
+    if let Some(what) = crate::dump::rounds(&record, provider, &dirs, &database) {
+        say!(
+            "{database} has {what}. Snapshots hold those rounded, so they won't all come back as they are now."
+        );
+    }
     if !crate::out::confirm(&format!("Roll {database} back to {file}?")) {
         say!("Nothing was changed.");
         return Ok(());

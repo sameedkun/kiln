@@ -44,6 +44,14 @@ pub fn list(name: &str) -> Result<(), String> {
         .list_databases(&dirs, &record.ports)
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
     let users = crate::service::database_users(&record);
+    let unfinished = |db: &str| {
+        let server = kiln_services::copy::Endpoint {
+            provider,
+            dirs: &dirs,
+            ports: &record.ports,
+        };
+        crate::migrate::unfinished(&record, &server, &dirs, db)
+    };
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "databases": databases.iter().map(|(db, bytes)| serde_json::json!({
@@ -51,7 +59,7 @@ pub fn list(name: &str) -> Result<(), String> {
                 "bytes": bytes,
                 "used_by": users.get(db).cloned().unwrap_or_default(),
                 // A copy that never finished: the next one of its name replaces it (ADR 0097).
-                "unfinished": crate::migrate::unfinished(name, db),
+                "unfinished": unfinished(db),
             })).collect::<Vec<_>>(),
         }));
         return Ok(());
@@ -258,7 +266,75 @@ pub(crate) fn running(
         ));
     }
     let dirs = crate::service::dirs_of(&record)?;
+    on_its_port(&record, provider, &dirs)?;
     Ok((record, provider, dirs))
+}
+
+/// Refuses to go on when the program on an instance's port isn't that instance (I-181): a server of
+/// another tool that took the port while Kiln's was off has databases of its own under the same
+/// names, and the other way round for an attached one. Nobody there is for its client to say.
+fn on_its_port(
+    record: &kiln_state::ServiceRecord,
+    provider: &'static dyn kiln_services::ServiceProvider,
+    dirs: &kiln_services::InstanceDirs,
+) -> Result<(), String> {
+    let port = provider
+        .ports()
+        .first()
+        .and_then(|role| record.ports.get(role.role));
+    let Some((&port, holder)) =
+        port.and_then(|p| Some((p, crate::coexist::Listeners::now().holder(*p)?)))
+    else {
+        return Ok(());
+    };
+    let name = &record.name;
+    let kilns = crate::service::is_ours(&holder);
+    if record.version == crate::external::VERSION {
+        return if kilns {
+            Err(format!(
+                "port {port}, where {name} was, is one of Kiln's own services now: start {name} on another port and attach it again"
+            ))
+        } else {
+            Ok(())
+        };
+    }
+    // Its programs may be in a folder that is a link to another.
+    let from_its_folder = || {
+        let bin = std::fs::canonicalize(&dirs.bin).ok()?;
+        let image = std::fs::canonicalize(holder.image.as_ref()?).ok()?;
+        Some(image.starts_with(bin))
+    };
+    // PostgreSQL writes which process serves a data folder into it.
+    let on_its_data = || {
+        let text = std::fs::read_to_string(dirs.data.join("postmaster.pid")).ok()?;
+        Some(text.lines().next()?.trim().parse::<u32>().ok()? == holder.pid)
+    };
+    if kilns || from_its_folder() == Some(true) || on_its_data() == Some(true) {
+        return Ok(());
+    }
+    Err(format!(
+        "port {port} is {}'s, not {name}'s, so Kiln leaves it alone: stop that program and `kiln service start {name}`, or move {name} with `kiln service port`",
+        holder.image.as_ref().map_or_else(
+            || format!("PID {}", holder.pid),
+            |i| i.display().to_string()
+        )
+    ))
+}
+
+/// What a dump of `database` by the server's own tool doesn't keep as it is, for the user (I-180).
+/// None when there is nothing, or no way to tell.
+pub(crate) fn rounds(
+    record: &kiln_state::ServiceRecord,
+    provider: &'static dyn kiln_services::ServiceProvider,
+    dirs: &kiln_services::InstanceDirs,
+    database: &str,
+) -> Option<String> {
+    let server = kiln_services::copy::Endpoint {
+        provider,
+        dirs,
+        ports: &record.ports,
+    };
+    kiln_migrate::plan::rounded(&server.rounded(database).ok()?)
 }
 
 /// `kiln db dump <instance> [database] [--output <file>]`.
@@ -292,6 +368,9 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
         crate::uninstall::mb(size),
         provider.display_name()
     );
+    if let Some(what) = database.and_then(|d| rounds(&record, provider, &dirs, d)) {
+        say!("Note: {what} are rounded in it: that tool doesn't write more.");
+    }
     say!(
         "`kiln db restore {name} {}{}` loads it back.",
         output.display(),

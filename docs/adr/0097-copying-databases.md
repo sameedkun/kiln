@@ -94,3 +94,16 @@ goes wrong in practice:
   equal counts hide changed values.
 - **Piping the dump straight into the client.** Rejected: a dump that fails half way would
   already have made half a database, and nothing would be left to compare with.
+
+## Amended 2026-12-26: what a second review found
+
+1. **Two dumps that round alike.** §4 compares a dump of the source with one of the copy. Both write a `FLOAT` with
+   six digits, so a changed value looked the same (I-180). The source is asked which values its text doesn't
+   hold. They are named in the plan, and the copy isn't called verified.
+2. **Which server it is** (I-181). A name and a port aren't one. The program on the port of Kiln's instance has to
+   be Kiln's; the one on an attached server's port must not be. The two servers of a copy are asked who they
+   are, and Kiln stops when that is the same or can't be told. Attached servers' ports count as taken.
+3. **The note of an unfinished copy** (§5) holds the database's mark, as worktrees' databases have (ADR 0098). Only
+   the database with that mark is replaced (I-184). A note of 0.1.6 has none: Kiln can't tell, and refuses.
+4. **`NO_AUTO_CREATE_USER`** is left out for MySQL 8 and later only (I-182).
+5. What a copy changed (accounts, collations, that mode) is in its report, so the app shows it (I-186).

@@ -193,7 +193,7 @@ CREATE TRIGGER noted AFTER INSERT ON users FOR EACH ROW INSERT INTO log VALUES (
 ";
 
 /// Copies out of `image` into `to`, the last of Kiln's own servers of the `versions`.
-fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str) {
+fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], later: &[&str], to: &str) {
     let env = format!(
         "{}_ROOT_PASSWORD={PASSWORD}",
         if kind == "mysql" { "MYSQL" } else { "MARIADB" }
@@ -219,6 +219,17 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
         kiln.ok(&["service", "add", kind, "--version", version]);
     }
     kiln.attach(kind, &theirs);
+    if !later.is_empty() {
+        // The programs that logged in go on being used once there are newer ones (I-183).
+        for version in later {
+            kiln.ok(&["service", "add", kind, "--version", version]);
+        }
+        let there = kiln.ok(&["db", "list", "theirs"]);
+        assert!(there.contains("shop"), "{there}");
+        // And with both there, the one that can is found.
+        kiln.ok(&["service", "detach", "theirs"]);
+        kiln.attach(kind, &theirs);
+    }
     let out = kiln.ok(&["migrate", "databases", "theirs", to, "--yes"]);
     assert!(
         out.contains("shop: copied and verified: 2 table(s), 2 row(s)"),
@@ -234,18 +245,29 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
     // Its bytes are in it as they are.
     let dump = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
     assert!(dump.contains("日本 🔥") && dump.contains("noted"), "{dump}");
+    // MariaDB's trigger has the mode it was made under (I-182).
+    if kind == "mariadb" {
+        assert!(dump.contains("NO_AUTO_CREATE_USER"), "{dump}");
+    }
 }
 
 #[test]
 #[ignore = "needs Docker: see the top of this file"]
 fn a_mysql_container_is_copied_into_kilns_mysql() {
-    mysql_like("mysql", "mysql:8.4", "mysql", &["9.7"], "mysql-9.7");
+    mysql_like("mysql", "mysql:8.4", "mysql", &["9.7"], &[], "mysql-9.7");
 }
 
 #[test]
 #[ignore = "needs Docker: see the top of this file"]
 fn an_old_mysql_container_is_copied_with_the_tools_that_can_log_in_to_it() {
-    mysql_like("mysql", "mysql:5.7", "mysql", &["9.7", "8.4"], "mysql-8.4");
+    mysql_like(
+        "mysql",
+        "mysql:5.7",
+        "mysql",
+        &["8.4"],
+        &["9.7"],
+        "mysql-8.4",
+    );
 }
 
 #[test]
@@ -256,6 +278,7 @@ fn a_mariadb_container_is_copied_into_kilns_mariadb() {
         "mariadb:11.4",
         "mariadb",
         &["11.8"],
+        &[],
         "mariadb-11.8",
     );
 }

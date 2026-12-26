@@ -1898,3 +1898,49 @@ commits and PRs.
 - **Cause:** npm and pnpm keep a workspace's lock file and most packages in its root. Kiln looked in the app's
   own folder only, and took npm where the repository uses pnpm.
 - **Fix:** an app without a lock file of its own finds its workspace's.
+
+### I-180: a copy with rounded `FLOAT` values was called verified (fixed: it is said; the digits aren't kept)
+
+- **Found:** 2026-12-26, by a review, then tried: `10000.78` in a `FLOAT` is 10000.7802734375 at the source and
+  10000.7998046875 in the copy.
+- **Cause:** the server writes a `FLOAT` as text with six digits, and `mysqldump` takes that. Kiln compares two
+  dumps, which are rounded alike.
+- **Effect:** in 0.1.6 and before. Snapshots, dumps and worktrees' copies are such dumps too.
+- **Fix:** the source is asked which values its text doesn't hold. Those columns are named before copying, and
+  the copy isn't called verified. A snapshot and a dump say so, and so does the question before a rollback.
+
+### I-181: another server could be taken for Kiln's, or for the attached one (fixed)
+
+- **Found:** 2026-12-26, by a review, then in a test.
+- **Cause:** a server was known by its name and port alone. Another tool's server that is off gives its port up,
+  and `kiln service add` took it.
+- **Effect:** `kiln migrate databases` copied a server into itself: into the one it promised only to read. With
+  another program on the port of Kiln's server, `kiln db drop`, `restore` and `rollback` reached that one.
+- **Fix:** ADR 0097's amendment, point 2.
+
+### I-182: a copy into MariaDB lost the mode NO_AUTO_CREATE_USER (fixed before it was released)
+
+- **Effect:** a `GRANT` in a routine to an account that isn't there would have made one.
+- **Fix:** only MySQL 8 and later, which don't have it, get the dump without it, and it is said.
+
+### I-183: an attached MySQL 5.7 stopped working once a newer MySQL was added (fixed)
+
+- **Cause:** the client that logged in was only kept when it wasn't the newest one there.
+- **Fix:** it is always kept. For one attached before, the error says what to do.
+
+### I-184: the note of an unfinished copy could claim a database made since (fixed)
+
+- **Effect:** a copy that was cut off, its half removed by another tool, and a new database of that name: the
+  next copy called it "Kiln's own" and replaced it, after a snapshot.
+- **Fix:** the note says which database it is about.
+
+### I-185: a database that couldn't be made was dropped by its name (fixed)
+
+- **Effect:** when `CREATE DATABASE` failed, for example because somebody else had just made it, Kiln went on to
+  drop that name.
+- **Fix:** what Kiln didn't make, it doesn't drop.
+
+### I-186: the app didn't show what a copy had changed (fixed)
+
+- **Effect:** that views ran as another account, or that a collation was replaced, was only said in the terminal.
+- **Fix:** it is under each database in the result.

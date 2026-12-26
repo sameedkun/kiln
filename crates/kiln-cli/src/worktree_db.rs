@@ -533,6 +533,11 @@ pub fn make_on_server(
             ));
             crate::dump::copy_within(&server, &main.name, &owned.name, scratch)
                 .map_err(|e| format!("cannot copy {}: {e}", main.name))?;
+            if let Some(what) = kiln_migrate::plan::rounded(&facts.rounded) {
+                say!(
+                    "Note: {what} are rounded in the copy, as the server's dump tool writes them."
+                );
+            }
         }
     }
     say!(

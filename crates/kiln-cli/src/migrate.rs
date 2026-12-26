@@ -65,19 +65,62 @@ impl Side {
     }
 
     fn server(&self) -> Result<Server, String> {
-        self.endpoint()
-            .server()
-            .map_err(|e| format!("{} doesn't answer Kiln: {e}", self.name()))
+        self.endpoint().server().map_err(|e| {
+            format!(
+                "{} doesn't answer Kiln: {e}{}",
+                self.name(),
+                crate::external::login_hint(&e)
+            )
+        })
     }
+
+    /// What tells `database` from another one of that name.
+    fn mark(&self, database: &str) -> Option<String> {
+        mark_of(&self.record, &self.endpoint(), &self.dirs, database)
+    }
+}
+
+/// [`Endpoint::mark`], with the data folder where Kiln has it.
+fn mark_of(
+    record: &ServiceRecord,
+    server: &Endpoint<'_>,
+    dirs: &InstanceDirs,
+    database: &str,
+) -> Option<String> {
+    let data = (record.version != crate::external::VERSION).then_some(dirs.data.as_path());
+    server.mark(database, data)
+}
+
+/// Refuses a copy from a server to itself under two names (I-181): Kiln would write into the
+/// one it promised to leave alone, and find it "the same".
+fn apart(source: &Side, dest: &Side) -> Result<(), String> {
+    let identity = |side: &Side| {
+        side.endpoint().identity().map_err(|e| {
+            format!(
+                "Kiln can't tell which server {} is, so nothing is copied: {e}",
+                side.name()
+            )
+        })
+    };
+    if identity(source)? == identity(dest)? {
+        return Err(format!(
+            "{} and {} are the same server under two names: nothing to copy",
+            source.name(),
+            dest.name()
+        ));
+    }
+    Ok(())
 }
 
 /// The file that says Kiln started making a database as a copy and hasn't finished. It is
 /// locked for as long as that `kiln` runs, so another one can tell "being copied" from "left
-/// behind".
+/// behind". It holds the database's mark: one of that name made since is someone else's (I-184).
 struct Note {
     path: PathBuf,
-    /// Held for its lock.
+    /// Held for its lock, which also keeps it from being read by its path meanwhile.
     file: File,
+    /// The mark of the database this `kiln` made.
+    mark: Option<String>,
 }
 
 impl Note {
@@ -97,7 +140,30 @@ impl Note {
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
         file.try_lock()
             .map_err(|_| format!("another copy into {database} on {to} is running"))?;
-        Ok(Self { path, file })
+        Ok(Self {
+            path,
+            file,
+            mark: None,
+        })
+    }
+
+    /// Notes that `database`, just made, is the one this is about.
+    fn made(&mut self, mark: Option<String>) -> Result<(), String> {
+        let write = |file: &mut File| {
+            file.set_len(0)?;
+            file.write_all(mark.as_deref().unwrap_or_default().as_bytes())?;
+            file.sync_all()
+        };
+        write(&mut self.file).map_err(|e| format!("cannot write {}: {e}", self.path.display()))?;
+        self.mark = mark;
+        Ok(())
+    }
+
+    /// The mark in the note at `path`; None when it says none, as one of Kiln 0.1.6 does.
+    fn mark(path: &Path) -> Option<String> {
+        std::fs::read_to_string(path)
+            .ok()
+            .filter(|mark| !mark.is_empty())
     }
 
     /// The database is whole, or gone: nothing is left unfinished.
@@ -118,8 +184,16 @@ pub(crate) fn forget(to: &str, database: &str) {
 
 /// Whether `database` on Kiln's `to` is a copy of Kiln's that never finished, for the app: the next
 /// copy of that name replaces it, so it isn't in the way.
-pub(crate) fn unfinished(to: &str, database: &str) -> bool {
-    folder().is_ok_and(|dir| Note::path(&dir, to, database).exists())
+pub(crate) fn unfinished(
+    record: &ServiceRecord,
+    server: &Endpoint<'_>,
+    dirs: &InstanceDirs,
+    database: &str,
+) -> bool {
+    folder()
+        .ok()
+        .and_then(|dir| Note::mark(&Note::path(&dir, &record.name, database)))
+        .is_some_and(|mark| mark_of(record, server, dirs, database) == Some(mark))
 }
 
 /// The names `--as` gives the copies: `--as <name>` for the one database named, or
@@ -231,6 +305,7 @@ pub fn databases(
     crate::external::refuse(to, "copy databases into")?;
     let rename = renames(names, rename)?;
     let (mut source, dest) = (Side::open(from)?, Side::open(to)?);
+    apart(&source, &dest)?;
     let (source_is, dest_is) = (source.server()?, dest.server()?);
     let pair = plan::servers(&source_is, &dest_is);
     if let Some(why) = pair.blockers.first() {
@@ -290,12 +365,16 @@ pub fn databases(
             report.push(left);
             continue;
         }
-        let outcome = copy(&source, &dest, item, &dir, keep_dumps);
+        let (outcome, notes) = copy(&source, &dest, item, &dir, keep_dumps);
         if !matches!(outcome, Outcome::Verified(_)) {
             unwell += 1;
         }
         let sites = users.get(&item.database.name).cloned().unwrap_or_default();
-        let ended = say_outcome(item, to, &outcome, &sites);
+        let mut ended = say_outcome(item, to, &outcome, &sites);
+        for note in &notes {
+            say!("  Note: {note}.");
+        }
+        ended["notes"] = json!(notes);
         crate::out::item(&ended);
         report.push(ended);
     }
@@ -378,18 +457,27 @@ fn plan_items(
         };
         let missing = dest.endpoint().lacks(&database.needs)?;
         let mut fit = plan::database(&database, &missing, dest_is);
-        let target = plan::target(
-            taken.contains(&to.to_lowercase()),
-            Note::path(dir, dest.name(), &to).exists(),
-        );
+        let is_there = taken.contains(&to.to_lowercase());
+        let note = Note::path(dir, dest.name(), &to);
+        let noted = is_there && note.exists();
+        let same = noted && Note::mark(&note).is_some_and(|m| dest.mark(&to) == Some(m));
+        let target = plan::target(is_there, same);
         if let Err(e) = crate::dump::strict_name(&to) {
             fit.blockers
                 .push(format!("{e}, and copy it under another name (--as)"));
         } else if target == Target::Taken {
-            fit.blockers.push(format!(
-                "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",
-                dest.name()
-            ));
+            fit.blockers.push(if noted {
+                format!(
+                    "{} already has a database called {to}. A copy of that name was once cut off, but Kiln can't tell that this is it, so it won't replace it: copy it under another name (--as), or `kiln db drop {} {to}` if you don't need it",
+                    dest.name(),
+                    dest.name()
+                )
+            } else {
+                format!(
+                    "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",
+                    dest.name()
+                )
+            });
         } else if fit.blockers.is_empty() && !given.insert(to.to_lowercase()) {
             fit.blockers.push(format!(
                 "another of these databases is to be called {to} too: copy it under another name (--as)"
@@ -464,20 +552,28 @@ fn show_plan(
     }
 }
 
-fn copy(source: &Side, dest: &Side, item: &Item, dir: &Path, keep_dump: bool) -> Outcome {
+/// Copies one database: how it ended, and what is worth knowing of the copy.
+fn copy(
+    source: &Side,
+    dest: &Side,
+    item: &Item,
+    dir: &Path,
+    keep_dump: bool,
+) -> (Outcome, Vec<String>) {
+    let mut notes = Vec::new();
     let file = dir.join(format!(
         "{}--{}--{}.sql",
         dest.name(),
         item.to,
         crate::snapshot::stamp_of(time::OffsetDateTime::now_utc())
     ));
-    let outcome = copy_through(source, dest, item, dir, &file)
+    let outcome = copy_through(source, dest, item, dir, &file, &mut notes)
         .unwrap_or_else(|e| Outcome::Failed(e.trim_end().to_owned()));
     // The dump explains a difference. After a failure it's of no use: a retry makes its own.
     if !keep_dump && !matches!(outcome, Outcome::Different(..)) {
         let _ = std::fs::remove_file(&file);
     }
-    outcome
+    (outcome, notes)
 }
 
 fn copy_through(
@@ -486,6 +582,7 @@ fn copy_through(
     item: &Item,
     dir: &Path,
     file: &Path,
+    notes: &mut Vec<String>,
 ) -> Result<Outcome, String> {
     let name = &item.database.name;
     let (from, to) = (source.endpoint(), dest.endpoint());
@@ -504,7 +601,7 @@ fn copy_through(
         return Err(format!("the dump of {name} ended early"));
     }
 
-    let note = Note::take(dir, dest.name(), &item.to)?;
+    let mut note = Note::take(dir, dest.name(), &item.to)?;
     if item.target == Target::Unfinished {
         let kept = crate::snapshot::before_replacing(dest.name(), &item.to).map_err(|e| {
             format!(
@@ -521,8 +618,13 @@ fn copy_through(
         drop_copy(dest, &item.to)?;
     }
     // Asked again now, by the server itself: one made since the plan isn't Kiln's to fill.
-    match to.make(&item.to, &item.defaults) {
-        Ok(true) => {}
+    match to.make(&item.to) {
+        Ok(true) => {
+            let begun = note.made(dest.mark(&item.to));
+            if let Err(e) = begun.and_then(|()| to.set_defaults(&item.to, &item.defaults)) {
+                return Err(undo(dest, &item.to, note, &e));
+            }
+        }
         Ok(false) => {
             note.done();
             return Err(format!(
@@ -531,7 +633,11 @@ fn copy_through(
                 item.to
             ));
         }
-        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+        // Nothing was made: what has that name, if anything, is someone else's (I-185).
+        Err(e) => {
+            note.done();
+            return Err(e);
+        }
     }
     let label = format!("Loading {}", item.to);
     item.begins("loading", &label);
@@ -546,6 +652,12 @@ fn copy_through(
                     .or_insert_with(|| to.takes_collation(collation))
             };
             let mut portable = Portable::new(BufReader::with_capacity(1 << 20, dump), has);
+            if to
+                .server()
+                .is_ok_and(|s| s.engine == Engine::Mysql && s.major >= 8)
+            {
+                portable = portable.without_old_modes();
+            }
             feed(&client, &mut portable)?;
             Ok(portable.changes())
         } else {
@@ -563,21 +675,32 @@ fn copy_through(
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
-    if changes.collations > 0 {
-        say!(
-            "Note: some views, triggers or routines of {name} compared text by a collation {} lacks; in the copy they use the same character set's unicode_ci.",
-            dest.name()
-        );
-    }
-    if changes.definers > 0 {
-        say!(
-            "Note: {} view(s), trigger(s) or routine(s) of {name} ran as an account of {}; in the copy they run as root.",
-            changes.definers,
-            source.name()
-        );
-    }
+    notes.extend(what_changed(&changes, source.name(), dest.name()));
 
     Ok(compare(dest, dest_engine, item, &loaded, file))
+}
+
+/// What a copy's views, triggers and routines are now that they weren't, for the user.
+fn what_changed(changes: &Changes, source: &str, dest: &str) -> Vec<String> {
+    let mut notes = Vec::new();
+    if changes.collations > 0 {
+        notes.push(format!(
+            "some views, triggers or routines compared text by a collation {dest} lacks; in the copy they use the same character set's unicode_ci"
+        ));
+    }
+    if changes.definers > 0 {
+        notes.push(format!(
+            "{} view(s), trigger(s) or routine(s) ran as an account of {source}; in the copy they run as root",
+            changes.definers
+        ));
+    }
+    if changes.modes > 0 {
+        notes.push(format!(
+            "{} trigger(s) or routine(s) were made with the mode NO_AUTO_CREATE_USER, which {dest} no longer has or needs",
+            changes.modes
+        ));
+    }
+    notes
 }
 
 /// Reads a copy back from its server, and compares it with what was `loaded` into it, which is in
@@ -596,6 +719,10 @@ fn compare(dest: &Side, engine: Engine, item: &Item, loaded: &Contents, file: &P
             // Both were read the same way: what Kiln didn't see in one it didn't in the other.
             // The server's own list says whether it saw every table.
             differences.extend(contents::unseen(&item.database.tables, loaded));
+            // Nor does it show in two dumps that both rounded a value (I-180).
+            differences.extend(plan::rounded(&item.database.rounded).map(|what| {
+                format!("{what} were rounded: the server's own dump tool doesn't write more")
+            }));
             if differences.is_empty() {
                 Outcome::Verified(copied)
             } else {
@@ -625,6 +752,13 @@ fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
 /// can't, the note stays, and the next try replaces it.
 fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
+    if note.mark.is_some() && note.mark != dest.mark(database) {
+        note.done();
+        return format!(
+            "{error}\n{database} on {} isn't the one Kiln made for the copy any more, so Kiln left it alone.",
+            dest.name()
+        );
+    }
     match drop_copy(dest, database) {
         Ok(()) => {
             note.done();

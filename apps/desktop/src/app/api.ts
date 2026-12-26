@@ -191,6 +191,8 @@ export interface CopyItem {
   /** The sites that used the original when it was copied. */
   sites?: string[];
   differences?: string[];
+  /** What is worth knowing of the copy: accounts and collations that aren't on the new server. */
+  notes?: string[];
   dump?: string;
   why?: string | string[];
 }

@@ -136,12 +136,76 @@ impl Endpoint<'_> {
             let name = literal(database);
             self.ask(&MYSQL_FACTS.replace("{name}", &name))?
         };
-        let (found, defaults) = facts(database, &answer);
+        let (mut found, defaults) = facts(database, &answer);
         // MySQL answers for a database that isn't there with no `default` row.
         if !postgres && defaults.collation.is_empty() {
             return Err(format!("the server has no database called {database}"));
         }
+        found.rounded = self.rounded(database)?;
         Ok((found, defaults))
+    }
+
+    /// The `FLOAT` columns of `database` with values `mysqldump` doesn't write as they are, by
+    /// `table.column`, and how many (I-180). The server writes a `FLOAT` as text with six digits,
+    /// and one can hold more: `10000.78` comes out as `10000.8`. Two dumps are rounded alike, so
+    /// comparing them never shows it. Empty for `PostgreSQL`, which writes all of them.
+    ///
+    /// # Errors
+    /// The server doesn't answer.
+    pub fn rounded(&self, database: &str) -> Result<BTreeMap<String, u64>, String> {
+        check_source_name(database)?;
+        if self.engine()? == Engine::Postgres {
+            return Ok(BTreeMap::new());
+        }
+        let columns = rows(&self.ask(&FLOATS.replace("{name}", &literal(database)))?);
+        if columns.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let quoted = |name: &str| format!("`{}`", name.replace('`', "``"));
+        let mut asked = Vec::new();
+        for (i, row) in columns.iter().enumerate() {
+            let [table, column] = row.as_slice() else {
+                return Err(format!("it answered {row:?} when asked for its columns"));
+            };
+            // Whether the text is another number than the column's: further from it than half the
+            // step between two floats of that size. `+0e0` is all of its digits, on every version.
+            let (value, column) = (format!("({}+0e0)", quoted(column)), quoted(column));
+            asked.push(format!(
+                "SELECT {i}, COUNT(*) FROM {}.{} WHERE ABS({value} - (CONCAT({column}, '') + 0e0)) > POW(2, GREATEST(-126, FLOOR(LOG2(ABS({value})))) - 24);",
+                quoted(database),
+                quoted(table)
+            ));
+        }
+        let mut found = BTreeMap::new();
+        for row in rows(&self.ask(&asked.join("\n"))?) {
+            let number = |i: usize| row.get(i).and_then(|n| n.parse::<u64>().ok());
+            let (Some(i), Some(count)) = (number(0), number(1)) else {
+                return Err(format!("it answered {row:?} when asked to count"));
+            };
+            let column = usize::try_from(i).ok().and_then(|i| columns.get(i));
+            if let (Some(column), 1..) = (column, count) {
+                found.insert(column.join("."), count);
+            }
+        }
+        Ok(found)
+    }
+
+    /// What tells this server from another one, whatever the address it is reached at: the same
+    /// answer twice is one server (I-181).
+    ///
+    /// # Errors
+    /// It doesn't answer.
+    pub fn identity(&self) -> Result<String, String> {
+        let answer = self.ask(if self.engine()? == Engine::Postgres {
+            "SELECT extract(epoch FROM pg_postmaster_start_time());"
+        } else {
+            "SELECT CONCAT_WS('|', @@hostname, @@port, @@datadir);"
+        })?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err("it didn't say which server it is".into());
+        }
+        Ok(answer.to_owned())
     }
 
     /// Which of `needs` this server doesn't have.
@@ -244,20 +308,15 @@ impl Endpoint<'_> {
         Ok(launch)
     }
 
-    /// Makes the empty `database` with the character set the source has for new tables, which
-    /// a dump doesn't say. False if there already is one.
+    /// Makes the empty `database`. False if there already is one. [`Self::set_defaults`] comes
+    /// next.
     ///
     /// # Errors
-    /// The server refused.
-    pub fn make(&self, database: &str, defaults: &Defaults) -> Result<bool, String> {
-        let made = self
-            .provider
+    /// The server refused: nothing was made.
+    pub fn make(&self, database: &str) -> Result<bool, String> {
+        self.provider
             .create_database(self.dirs, self.ports, database)
-            .ok_or("this server has no databases")??;
-        if made {
-            self.set_defaults(database, defaults)?;
-        }
-        Ok(made)
+            .ok_or("this server has no databases")?
     }
 
     /// What tells `database` from one made later under its name: `PostgreSQL`'s number for it, or
@@ -289,7 +348,8 @@ impl Endpoint<'_> {
         kiln_sys::file_id(&data?.join(name)).ok()
     }
 
-    /// Gives `database`, which Kiln has just made, the character set `defaults` says.
+    /// Gives `database`, which Kiln has just made, the character set the source has for new tables,
+    /// which a dump doesn't say.
     ///
     /// # Errors
     /// The server refused.
@@ -318,6 +378,11 @@ SELECT 'bytes', CAST(COALESCE(SUM(data_length + index_length), 0) AS UNSIGNED) F
 SELECT 'table', table_name, COALESCE(engine, ''), COALESCE(table_collation, '') FROM information_schema.tables WHERE table_schema = {name} AND table_type NOT LIKE '%VIEW%' AND table_type <> 'SEQUENCE';
 SELECT DISTINCT 'collation', collation_name FROM information_schema.columns WHERE table_schema = {name} AND collation_name IS NOT NULL;
 SELECT 'events', COUNT(*) FROM information_schema.events WHERE event_schema = {name};
+";
+
+/// Every `FLOAT` column. One declared with decimals, `FLOAT(10,2)`, may be written in full.
+const FLOATS: &str = "\
+SELECT c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = {name} AND c.data_type = 'float' AND t.table_type NOT LIKE '%VIEW%' AND t.table_type <> 'SEQUENCE';
 ";
 
 const PG_FACTS: &str = "\

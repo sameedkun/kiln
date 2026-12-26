@@ -705,6 +705,11 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
                   </span>
                 </>
               )}
+              {(i.notes ?? []).length > 0 && (
+                <span className="mt-1 block text-text-3">
+                  <Lines lines={i.notes!.map((n) => n[0].toUpperCase() + n.slice(1) + ".")} />
+                </span>
+              )}
             </span>
           </Row>
         );

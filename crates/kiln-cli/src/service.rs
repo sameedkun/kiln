@@ -794,7 +794,7 @@ fn is_free(port: u16) -> bool {
 
 /// Whether `holder` is one of Kiln's own service programs (in `<services>/bin`), or one of the
 /// user's that Kiln started (ADR 0110), wherever it is.
-fn is_ours(holder: &kiln_coexist::Holder) -> bool {
+pub(crate) fn is_ours(holder: &kiln_coexist::Holder) -> bool {
     is_our_program(holder)
         || supervisor().is_ok_and(|s| {
             // What it says of its own programs comes first: who is older is told by the PC's clock,
@@ -947,7 +947,8 @@ fn choose_ports(
     Ok(chosen)
 }
 
-/// The ports of every instance but `except`, with the instance's name.
+/// The ports of every instance but `except`, with the instance's name, and of the attached servers:
+/// one that is off now has its port back later (I-181).
 pub(crate) fn ports_of_others(
     store: &StateStore,
     except: &str,
@@ -963,6 +964,12 @@ pub(crate) fn ports_of_others(
                 .map(|&port| (port, s.name.clone()))
                 .collect::<Vec<_>>()
         })
+        .chain(
+            crate::external::all(store)
+                .into_iter()
+                .filter(|(name, _)| name != except)
+                .map(|(name, e)| (e.port, format!("attached {name}"))),
+        )
         .collect())
 }
 
@@ -2306,6 +2313,21 @@ mod tests {
         ));
         assert!(!is_a_workers(&[worker(Some(me), false)], me), "it ended");
         assert!(!is_a_workers(&[], me));
+    }
+
+    /// A server of another tool that is off now has its port back later (I-181).
+    #[test]
+    fn the_ports_of_attached_servers_are_taken() {
+        let mut store = StateStore::open_in_memory().unwrap();
+        store
+            .set_setting(
+                crate::external::KEY,
+                r#"{"dbngin": {"kind": "mysql", "port": 3306, "user": "root"}}"#,
+            )
+            .unwrap();
+        let taken = ports_of_others(&store, "").unwrap();
+        assert_eq!(taken.get(&3306).unwrap(), "attached dbngin");
+        assert!(ports_of_others(&store, "dbngin").unwrap().is_empty());
     }
 
     #[test]
