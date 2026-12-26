@@ -15,7 +15,9 @@ export function Checkbox({ checked, mixed, onChange, disabled, children }: { che
         onChange={(e) => onChange(e.target.checked)}
         className="m-0 size-4 shrink-0 accent-[var(--ink)]"
       />
-      <span className="min-w-0 truncate">{children}</span>
+      <span title={typeof children === "string" ? children : undefined} className="min-w-0 truncate">
+        {children}
+      </span>
     </label>
   );
 }

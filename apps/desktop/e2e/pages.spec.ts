@@ -21,15 +21,21 @@ async function passes(page: Page, what: string) {
   expect(unexplained, what).toEqual([]);
 }
 
-/** What runs out of the page's right side. */
+/** What runs out of the right side of the page or of an open dialog, or out of its own cell in a list. */
 const tooWide = (page: Page) =>
-  page.locator("main").evaluate((main) => {
-    const right = main.getBoundingClientRect().right;
-    return [...main.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent?.trim().slice(0, 40));
+  page.evaluate(() => {
+    const said = (el: Element) => el.textContent?.trim().slice(0, 40);
+    return [...document.querySelectorAll("main, dialog[open]")].flatMap((box) => {
+      const right = box.getBoundingClientRect().right;
+      const out = [...box.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1);
+      // A chart's last hour stands under the middle of its bar, a little past the edge.
+      const cells = [...box.querySelectorAll("li > *:not(figure)")].filter((el) => getComputedStyle(el).overflowX === "visible" && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1);
+      return [...out, ...cells].map(said);
+    });
   });
 
 const pages: { at: string; tabs?: string[]; ready: string }[] = [
-  { at: "site:shop.test", tabs: ["Overview", "Requests", "Queue", "Commands"], ready: "mysql-9.7" },
+  { at: "site:shop.test", tabs: ["Overview", "Requests", "Queue", "Commands", "Logs", ".env"], ready: "mysql-9.7" },
   { at: "home", ready: "Everything's running" },
   { at: "sites", ready: "shop.test" },
   { at: "migrate:sites", ready: "Set up 6 in Kiln" },
@@ -63,11 +69,12 @@ for (const theme of ["light", "dark"] as const) {
 }
 
 // The pages that go on from one step to the next: each step, at the window's usual size and its smallest.
+const usual = { width: 1120, height: 720 };
 const smallest = { width: 880, height: 560 };
 for (const theme of ["light", "dark"] as const) {
   test(`moving databases in, step by step, ${theme}`, async ({ page }) => {
     const step = async (name: string) => {
-      for (const size of [{ width: 1280, height: 900 }, smallest]) {
+      for (const size of [usual, smallest]) {
         await page.setViewportSize(size);
         await passes(page, `${name}, ${size.width} wide`);
         expect(await tooWide(page), name).toEqual([]);
@@ -91,10 +98,13 @@ for (const theme of ["light", "dark"] as const) {
 
   test(`moving Herd's sites in, to its result, ${theme}`, async ({ page }) => {
     await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
-    await open(page, "migrate:sites");
+    // Its download is slow enough to look at.
+    await open(page, "migrate:sites&herd=slow");
     await page.getByRole("button", { name: "Set up 6 in Kiln" }).click();
-    await expect(page.getByRole("button", { name: "See what is left in Herd" })).toBeVisible({ timeout: 60_000 });
-    for (const size of [{ width: 1280, height: 900 }, smallest]) {
+    await expect(page.getByRole("meter")).toBeVisible({ timeout: 30_000 });
+    await passes(page, "while it runs");
+    await expect(page.getByRole("button", { name: "See what is left in Herd" })).toBeVisible({ timeout: 75_000 });
+    for (const size of [usual, smallest]) {
       await page.setViewportSize(size);
       await passes(page, `${size.width} wide`);
       expect(await tooWide(page)).toEqual([]);

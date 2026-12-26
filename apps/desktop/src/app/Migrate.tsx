@@ -404,7 +404,7 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
       >
         {rows.length === 0 && <li className={empty}>{from.name} has no databases besides the server's own.</li>}
         {rows.map((r) => (
-          <Row key={r.name} columns="minmax(130px,1.2fr) 72px minmax(90px,1fr) minmax(190px,260px)">
+          <Row key={r.name} columns="minmax(170px,1.5fr) 68px minmax(80px,1fr) minmax(180px,1.4fr)">
             <span className="flex min-w-0 text-sm font-semibold">
               <Checkbox checked={r.ticked} onChange={(on) => setChoice({ ...choice, ticked: { ...choice.ticked, [r.name]: on } })}>
                 {r.name}
@@ -718,13 +718,14 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
                   {host}
                 </button>
               </RowName>
-              <Detail>{done ? `uses ${item.to} on ${to}` : `still uses ${item.database} on ${from}`}</Detail>
+              <Detail>{done ? `uses ${item.to} on ${to}` : there.data ? `still uses ${item.database} on ${from}` : there.error ? "not known" : ""}</Detail>
               <span className="flex justify-end">
                 {done ? (
                   <Status state="running" label="Moved" />
                 ) : (
                   site &&
-                  instance && (
+                  instance &&
+                  there.data && (
                     <Button size="sm" aria-label={`Point ${host} at the copy`} onClick={() => setWire({ site, database: item.to })}>
                       Point it at the copy…
                     </Button>

@@ -93,6 +93,7 @@ function Choose({ go, onStart }: { go: (page: string) => void; onStart: (job: nu
   if (!plan.data.herd) {
     return (
       <>
+        <ReadState read={plan} what="Herd's sites" />
         <p className={lead}>Laravel Herd isn't on this PC, so there is nothing to bring over. To add your own projects, park the folder they are in.</p>
         <div className="flex gap-2">
           <Button onClick={() => go("sites")}>Go to Sites</Button>
@@ -206,7 +207,7 @@ function Choose({ go, onStart }: { go: (page: string) => void; onStart: (job: nu
           {group("proxy").map((i) => (
             <Row key={i.id} columns={cols}>
               {tick(i)}
-              <Detail mono>{i.target}</Detail>
+              <Detail mono truncate title={i.target ?? undefined}>{i.target}</Detail>
               <Notes lines={[...(i.https ? ["HTTPS"] : []), ...i.notes]} />
             </Row>
           ))}

@@ -47,11 +47,15 @@ export function useOnce<T>(key: string, ask: () => Promise<T>): Read<T> {
   const [turn, setTurn] = useState(0);
   const latest = useRef(ask);
   latest.current = ask;
+  const asked = useRef(key);
   useEffect(() => {
     let live = true;
     let stop: (() => void) | undefined;
     let failed = false;
-    setState((s) => ({ ...s, loading: true }));
+    // The answer to another question isn't this one's.
+    const again = asked.current === key;
+    asked.current = key;
+    setState((s) => (again ? { ...s, loading: true } : { loading: true }));
     latest
       .current()
       .then((data) => live && setState({ data, loading: false }))
