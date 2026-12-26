@@ -1848,3 +1848,36 @@ commits and PRs.
   UTC. A Go site was told about `APP_URL`. Doctor ran the lines of a log together.
 - In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
   looked at the wrong element, so it had passed.
+
+### I-170: another program's port was taken for an app's own (fixed)
+
+- **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.
+- **Cause:** whose port it is, is told by who started whom. Windows keeps naming a parent that has ended,
+  and gives its number to the next process: Django got the number of a stranger's dead parent.
+- **Effect:** rare, and wrong both ways: a start that worked was called a failure, and a stranger on the
+  app's port could have been shown under the project's name.
+- **Fix:** a parent that is younger than its child isn't one.
+
+### I-171: FastAPI didn't show an edit (fixed)
+
+- **Found:** 2026-12-26, with FastAPI's own tutorial: "Reloading…" in the log, and the old page for ever.
+- **Cause:** on Windows uvicorn ends its worker with Ctrl+C. What Kiln starts in the background ignores
+  Ctrl+C, and so does all that it starts. Heeding it wasn't enough: Windows hands on a Ctrl+C sent by a
+  program only when somebody next uses the console, and uvicorn's way around that is to print a space, which
+  goes to the log here. Without Kiln it is the same, as soon as its output goes to a file.
+- **Fix:** the apps' supervisor heeds Ctrl+C, and a companion process of an app touches its console. The
+  Scenario edits a real FastAPI project twice.
+
+### I-172: projects made by the tutorials were served as files, source included (fixed)
+
+- **Found:** 2026-12-26, with the frameworks' own first steps.
+- **Cause:** FastAPI's and Flask's tutorials write no list of what they need, and a Node server without a
+  framework has only its `start` script. Kiln knew neither.
+- **Fix:** the app in the code, and a script that runs a file with Node, are enough.
+
+### I-173: logs held colour codes, and the Doctor gave Node npm's version (fixed)
+
+- **Found:** 2026-12-26, with Express and Nuxt, which colour what they write to a pipe too.
+- **Effect:** `[32m200` in the app's log and in an editor. In a terminal, a program's output could have
+  moved the cursor over what Kiln says.
+- **Fix:** the supervisor leaves out what is meant for a terminal, for every program whose log it writes.

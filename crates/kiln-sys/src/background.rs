@@ -99,9 +99,32 @@ impl PidFile {
     pub fn status(&self) -> io::Result<ProcStatus> {
         Ok(match self.read()? {
             None => ProcStatus::Stopped,
-            Some(pid) if is_ours(pid, &self.exe) => ProcStatus::Running { pid },
+            Some(pid) if is_ours(pid, &self.exe) && !self.is_older_than(pid) => {
+                ProcStatus::Running { pid }
+            }
             Some(pid) => ProcStatus::Stale { pid },
         })
+    }
+
+    /// Whether this file was there before process `pid`: then it names an earlier one, whose
+    /// number another run of the same program has now. It is written right after the start.
+    #[cfg(windows)]
+    fn is_older_than(&self, pid: u32) -> bool {
+        use std::os::windows::fs::MetadataExt;
+        /// A minute, in the 100-nanosecond intervals both times are in.
+        const SLACK: u64 = 60 * 10_000_000;
+        let started = crate::win::Process::open_for_query(pid)
+            .ok()
+            .flatten()
+            .and_then(|p| p.started().ok());
+        let written = fs::metadata(&self.path).map(|m| m.last_write_time());
+        matches!((started, written), (Some(started), Ok(written)) if started > written + SLACK)
+    }
+
+    #[cfg(not(windows))]
+    #[allow(clippy::unused_self)] // as on Windows
+    fn is_older_than(&self, _pid: u32) -> bool {
+        false
     }
 
     /// Terminates the recorded process if it is running (verified), then removes the file.
@@ -390,6 +413,26 @@ mod tests {
         assert_eq!(file.status().unwrap(), ProcStatus::Stale { pid: me });
         assert_eq!(file.terminate(Duration::from_secs(1)).unwrap(), None);
         assert!(!file.path().exists(), "stale file removed");
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_pid_file_older_than_the_process_names_an_earlier_one() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("x.pid");
+        let file = PidFile::new(path.clone(), std::env::current_exe().unwrap());
+        let pid = std::process::id();
+        file.write(pid).unwrap();
+        assert_eq!(file.status().unwrap(), ProcStatus::Running { pid });
+        // Left by a run before the PC was started again.
+        let hour_ago = std::time::SystemTime::now() - Duration::from_secs(3600);
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(hour_ago)
+            .unwrap();
+        assert_eq!(file.status().unwrap(), ProcStatus::Stale { pid });
     }
 
     #[test]

@@ -1625,6 +1625,27 @@ http.server.ThreadingHTTPServer((host, int(port)), Page).serve_forever()
         python -m venv --without-pip (Join-Path $folder '.venv')
         AppChecks 'ledger' $folder '.venv/Scripts/python.exe manage.py runserver' 'ledger, from Python'
     }
+    Check 'a real FastAPI project, as its tutorial leaves it: known by its code, and each edit shows at https://menu.test' {
+        $folder = Join-Path $apps 'menu'
+        New-Item -ItemType Directory -Force $folder | Out-Null
+        $code = "from fastapi import FastAPI`n`napp = FastAPI()`n`n`n@app.get('/')`nasync def root():`n    return {'message': 'EDIT'}`n"
+        PlainFile (Join-Path $folder 'main.py') $code.Replace('EDIT', 'as written')
+        python -m venv (Join-Path $folder '.venv')
+        & (Join-Path $folder '.venv\Scripts\python.exe') -m pip install --quiet --disable-pip-version-check 'fastapi==0.168.5' 'uvicorn==0.58.0'
+        if ($LASTEXITCODE) { throw 'pip could not install FastAPI' }
+        Expect '-m uvicorn main:app' (Kiln link menu --path $folder --secure)
+        Expect 'menu.test runs' (Kiln app start menu --yes)
+        $url = [regex]::Match((Kiln sites), 'https://menu\.test[^\s]*').Value
+        Expect 'as written' (SecurePage $url)
+        # Twice: uvicorn's second worker used to wait for a Ctrl+C that never reached it (I-171).
+        foreach ($edit in 'edited once', 'edited twice') {
+            PlainFile (Join-Path $folder 'main.py') $code.Replace('EDIT', $edit)
+            $deadline = (Get-Date).AddSeconds(30)
+            do { Start-Sleep -Milliseconds 500; $page = SecurePage $url } until ($page -match $edit -or (Get-Date) -gt $deadline)
+            if ($page -notmatch $edit) { throw "'$edit' doesn't show:`n$page`n$(Kiln app logs menu)" }
+        }
+        Kiln unlink menu | Out-Null
+    }
 } else { Say 'SKIP a Python project: this runner has no Python' }
 
 Say '== kilnd and services (ADR 0048)'

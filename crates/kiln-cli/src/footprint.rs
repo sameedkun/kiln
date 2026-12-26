@@ -12,6 +12,8 @@ use serde_json::json;
 #[cfg_attr(not(windows), allow(dead_code))] // processes are read on Windows only
 const SAMPLE: Duration = Duration::from_millis(500);
 
+const SUPERVISOR: &str = "Kiln's supervisor";
+
 /// What a Kiln process is, from where its program is.
 #[must_use]
 #[cfg_attr(not(windows), allow(dead_code))] // processes are read on Windows only
@@ -29,7 +31,7 @@ pub fn label_of(image: &Path, local: &Path, kiln_dir: &Path) -> Option<String> {
             match stem.as_str() {
                 "kilnd" => "Kiln's daemon",
                 "kiln-desktop" => "Kiln's app",
-                "kiln-supervisor" => "Kiln's supervisor",
+                "kiln-supervisor" => SUPERVISOR,
                 "kiln" => "kiln (a command)",
                 _ => return Some(stem),
             }
@@ -52,7 +54,7 @@ pub fn label_of(image: &Path, local: &Path, kiln_dir: &Path) -> Option<String> {
 #[cfg(windows)]
 fn processes(local: &Path, kiln_dir: &Path) -> Vec<(String, usize, u64, f64)> {
     use kiln_sys::win::{Process, processes};
-    let mine: Vec<(String, Process)> = processes()
+    let mine = processes()
         .unwrap_or_default()
         .into_iter()
         // Not this command itself.
@@ -60,7 +62,27 @@ fn processes(local: &Path, kiln_dir: &Path) -> Vec<(String, usize, u64, f64)> {
         .filter_map(|(pid, _)| {
             let process = Process::open_for_query(pid).ok().flatten()?;
             let label = label_of(&process.image_path().ok()?, local, kiln_dir)?;
-            Some((label, process))
+            Some((pid, label, process))
+        })
+        .collect::<Vec<_>>();
+    // A supervisor's own child is no second one, but the companion of an app (ADR 0102 §7).
+    let parents = kiln_sys::win::process_parents().unwrap_or_default();
+    let supervisors: Vec<u32> = mine
+        .iter()
+        .filter(|(_, label, _)| label == SUPERVISOR)
+        .map(|(pid, ..)| *pid)
+        .collect();
+    let mine: Vec<(String, Process)> = mine
+        .into_iter()
+        .map(|(pid, label, process)| {
+            let parent = parents.get(&pid);
+            let companion = label == SUPERVISOR && parent.is_some_and(|p| supervisors.contains(p));
+            let label = if companion {
+                "Consoles of projects' apps".to_owned()
+            } else {
+                label
+            };
+            (label, process)
         })
         .collect();
     let before: Vec<_> = mine.iter().map(|(_, p)| p.usage().ok()).collect();

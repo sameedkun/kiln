@@ -10,6 +10,8 @@ use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::Duration;
 
 use kiln_supervisor::handle::{ERRORS_FILE, LOG_FILE, POOLS_FILE};
+#[cfg(windows)]
+use kiln_supervisor::launcher::CONSOLE_OF;
 use kiln_supervisor::launcher::PhpCgiLauncher;
 
 /// How long Windows is kept waiting for the workers to stop. Its own screen offers to go on
@@ -51,6 +53,15 @@ fn main() -> ExitCode {
     kiln_sys::session::no_error_boxes();
     let mut args = std::env::args_os().skip(1);
     let dir = match (args.next(), args.next(), args.next()) {
+        #[cfg(windows)]
+        (Some(flag), Some(pid), None) if flag == CONSOLE_OF => {
+            let pid = pid.to_str().and_then(|pid| pid.parse().ok());
+            // Nobody reads why: the app runs, and only its reloader may be the worse for it.
+            return match pid.map(kiln_sys::win::keep_console_awake) {
+                Some(Ok(())) => ExitCode::SUCCESS,
+                _ => ExitCode::FAILURE,
+            };
+        }
         (Some(flag), Some(dir), None) if flag == "--dir" => PathBuf::from(dir),
         _ => {
             eprintln!(

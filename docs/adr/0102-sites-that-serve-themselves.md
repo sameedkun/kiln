@@ -35,8 +35,9 @@ come from the project, and running one runs whatever the project says.
    | Go | `go.mod`, and `package main` at the root or once in `cmd` | `go run .`, `go run ./cmd/web` |
    | Rust | `Cargo.toml` with one program, or `default-run` | `cargo run` |
    | Django | `manage.py` | `python manage.py runserver 127.0.0.1:{port}` |
-   | FastAPI, Flask | their name in `requirements.txt`, `pyproject.toml` or `Pipfile`, and one `app = FastAPI()` in the usual files | `python -m uvicorn …`, `python -m flask … run`, both with `--reload` |
+   | FastAPI, Flask | their name in `requirements.txt`, `pyproject.toml` or `Pipfile`, or their app in the code, as their tutorials leave it: one `app = FastAPI()` in the usual files, or a package with Flask's `create_app` | `python -m uvicorn …`, `python -m flask … run`, both with `--reload` |
    | Next, Nuxt, Nest, Express | `package.json` | the `dev` or `start` script (Nest: `start:dev`), with the package manager of the lock file |
+   | Another Node server | a `dev` or `start` script that runs a server's file with Node (`node server.js`, `tsx watch src/index.ts`; not `node build.js`), and no other app beside it | that script |
 
    - **What can't be told is said**, with the line to write: several programs, two kinds at once, an app
      that isn't where it usually is. A `kiln.toml` that can't be read is never guessed around.
@@ -77,7 +78,12 @@ come from the project, and running one runs whatever the project says.
    pause before the next try grows from 1 to 15 seconds. Up for a minute, it is back at once.
 7. **Whose port it is, is told by who started whom.** `go run` serves from a program in the temp folder,
    npm from a Node of its own: their paths say nothing. An app runs when the process holding its port
-   descends from the one the supervisor started.
+   descends from the one the supervisor started. Windows gives the number of a parent that has ended to
+   the next process, so each parent has to be older than its child (I-170).
+   **Reloaders** restart their worker as they do in a terminal. Uvicorn does it with Ctrl+C, which Kiln's
+   background programs ignore, and which Windows holds back until somebody uses the console. So the apps'
+   supervisor heeds Ctrl+C before it starts one, and a small companion process touches the app's hidden
+   console four times a second and ends with it (I-171).
 8. **The web server** forwards the site's name to it, as for a proxy (ADR 0032 §3).
    - **Not running,** or not started because its command changed: Kiln's page says so and how to start it,
      with status 503. Nothing is forwarded, as another program may have the port by now. For the same
@@ -122,10 +128,19 @@ waits until Kiln installs a second one.
   their address. Behind Kiln every visitor comes from this PC, those of a shared site too.
 - **Django over HTTPS** needs `CSRF_TRUSTED_ORIGINS`, and Next `allowedDevOrigins`, as behind any proxy.
   The [guide](../guides/other-languages.md) says where.
+- **A framework's watcher decides about its own server.** Nest's stays up when the server dies, and waits
+  for an edit: to Kiln the app is up and doesn't answer, and its page says so. `kiln app restart` starts
+  it again.
 - On Linux an app's processes are ended as a group. If the supervisor itself is killed there, a program
   that `go run` started may stay; on Windows a job object ends it.
 
 ## Alternatives considered
+
+- **Uvicorn without `--reload`, or a pseudo console for every app.** Rejected: an edit that doesn't show is
+  the first thing a developer would meet, and a pseudo console fills the log with a screen's drawing.
+- **Rewriting `Origin` as `Host` is**, so Next and Django take the site's name without being told.
+  Rejected: Next's server actions compare it with `X-Forwarded-Host`, and an app may compare it with its
+  own configured address. Both would refuse what works today.
 
 - **A command in the site's record**, set by `kiln app set`. Rejected: it isn't shared with the team, and
   the state database's format would change.
