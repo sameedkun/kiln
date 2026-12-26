@@ -1786,18 +1786,18 @@ commits and PRs.
 - In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
   has an `echo`, and a run without output says so.
 
-### I-154: Kiln's PHP didn't start beside another copy of the same PHP (fixed)
+### I-157: Kiln's PHP didn't start beside another copy of the same PHP (fixed)
 
 - **Found:** 2026-12-26, by running a second Kiln beside the first, both with PHP 8.5.14.
 - **Cause:** on Windows, OPcache keeps what it compiled in memory that every PHP of one version, one kind
   and one user shares. A PHP loaded from another folder can sit elsewhere in memory, and then stops with
   "Opcode handlers are unusable due to ASLR". Laravel Herd's PHP of the same version is such a PHP.
 - **Effect:** `kiln web start` failed after 15 seconds, in 0.1.6 and before, whenever the other PHP had
-  started first. PHP 8.5 only, as OPcache was off in the older ones (I-155).
+  started first. PHP 8.5 only, as OPcache was off in the older ones (I-158).
 - **Fix:** each of Kiln's PHPs names its own cache (`opcache.cache_id`).
 - **Checked:** the Scenario starts a copy of the PHP first. 0.1.6 fails there, and this passes.
 
-### I-155: OPcache was off in PHP 8.4 and older, and slow to see an edit in 8.5 (fixed)
+### I-158: OPcache was off in PHP 8.4 and older, and slow to see an edit in 8.5 (fixed)
 
 - **Found:** 2026-12-26, by timing the same Laravel page on 8.4 and 8.5.
 - **Cause:** up to PHP 8.4, OPcache is a file that `php.ini` has to load, and Kiln's didn't. ADR 0025
@@ -1808,7 +1808,7 @@ commits and PRs.
   the web server, unless its switch was ever used; History can undo that. An edit counts at the next
   request, unless `php.ini` sets `opcache.revalidate_freq` or `opcache.validate_timestamps`.
 
-### I-156: what the app's own pages got wrong (fixed)
+### I-159: what the app's own pages got wrong (fixed)
 
 - **Found:** 2026-12-26, by going through every page, tab and dialog of the built app with real sites.
 - Node was listed for sites that have no use for it. The PHP page didn't mark its default. Settings that

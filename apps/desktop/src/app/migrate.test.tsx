@@ -115,6 +115,31 @@ describe("the Migrate page", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Stopping…" }).disabled).toBe(true);
   });
 
+  it("doesn't begin as if no copy ran when kilnd can't say, and asks again", async () => {
+    answers["jobs.list"] = () => {
+      throw new Error("the pipe is busy");
+    };
+    shell(<MigratePage go={() => {}} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read whether a copy is running: the pipe is busy");
+    expect(asked.some((a) => a.key === "migrate.scan")).toBe(false);
+    answers["jobs.list"] = () => [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Scan again" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says that looking for servers failed, and looks again", async () => {
+    const scan = answers["migrate.scan"];
+    answers["migrate.scan"] = () => {
+      throw new Error("access denied");
+    };
+    shell(<MigratePage go={() => {}} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read the database servers on this PC: access denied");
+    answers["migrate.scan"] = scan;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Choose databases from old" })).toBeTruthy();
+  });
+
   it("says what to do about a container that can't be reached, and nothing about one that can", async () => {
     const container = { in: "Docker", kind: "postgres", image: "postgres:17", running: true, port: null };
     answers["migrate.scan"] = () => ({

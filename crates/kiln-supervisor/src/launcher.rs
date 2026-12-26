@@ -143,7 +143,7 @@ impl PhpCgiLauncher {
     }
 }
 
-/// The name of the `OPcache` a pool's workers share (I-154). On Windows every PHP of one version that
+/// The name of the `OPcache` a pool's workers share (I-157). On Windows every PHP of one version that
 /// one user runs shares a cache unless told otherwise, and it only works for those loaded at the same
 /// place: beside Herd's PHP of the same version, or another copy of Kiln, none of Kiln's would
 /// start. PHP looks at the first 20 letters.
@@ -180,7 +180,7 @@ impl Launcher for PhpCgiLauncher {
         command
             .arg("-d")
             .arg(format!("opcache.cache_id={}", cache_id(pool)));
-        // An edit shows on the next request, not up to two seconds later (I-155).
+        // An edit shows on the next request, not up to two seconds later (I-158).
         let ini = std::fs::read_to_string(&pool.ini).unwrap_or_default();
         if !decides_freshness(&ini) {
             command.args(["-d", "opcache.revalidate_freq=0"]);

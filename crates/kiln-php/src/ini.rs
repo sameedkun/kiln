@@ -36,7 +36,7 @@ pub const LIMITS: &str = "memory_limit = 512M\n\
                           post_max_size = 64M\n";
 
 /// `OPcache`, a `zend_extension`: a file of its own up to PHP 8.4, built in since 8.5. A Laravel
-/// page takes four times as long without it (I-155).
+/// page takes four times as long without it (I-158).
 const OPCACHE: &str = "opcache";
 
 /// Whether `ini` already enables `name` with an uncommented `extension=` or `zend_extension=` line.

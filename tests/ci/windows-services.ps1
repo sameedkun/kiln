@@ -1376,7 +1376,7 @@ Route::get('/kiln-loop', function () {
     Expect 'is deleted' (Kiln record clear shop)
     if (Get-ChildItem "$env:LOCALAPPDATA\Kiln\record\requests" -File) { throw 'something recorded is left' }
 }
-Check 'OPcache (I-154, I-155): on in PHP 8.4 as in 8.5, an edit shows on the next request, and another copy of the same PHP doesn''t keep Kiln''s from starting' {
+Check 'OPcache (I-157, I-158): on in PHP 8.4 as in 8.5, an edit shows on the next request, and another copy of the same PHP doesn''t keep Kiln''s from starting' {
     $site = Join-Path $dir 'opc'
     New-Item -ItemType Directory $site | Out-Null
     $page = Join-Path $site 'index.php'

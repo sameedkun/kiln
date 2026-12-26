@@ -385,7 +385,7 @@ pub fn toggle(names: &[String], spec: Option<&str>, on: bool) -> Result<(), Stri
 /// The PHP versions whose `OPcache` Kiln turned on by itself, or found as the user wants it.
 const OPCACHE_KEY: &str = "php.opcache_seen";
 
-/// Turns `OPcache` on, once, in each PHP that was installed while Kiln left it off (I-155). A change like
+/// Turns `OPcache` on, once, in each PHP that was installed while Kiln left it off (I-158). A change like
 /// any toggle: in History, where it can be undone, and then it stays off. One the user has toggled is
 /// theirs already.
 pub(crate) fn opcache_once(store: &mut StateStore) -> Result<(), String> {

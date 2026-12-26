@@ -537,7 +537,10 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
   let delivered = 0;
   const early: Notification[] = [];
   let settle: (done: JobFinished) => void = () => {};
-  const finished = new Promise<JobFinished>((resolve) => (settle = resolve));
+  let lose: (why: Error) => void = () => {};
+  const finished = new Promise<JobFinished>((resolve, reject) => ([settle, lose] = [resolve, reject]));
+  // Lost while nobody waits for it yet is said by the calls below.
+  finished.catch(() => {});
   const seen = (note: Notification) => {
     if (note.params.job !== id) return;
     if (note.method === "job.event") {
@@ -549,12 +552,24 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
   // Subscribed before the job starts, so no line is missed; lines that arrive before its id
   // is known wait in `early`.
   const unlisten = await onEvent((note) => (id === null ? early.push(note) : seen(note)));
+  let started: string | null = null;
+  // Its end isn't told again: a kilnd that was away is asked, and one started anew doesn't know it.
+  const unconnect = await onReconnected(() => {
+    if (id === null || started === null) return;
+    call<JobRecord>("jobs.get", { job: id })
+      .then((record) => {
+        if (record.started !== started) throw new Error(`no job ${id}`);
+        if (record.finished) settle(record.finished);
+      })
+      .catch((e) => message(e).includes(`no job ${id}`) && lose(new Error("Kiln's daemon was started again meanwhile, so how this ended isn't known.")));
+  });
   try {
     id = (await call<{ job: number }>("jobs.start", { args, mode })).job;
     onStart?.(id);
     early.splice(0).forEach(seen);
     // A job that finished before the events arrived: its record has the end.
-    const record = await call<{ running: boolean; finished: JobFinished | null; events: JobEvent[] }>("jobs.get", { job: id });
+    const record = await call<{ running: boolean; started: string; finished: JobFinished | null; events: JobEvent[] }>("jobs.get", { job: id });
+    started = record.started;
     if (!record.running && record.finished) {
       // Only the lines its events didn't already bring.
       record.events.slice(delivered).forEach((e) => onLine?.(e));
@@ -563,6 +578,7 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
     return await finished;
   } finally {
     unlisten();
+    unconnect();
   }
 }
 
