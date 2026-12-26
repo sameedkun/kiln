@@ -56,7 +56,7 @@ export interface Site {
   /** A database tool Kiln serves (ADR 0043), not a project: `phpmyadmin`, shown as "phpMyAdmin". */
   tool?: { name: string; display: string } | null;
   framework_version: string | null;
-  node: { version: string | null; asked_by: string | null; asks_for: string | null; fell_back: boolean };
+  node: { version: string | null; asked_by: string | null; asks_for: string | null; fell_back: boolean; /** False when nothing in the project runs on Node; absent from an older kiln. */ used?: boolean };
 }
 export interface Proxy {
   host: string;
@@ -470,7 +470,10 @@ export interface SetupStatus {
 }
 
 export interface PhpList {
+  /** What was chosen as the default, if anything. */
   default: string | null;
+  /** The version sites run on by default: the chosen one, or else the newest. */
+  serves?: string | null;
   versions: { version: string; dir: string; installed: boolean; system: boolean; xdebug?: boolean; xdebug_available?: boolean }[];
 }
 export interface PhpAvailable {

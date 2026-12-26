@@ -493,7 +493,7 @@ pub fn restart_php(store: &StateStore, version: &str) -> Result<(), String> {
         None
     };
     let Some(running) = running.filter(|r| r.pools.iter().any(|p| p.id == version)) else {
-        say!("No site is served by PHP {version} right now; its next start uses the change.");
+        say!("PHP {version} isn't running right now; its next start uses the change.");
         return Ok(());
     };
     let others = Pools {
@@ -1092,8 +1092,14 @@ pub fn sites() -> Result<(), String> {
 }
 
 /// The Node that runs in a project, and why (ADR 0055 §1).
-fn node_json(here: &kiln_runtime::node::DirNode) -> serde_json::Value {
+fn node_json(here: &kiln_runtime::node::DirNode, project: &Path) -> serde_json::Value {
+    let asks_itself = here
+        .wanted
+        .as_ref()
+        .is_some_and(|w| w.file.parent() == Some(project));
     serde_json::json!({
+        // A static, Go or plain PHP project has no use for one.
+        "used": asks_itself || project.join("package.json").is_file(),
         "version": here.node.as_ref().map(|n| n.version.clone()),
         "asked_by": here.wanted.as_ref().map(|w| w.file.clone()),
         "asks_for": here.wanted.as_ref().map(|w| w.text.clone()),
@@ -1311,7 +1317,7 @@ fn sites_data(
                 // While shared on the LAN (ADR 0076 §4).
                 "lan_url": lan.get(host).and_then(|port| lan_ip.map(|ip| format!("http://{ip}:{port}"))),
                 "framework_version": framework_version(site.driver, &site.project),
-                "node": node_json(&kiln_runtime::node::node_for_dir(&nodes, default_node.as_deref(), &site.project)),
+                "node": node_json(&kiln_runtime::node::node_for_dir(&nodes, default_node.as_deref(), &site.project), &site.project),
             })
         })
         .collect();
@@ -1403,6 +1409,7 @@ pub fn start(
     ] {
         crate::coexist::choose_port(&mut store, kind, chosen, auto_ports, needed, &ports)?;
     }
+    crate::ext::opcache_once(&mut store)?;
     // PHP workers first, so Caddy never points at ports nobody listens on.
     let supervisor = crate::pool::supervisor()?;
     let pools = crate::pool::plan(&store, None)?;

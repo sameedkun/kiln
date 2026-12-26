@@ -32,6 +32,7 @@ import { SiteCheck } from "./SiteCheck";
 import { ConfigEditor } from "./ConfigEditor";
 import { SiteCommands } from "./SiteCommands";
 import { SiteNames } from "./SiteNames";
+import { duration } from "./words";
 
 const minor = (version: string) => version.split(".").slice(0, 2).join(".");
 
@@ -221,7 +222,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
           </span>
         </SettingRow>
         )}
-        <SettingRow title={site.node.version ? `Node ${site.node.version}` : "Node"}>{nodeWhy(site)}</SettingRow>
+        {site.node.used !== false && <SettingRow title={site.node.version ? `Node ${site.node.version}` : "Node"}>{nodeWhy(site)}</SettingRow>}
         <SettingRow
           title="HTTPS"
           control={
@@ -230,7 +231,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
                 hideLabel
                 label="HTTPS"
                 checked={site.secure}
-                onChange={(on) => run([on ? "secure" : "unsecure", site.host], `${site.host} is served over ${on ? "HTTPS" : "HTTP"} now; an APP_URL on it follows.`)}
+                onChange={(on) => run([on ? "secure" : "unsecure", site.host], `${site.host} is served over ${on ? "HTTPS" : "HTTP"} now${site.driver === "laravel" ? "; an APP_URL on it follows" : ""}.`)}
               />
             ) : (
               <Button
@@ -246,7 +247,7 @@ export function SitePage({ host, go }: { host: string; go: (page: string) => voi
             )
           }
         >
-          {caReady || site.secure ? "With Kiln's own certificate. An APP_URL on this name follows the switch, and History can undo it." : "Needs Kiln's certificate authority, set up once for every site."}
+          {caReady || site.secure ? `With Kiln's own certificate.${site.driver === "laravel" ? " An APP_URL on this name follows the switch, and" : ""} History can undo it.` : "Needs Kiln's certificate authority, set up once for every site."}
         </SettingRow>
         <SiteRequestsRow host={site.host} onShow={() => setTab("requests")} />
       </Section>
@@ -419,7 +420,7 @@ function SiteProcesses({ site, onLog }: { site: Site; onLog: (source: string) =>
           <Row
             key={p.kind}
             // The row's own menu, in a column of its own (the third run's point 14).
-            columns="minmax(130px,1fr) minmax(200px,2.2fr) 190px 32px"
+            columns="minmax(110px,1fr) minmax(170px,2.2fr) 190px 32px"
             actions={
               instance ? (
                 <Menu
@@ -538,7 +539,7 @@ export function requestsLine(r: SiteRequests): { day: string; failed: number; ty
   return {
     day: day === null ? `${r.count.toLocaleString()} since ${since}` : day === 0 ? "None in the last 24 hours" : `${day.toLocaleString()} in the last 24 hours`,
     failed: r.failing_hours ? sum(r.failing_hours) : r.failures,
-    typical: `Median ${r.median_ms} ms since ${since}.`,
+    typical: `Median ${duration(r.median_ms)} since ${since}.`,
   };
 }
 
@@ -1054,7 +1055,7 @@ function SiteRequestsTab({ host }: { host: string }) {
         <>
           <li className="figures border-b border-line px-1 py-4 text-[13px] text-text-2">
             <span className="text-sm font-medium text-text">
-              {requestCount(r.count)}: half answered within {r.median_ms} ms, 95 in 100 within {r.p95_ms} ms.
+              {requestCount(r.count)}: half answered within {duration(r.median_ms)}, 95 in 100 within {duration(r.p95_ms)}.
             </span>
             {r.statuses && <span className="mt-0.5 block">{answersText(r.statuses)}</span>}
           </li>
@@ -1074,7 +1075,7 @@ function SiteRequestsTab({ host }: { host: string }) {
           {r.slowest.length > 0 && <li className="px-1 pb-1 pt-4 text-xs font-medium text-text-3">The slowest</li>}
           {r.slowest.map((q, i) => (
             <Row key={`${q.at}-${i}`} columns="90px 56px minmax(160px,1fr) 70px">
-              <span className="figures text-right text-[12.5px] font-medium">{q.ms} ms</span>
+              <span className="figures text-right text-[12.5px] font-medium">{duration(q.ms)}</span>
               <span className={`figures text-[12.5px] ${q.status >= 500 ? "text-bad font-medium" : "text-text-2"}`}>{q.status}</span>
               <span className="truncate font-mono text-xs" title={`${q.method} ${q.uri}`}>
                 {q.method} {q.uri}

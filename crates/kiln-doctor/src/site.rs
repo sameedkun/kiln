@@ -485,9 +485,16 @@ fn keys(n: usize) -> &'static str {
     if n == 1 { "key" } else { "keys" }
 }
 
+/// The settings written as comments, as settings.
+fn uncommented(text: &str) -> String {
+    let lines = text.lines().filter_map(|l| l.trim().strip_prefix('#'));
+    lines.map(str::trim).collect::<Vec<_>>().join("\n")
+}
+
 /// Keys `.env.example` has that `.env` lacks (a warning), and the other way round (a note:
 /// often the developer's own).
-fn against_example(mine: &[Entry], example: &[Entry], out: &mut Vec<Finding>) {
+fn against_example(mine: &[Entry], example: &str, out: &mut Vec<Finding>) {
+    let listed = entries(example);
     let missing_from = |from: &[Entry], of: &[Entry]| {
         let mut names: Vec<String> = Vec::new();
         for e in of {
@@ -497,7 +504,7 @@ fn against_example(mine: &[Entry], example: &[Entry], out: &mut Vec<Finding>) {
         }
         names
     };
-    let lacking = missing_from(mine, example);
+    let lacking = missing_from(mine, &listed);
     out.push(if lacking.is_empty() {
         finding(
             Area::EnvFile,
@@ -519,7 +526,10 @@ fn against_example(mine: &[Entry], example: &[Entry], out: &mut Vec<Finding>) {
             "add them to .env (their values are the project's choice)",
         )
     });
-    let extra = missing_from(example, mine);
+    // Laravel's own example lists some as comments (`# DB_HOST=127.0.0.1`): that counts.
+    let mut known = entries(&uncommented(example));
+    known.extend(listed);
+    let extra = missing_from(&known, mine);
     if !extra.is_empty() {
         out.push(finding(
             Area::EnvFile,
@@ -546,7 +556,7 @@ fn env_file(f: &SiteFacts, out: &mut Vec<Finding>) {
     };
     let mine = entries(env);
     if let Some(example) = &f.env_example {
-        against_example(&mine, &entries(example), out);
+        against_example(&mine, example, out);
     }
     let mut seen: Vec<&str> = Vec::new();
     for e in &mine {
@@ -1417,6 +1427,14 @@ mod tests {
             .find(|f| f.message.contains("doesn't list"))
             .unwrap();
         assert_eq!(note.status, Status::Info);
+        facts.env_example = facts.env_example.map(|e| e + "# MY_TOKEN=\n");
+        let report = diagnose(&facts);
+        assert!(
+            !report
+                .findings
+                .iter()
+                .any(|f| f.message.contains("doesn't list"))
+        );
         assert_eq!(
             note.message,
             "1 key in .env that .env.example doesn't list: MY_TOKEN"

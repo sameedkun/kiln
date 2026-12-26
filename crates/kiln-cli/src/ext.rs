@@ -382,6 +382,54 @@ pub fn toggle(names: &[String], spec: Option<&str>, on: bool) -> Result<(), Stri
     Err(message)
 }
 
+/// The PHP versions whose `OPcache` Kiln turned on by itself, or found as the user wants it.
+const OPCACHE_KEY: &str = "php.opcache_seen";
+
+/// Turns `OPcache` on, once, in each PHP that was installed while Kiln left it off (I-158). A change like
+/// any toggle: in History, where it can be undone, and then it stays off. One the user has toggled is
+/// theirs already.
+pub(crate) fn opcache_once(store: &mut StateStore) -> Result<(), String> {
+    let seen = store.setting(OPCACHE_KEY).map_err(|e| e.to_string())?;
+    let mut seen: Vec<String> = seen
+        .unwrap_or_default()
+        .split(',')
+        .filter(|v| !v.is_empty())
+        .map(str::to_owned)
+        .collect();
+    let before = seen.len();
+    for record in kiln_runtime::installed(store).map_err(|e| e.to_string())? {
+        if seen.contains(&record.version) || is_static(&record) || is_system(&record) {
+            continue;
+        }
+        let ini = ini_path(&record);
+        let on = std::fs::read(&ini)
+            .is_ok_and(|text| kiln_platform::php_ext::loads(&text).contains(&"opcache".to_owned()));
+        let has = shipped(&record)?.contains(&"opcache".to_owned());
+        let theirs = store.entries().map_err(|e| e.to_string())?.iter().any(|e| {
+            e.kind == PHP_EXT_KIND
+                && e.params["name"] == "opcache"
+                && e.params["ini"].as_str() == ini.to_str()
+        });
+        if has && !on && !theirs {
+            say!(
+                "Turning OPcache on in PHP {}: pages load several times faster with it.",
+                record.version
+            );
+            // Without it PHP works as before: no reason not to start.
+            if let Err(e) = toggle(&["opcache".to_owned()], Some(&record.version), true) {
+                say!("Note: OPcache stays off in PHP {}: {e}", record.version);
+            }
+        }
+        seen.push(record.version);
+    }
+    if seen.len() > before {
+        store
+            .set_setting(OPCACHE_KEY, &seen.join(","))
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 /// Toggles in effect on the `php.ini` of `record`, oldest first: (journal id, name, on).
 fn toggles_on(record: &PhpRecord) -> Result<Vec<(u64, String, bool)>, String> {
     let ini = ini_path(record).to_string_lossy().into_owned();

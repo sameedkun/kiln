@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../components/Button";
+import { Hint } from "../components/Hint";
 import { Page } from "../components/Page";
 import { Row, Section } from "../components/Rows";
 import { Status, type StatusState } from "../components/Status";
@@ -9,6 +10,7 @@ import type { DoctorReport, Finding, HistoryList, Operation } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { sentence } from "./words";
 
 /** "Today", "Yesterday" or the date, for grouping operations by day. */
 export function dayOf(ms: number | null, now = new Date()): string {
@@ -247,12 +249,8 @@ export function DoctorPage() {
               <Status state={statusOf[f.status]} label={statusWord[f.status]} />
               <span className="py-1">
                 <span className="block text-xs text-text-3">{areas[f.area] ?? f.area}</span>
-                <span className="text-[13px]">{f.message}</span>
-                {f.fix && (
-                  <span className="mt-1 block text-xs text-text-2">
-                    Fix: <code className="font-mono text-xs text-text">{f.fix}</code>
-                  </span>
-                )}
+                <span className="whitespace-pre-line text-[13px] [overflow-wrap:anywhere]">{sentence(f.message)}</span>
+                {f.fix && <Hint fix={f.fix} />}
               </span>
               {f.run && f.status !== "ok" ? (
                 <Button size="sm" onClick={() => fix(f)}>
