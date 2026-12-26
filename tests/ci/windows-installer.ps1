@@ -248,7 +248,13 @@ Check 'Kiln 0.1.2 is installed, with sites, a proxy, a service that caught a mai
     $out = Run "$installed\kiln.exe" service add mailpit
     $smtp = [int][regex]::Match($out, 'smtp 127\.0\.0\.1:(\d+)').Groups[1].Value
     $script:http = [int][regex]::Match($out, 'http 127\.0\.0\.1:(\d+)').Groups[1].Value
-    Send-MailMessage -SmtpServer 127.0.0.1 -Port $smtp -From app@example.test -To you@example.test -Subject 'old' -Body 'old' -WarningAction SilentlyContinue
+    # Its web page answers a moment before it takes mail.
+    foreach ($try in 1..10) {
+        try {
+            Send-MailMessage -SmtpServer 127.0.0.1 -Port $smtp -From app@example.test -To you@example.test -Subject 'old' -Body 'old' -WarningAction SilentlyContinue -ErrorAction Stop
+            break
+        } catch { if ($try -eq 10) { throw }; Start-Sleep 1 }
+    }
     foreach ($site in 'shop', 'blog') {
         Push-Location (Join-Path $projects $site)
         try { Run "$installed\kiln.exe" link $site | Out-Null } finally { Pop-Location }
