@@ -772,7 +772,7 @@ Check 'kiln share shop (ADR 0076): a trycloudflare.com address that serves the s
     $before = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
     try {
         $out = Kiln share shop
-        $url = [regex]::Match($out, 'https://[a-z0-9-]+\.trycloudflare\.com').Value
+        $url = [regex]::Match($out, 'https://[a-z0-9.-]+\.trycloudflare\.com').Value
         if (-not $url) { throw "no address in:`n$out" }
         # Kiln's side: cloudflared is connected to Cloudflare.
         $id = ((& $Kiln --json service list | Select-Object -Last 1 | ConvertFrom-Json).data.instances | Where-Object { $_.kind -eq 'tunnel' }).name
