@@ -24,6 +24,7 @@ import { AddDialog, AttachDialog, databaseName, isCopy, WireDialog } from "./Ser
 // finds it by asking kilnd.
 
 const kindNames: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL" };
+const databaseKinds = Object.keys(kindNames);
 const kindName = (kind: string | null) => (kind && kindNames[kind]) || "A database server";
 
 /** `kiln migrate databases`' arguments. After `--`, a database can have any name. */
@@ -41,6 +42,12 @@ export function copyArgs(from: string, to: string, databases: { database: string
 
 /** Whether databases of one kind can go into a server of another (ADR 0097 §2). */
 export const fits = (from: string, to: string) => (from === "postgres" ? to === "postgres" : to === "mysql" || to === "mariadb");
+
+/** Kiln's own servers whose databases could go into another of its own, such as MySQL 8.4's into 9.7's. */
+export const ownSources = (all: Instance[]) => {
+  const own = all.filter((i) => !i.external && !i.project && databaseKinds.includes(i.kind));
+  return own.filter((i) => own.some((o) => o.name !== i.name && fits(i.kind, o.kind)));
+};
 
 /** A name nothing there has: shop_2, shop_3… Servers here don't tell `Shop` from `shop`. */
 export function freeName(name: string, taken: string[]): string {
@@ -124,25 +131,27 @@ const put = new Set<string>();
 
 type Step = { at: "find" } | { at: "choose"; from: string } | { at: "preview"; from: string; to: string; args: string[] } | { at: "copy"; job: number };
 
-export function MigratePage({ go }: { go: (page: string) => void }) {
+/** `first`: a server of Kiln's own to copy from, chosen on its page. */
+export function MigratePage({ go, first }: { go: (page: string) => void; first?: string }) {
   const [step, setStep] = useState<Step | null>(null);
   // What was ticked and typed, kept while the user looks at the preview and comes back.
   const choice = useState<Choice>({ to: null, ticked: {}, names: {} });
   const clear = () => choice[1]({ to: null, ticked: {}, names: {} });
 
-  // A copy still running, or one that ended while the user was elsewhere, comes first.
+  // A copy still running comes first, and one that ended while the user was elsewhere, unless they
+  // came for another server's databases.
   useEffect(() => {
     let live = true;
     call<JobRecord[]>("jobs.list")
-      .then((jobs) => jobs.find((j) => isCopy(j) && (j.running || !put.has(j.started))))
+      .then((jobs) => jobs.find((j) => isCopy(j) && (j.running || (!first && !put.has(j.started)))))
       .catch(() => undefined)
-      .then((job) => live && setStep(job ? { at: "copy", job: job.job } : { at: "find" }));
+      .then((job) => live && setStep(job ? { at: "copy", job: job.job } : first ? { at: "choose", from: first } : { at: "find" }));
     return () => {
       live = false;
     };
-  }, []);
+  }, [first]);
 
-  const title = "Move databases in";
+  const title = first ? "Copy databases" : "Move databases in";
   const frame = (back: { label: string; onClick: () => void }, body: ReactNode, actions?: ReactNode) => (
     <Page title={title} leading={<Button variant="quiet" aria-label={back.label} icon={<ArrowLeft16Regular />} onClick={back.onClick} />} actions={actions}>
       {body}
@@ -164,7 +173,7 @@ export function MigratePage({ go }: { go: (page: string) => void }) {
   }
   if (step.at === "choose") {
     return frame(
-      { label: "Back to the servers", onClick: () => setStep({ at: "find" }) },
+      step.from === first ? { label: `Back to ${first}`, onClick: () => go(`service:${first}`) } : { label: "Back to the servers", onClick: () => setStep({ at: "find" }) },
       <Choose from={step.from} choice={choice[0]} setChoice={choice[1]} go={go} onPreview={(to, args) => setStep({ at: "preview", from: step.from, to, args })} />,
     );
   }
@@ -196,6 +205,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
   const services = useRead<ServicesList>("services.list");
   const [connect, setConnect] = useState<{ kind: string; port: number } | "by hand" | null>(null);
   const servers = scan.data?.servers ?? [];
+  const own = ownSources(services.data?.instances ?? []);
   // Connected before, and not answering now.
   const away = (services.data?.instances ?? []).filter((i) => i.external && !i.running && !servers.some((s) => s.attached === i.name));
   const stopped = [
@@ -248,6 +258,24 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
               </Row>
             ))}
           </Section>
+          {own.length > 0 && (
+            <Section title="Kiln's own" meta="into another of its own, such as a newer version">
+              {own.map((i) => (
+                <Row key={i.name} columns={serverCols}>
+                  <RowName>{i.name}</RowName>
+                  <Detail>
+                    <span className="font-mono text-xs">:{mainPort(i)}</span>
+                    {!i.running && " stopped"}
+                  </Detail>
+                  <span className="flex justify-end">
+                    <Button size="sm" aria-label={`Choose databases from ${i.name}`} onClick={() => onChoose(i.name)}>
+                      Choose databases
+                    </Button>
+                  </span>
+                </Row>
+              ))}
+            </Section>
+          )}
           {stopped.length > 0 && (
             <Section title="Not reachable now">
               {stopped.map((s) => (
@@ -290,9 +318,21 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
     return services.data || services.error ? <p className={lead}>{services.error ?? `Kiln isn't connected to ${from} yet, or not any more.`}</p> : null;
   }
   const own = all
-    .filter((i) => !i.external && !i.project && fits(source.kind, i.kind))
-    .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.kind === source.kind) - Number(a.kind === source.kind));
+    .filter((i) => !i.external && !i.project && i.name !== from && fits(source.kind, i.kind))
+    .sort((a, b) => Number(b.running) - Number(a.running) || Number(b.kind === source.kind) - Number(a.kind === source.kind) || b.version.localeCompare(a.version, "en", { numeric: true }));
   const dest = own.find((i) => i.name === choice.to) ?? own[0];
+  const start = (name: string) => (
+    <Button
+      disabled={starting}
+      onClick={async () => {
+        setStarting(true);
+        await run(["service", "start", name], null, () => {});
+        setStarting(false);
+      }}
+    >
+      {starting ? "Starting…" : `Start ${name}`}
+    </Button>
+  );
 
   return (
     <>
@@ -300,15 +340,17 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
         <span className="text-sm">
           <span className="font-semibold">{from}</span> <span className="text-text-2">{`${kindName(source.kind)} on port ${mainPort(source)}`}</span>
         </span>
-        <Chips
-          label="What to do with its databases"
-          value={way}
-          onChange={setWay}
-          options={[
-            { id: "copy", label: "Copy into Kiln" },
-            { id: "stay", label: "Leave them there" },
-          ]}
-        />
+        {source.external && (
+          <Chips
+            label="What to do with its databases"
+            value={way}
+            onChange={setWay}
+            options={[
+              { id: "copy", label: "Copy into Kiln" },
+              { id: "stay", label: "Leave them there" },
+            ]}
+          />
+        )}
       </div>
       {way === "stay" ? (
         <>
@@ -325,7 +367,10 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
         </>
       ) : !dest ? (
         <>
-          <p className={lead}>Kiln has no {source.kind === "postgres" ? "PostgreSQL" : "MySQL or MariaDB"} of its own yet. Add one, and the databases go into it. Both servers can run side by side.</p>
+          <p className={lead}>
+            Kiln has no {!source.external && "other "}
+            {source.kind === "postgres" ? "PostgreSQL" : "MySQL or MariaDB"} {source.external && "of its own "}yet. Add one, and the databases go into it. Both servers can run side by side.
+          </p>
           <Button variant="ink" onClick={() => setOpen("add")}>
             Add a service
           </Button>
@@ -334,20 +379,16 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
         <>
           <div className="mb-6 flex items-end gap-2">
             <Select label="Into" className="w-[240px]" value={dest.name} onChange={(e) => setChoice({ ...choice, to: e.target.value })} options={own.map((i) => ({ value: i.name, label: i.running ? i.name : `${i.name} (stopped)` }))} />
-            {!dest.running && (
-              <Button
-                disabled={starting}
-                onClick={async () => {
-                  setStarting(true);
-                  await run(["service", "start", dest.name], null, () => {});
-                  setStarting(false);
-                }}
-              >
-                {starting ? "Starting…" : `Start ${dest.name}`}
-              </Button>
-            )}
+            {!dest.running && start(dest.name)}
+            {dest.running && !source.running && !source.external && start(from)}
           </div>
-          {dest.running ? <Databases key={`${from} ${dest.name}`} from={source} to={dest} choice={choice} setChoice={setChoice} onPreview={onPreview} /> : <p className={lead}>{dest.name} has to run for Kiln to copy into it.</p>}
+          {!source.running && !source.external ? (
+            <p className={lead}>{from} has to run for Kiln to copy from it.</p>
+          ) : dest.running ? (
+            <Databases key={`${from} ${dest.name}`} from={source} to={dest} choice={choice} setChoice={setChoice} onPreview={onPreview} />
+          ) : (
+            <p className={lead}>{dest.name} has to run for Kiln to copy into it.</p>
+          )}
         </>
       )}
       {open === "add" && <AddDialog sites={sites.data} onClose={() => setOpen(null)} />}
