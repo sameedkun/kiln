@@ -86,7 +86,7 @@ workflow builds and tests the installer and makes a draft GitHub release, to pub
 
 `cargo build --no-default-features` in `src-tauri` makes an app that loads the dev server
 (`npm run dev`) instead. The app's pages are `index.html` (the main window, and `#tray` for
-the popup); the design gallery is `gallery.html`.
+the popup); the gallery of components is `gallery.html`.
 
 **The dev harness** (`dev.html`, served by `npm run dev`, never built): the real app's pages
 in a browser, with Tauri's calls answered by a fake `kilnd` (`src/dev/fake.ts`). Changes play
@@ -112,10 +112,10 @@ Edge, and `npm run screenshots -- home site` only those; run it when a page they
 | `src/app/` | The app's pages: `api.ts` (every call to `kilnd`, jobs, events), the main window, Home, Settings, the tray popup, the preview dialog for changes |
 | `src-tauri/` | The Tauri app: `bridge.rs` (calls and events), `placement.rs` (where the popup goes), `settings.rs` (`%APPDATA%\Kiln\app.json`), `main.rs` (windows, tray, commands) |
 | `src/dev/` | The dev harness: `main.ts` mocks Tauri's IPC, `fake.ts` is the fake daemon |
-| `src/gallery/` | The design gallery: every screen of the app (`screens/`, clickable; `?page=sites`, `?page=site:shop.test`…), the tray popup and the components, with sample data (`sample.ts`) that drafts the API's shapes |
+| `src/gallery/` | The design gallery: the app's components and its tray popup, each state beside the others. For the pages, use the dev harness |
 | `src/styles/contrast.test.ts` | Contrast measured from the design values: each fill blended over the backdrop, WCAG AA |
-| `e2e/gallery.spec.ts` | axe in Edge in each appearance and high contrast; screenshots under `test-results/` |
-| `e2e/pages.spec.ts` | the app's own pages on the dev harness: axe in light and dark, and nothing running out of the smallest window |
+| `e2e/gallery.spec.ts` | the components: axe in Edge in each appearance; screenshots under `test-results/` |
+| `e2e/pages.spec.ts` | the app's own pages on the dev harness: axe in light and dark, the steps of moving databases and sites in, high contrast, and nothing running out of the smallest window |
 
 ### The documentation site
 
@@ -155,7 +155,7 @@ npm run dev          # the gallery and the dev harness at http://localhost:1420/
 npm run typecheck
 npm test
 npm run build && npm run check:offline
-npm run e2e          # builds must be current: runs the gallery in Edge
+npm run e2e          # builds must be current: runs the gallery and the pages in Edge
 ```
 
 More property-test cases (CI uses 512):

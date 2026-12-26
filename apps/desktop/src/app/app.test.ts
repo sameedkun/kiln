@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 // send the daemon's events.
 const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
 let handler: ((e: { payload: unknown }) => void) | null = null;
+let reconnected: (() => void) | null = null;
 vi.mock("@tauri-apps/api/core", () => ({
   invoke: vi.fn(async (command: string, args: Record<string, unknown>) => {
     const key = command === "api" ? (args.method as string) : command;
@@ -13,7 +14,11 @@ vi.mock("@tauri-apps/api/core", () => ({
   }),
 }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: vi.fn(async (_name: string, h: (e: { payload: unknown }) => void) => {
+  listen: vi.fn(async (name: string, h: (e: { payload: unknown }) => void) => {
+    if (name === "kiln-reconnected") {
+      reconnected = () => h({ payload: null });
+      return () => (reconnected = null);
+    }
     handler = h;
     return () => (handler = null);
   }),
@@ -62,6 +67,27 @@ describe("runJob", () => {
     const end = await runJob(["undo", "12"], "preview", (e) => lines.push(e.type));
     expect(end.needs_confirmation).toBe(true);
     expect(lines).toEqual(["preview", "confirm"]);
+  });
+
+  it("asks again after kilnd was away: its end isn't told twice, and one started anew doesn't know it", async () => {
+    const finished = { job: 3, ok: true, exit: 0, needs_confirmation: false, last: { type: "result" } };
+    const away = async (then: () => unknown) => {
+      answers["jobs.start"] = () => ({ job: 3 });
+      answers["jobs.get"] = () => ({ running: true, started: "10:00", finished: null, events: [] });
+      const end = runJob(["undo", "12"], "apply");
+      await new Promise((r) => setTimeout(r));
+      answers["jobs.get"] = then;
+      reconnected?.();
+      return end;
+    };
+    expect(await away(() => ({ running: false, started: "10:00", finished, events: [] }))).toEqual(finished);
+    expect(reconnected).toBeNull();
+    await expect(
+      away(() => {
+        throw "no job 3";
+      }),
+    ).rejects.toThrow("started again");
+    await expect(away(() => ({ running: false, started: "11:00", finished, events: [] }))).rejects.toThrow("started again");
   });
 
   it("stops listening when the daemon refuses the job", async () => {

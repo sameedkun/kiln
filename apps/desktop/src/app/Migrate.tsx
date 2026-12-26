@@ -14,7 +14,8 @@ import { TextField } from "../components/TextField";
 import { call, followJob, message, runJob, type CopyItem, type CopyPlan, type Instance, type JobEvent, type JobFinished, type JobRecord, type MigrateScan, type ServiceDatabases, type ServicesList, type Site, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { mainPort } from "./Home";
-import { fewNames, useRead } from "./hooks";
+import { fewNames, useOnce, useRead } from "./hooks";
+import { ReadState } from "./ReadState";
 import { size } from "./ServicePage";
 import { AddDialog, AttachDialog, databaseName, isCopy, WireDialog } from "./ServicesPage";
 
@@ -131,27 +132,22 @@ const put = new Set<string>();
 
 type Step = { at: "find" } | { at: "choose"; from: string } | { at: "preview"; from: string; to: string; args: string[] } | { at: "copy"; job: number };
 
-/** `first`: a server of Kiln's own to copy from, chosen on its page. */
-export function MigratePage({ go, first }: { go: (page: string) => void; first?: string }) {
-  const [step, setStep] = useState<Step | null>(null);
+/** `from`: a server of Kiln's own to copy from, chosen on its page. */
+export function MigratePage({ go, from }: { go: (page: string) => void; from?: string }) {
+  const [chosen, setStep] = useState<Step | null>(null);
   // What was ticked and typed, kept while the user looks at the preview and comes back.
   const choice = useState<Choice>({ to: null, ticked: {}, names: {} });
   const clear = () => choice[1]({ to: null, ticked: {}, names: {} });
 
-  // A copy still running comes first, and one that ended while the user was elsewhere, unless they
-  // came for another server's databases.
-  useEffect(() => {
-    let live = true;
-    call<JobRecord[]>("jobs.list")
-      .then((jobs) => jobs.find((j) => isCopy(j) && (j.running || (!first && !put.has(j.started)))))
-      .catch(() => undefined)
-      .then((job) => live && setStep(job ? { at: "copy", job: job.job } : first ? { at: "choose", from: first } : { at: "find" }));
-    return () => {
-      live = false;
-    };
-  }, [first]);
+  // A copy still running comes first, and one that ended while the user was elsewhere, unless they came
+  // for another server's databases. When kilnd can't say, the page doesn't begin as if there were none.
+  const first = useOnce<Step>(from ?? "", async () => {
+    const job = (await call<JobRecord[]>("jobs.list")).find((j) => isCopy(j) && (j.running || (!from && !put.has(j.started))));
+    return job ? { at: "copy", job: job.job } : from ? { at: "choose", from } : { at: "find" };
+  });
+  const step = chosen ?? first.data;
 
-  const title = first ? "Copy databases" : "Move databases in";
+  const title = from ? "Copy databases" : "Move databases in";
   const frame = (back: { label: string; onClick: () => void }, body: ReactNode, actions?: ReactNode) => (
     <Page title={title} leading={<Button variant="quiet" aria-label={back.label} icon={<ArrowLeft16Regular />} onClick={back.onClick} />} actions={actions}>
       {body}
@@ -159,7 +155,7 @@ export function MigratePage({ go, first }: { go: (page: string) => void; first?:
   );
   const leave = { label: "Back to Services", onClick: () => go("services") };
 
-  if (!step) return frame(leave, null);
+  if (!step) return frame(leave, <ReadState read={first} what="whether a copy is running" />);
   if (step.at === "find") {
     return (
       <Find
@@ -173,7 +169,7 @@ export function MigratePage({ go, first }: { go: (page: string) => void; first?:
   }
   if (step.at === "choose") {
     return frame(
-      step.from === first ? { label: `Back to ${first}`, onClick: () => go(`service:${first}`) } : { label: "Back to the servers", onClick: () => setStep({ at: "find" }) },
+      step.from === from ? { label: `Back to ${from}`, onClick: () => go(`service:${from}`) } : { label: "Back to the servers", onClick: () => setStep({ at: "find" }) },
       <Choose from={step.from} choice={choice[0]} setChoice={choice[1]} go={go} onPreview={(to, args) => setStep({ at: "preview", from: step.from, to, args })} />,
     );
   }
@@ -231,9 +227,8 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
       {frame(
         <>
           <p className={lead}>Kiln copies databases from another tool's server into one of its own, and compares every copy with what it read. It only reads from the other server, so you can go back at any time.</p>
-          {scan.error && <p className="text-[13px] text-bad">{scan.error}</p>}
           <Section title="Running on this PC">
-            {!scan.data && !scan.error && <li className={empty}>Looking for database servers…</li>}
+            <ReadState as="li" read={scan} what="the database servers on this PC" busy="Looking for database servers…" />
             {scan.data && servers.length === 0 && <li className={empty}>None but Kiln's own. Start the server in DBngin, Herd, XAMPP or Docker, then scan again.</li>}
             {servers.map((s) => (
               <Row key={s.port} columns={serverCols}>
@@ -276,6 +271,7 @@ function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode
               ))}
             </Section>
           )}
+          {services.error && <ReadState read={services} what="the servers you connected before" />}
           {stopped.length > 0 && (
             <Section title="Not reachable now">
               {stopped.map((s) => (
@@ -315,7 +311,7 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
   const source = all.find((i) => i.name === from);
   if (!source) {
     // Just connected: the list is read again in a moment.
-    return services.data || services.error ? <p className={lead}>{services.error ?? `Kiln isn't connected to ${from} yet, or not any more.`}</p> : null;
+    return services.data && !services.error ? <p className={lead}>{`Kiln isn't connected to ${from} yet, or not any more.`}</p> : <ReadState read={services} what="your services" />;
   }
   const own = all
     .filter((i) => !i.external && !i.project && i.name !== from && fits(source.kind, i.kind))
@@ -400,9 +396,14 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
 function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance; to: Instance; choice: Choice; setChoice: (c: Choice) => void; onPreview: (to: string, args: string[]) => void }) {
   const theirs = useRead<ServiceDatabases>("services.databases", { name: from.name });
   const ours = useRead<ServiceDatabases>("services.databases", { name: to.name });
-  const error = theirs.error ?? ours.error;
-  if (error) return <p className="m-0 max-w-[68ch] text-[13px] text-bad">{error}</p>;
-  if (!theirs.data || !ours.data) return <p className="m-0 px-1 text-[13px] text-text-2">Asking both servers for their databases…</p>;
+  const states = (
+    <>
+      <ReadState read={theirs} what={`the databases of ${from.name}`} />
+      {/* One line while both are read; each says for itself when it can't be. */}
+      {(theirs.data || ours.error) && <ReadState read={ours} what={`the databases of ${to.name}`} />}
+    </>
+  );
+  if (!theirs.data || !ours.data) return states;
 
   // Kiln's own copy that was cut off is made again under its name, so it isn't in the way.
   const taken = ours.data.databases.filter((d) => !d.unfinished).map((d) => d.name);
@@ -427,6 +428,7 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
   const tickAll = (on: boolean) => setChoice({ ...choice, ticked: Object.fromEntries(rows.map((r) => [r.name, on])) });
   return (
     <>
+      {states}
       <Section
         title="Databases"
         meta={rows.length ? `${chosen.length} of ${rows.length} · ${size(chosen.reduce((n, r) => n + r.bytes, 0))}` : undefined}
@@ -442,7 +444,7 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
       >
         {rows.length === 0 && <li className={empty}>{from.name} has no databases besides the server's own.</li>}
         {rows.map((r) => (
-          <Row key={r.name} columns="minmax(130px,1.2fr) 80px minmax(110px,1fr) minmax(180px,260px)">
+          <Row key={r.name} columns="minmax(170px,1.5fr) 68px minmax(80px,1fr) minmax(180px,1.4fr)">
             <span className="flex min-w-0 text-sm font-semibold">
               <Checkbox checked={r.ticked} onChange={(on) => setChoice({ ...choice, ticked: { ...choice.ticked, [r.name]: on } })}>
                 {r.name}
@@ -475,23 +477,15 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
 
 /** The third step: what Kiln found out about each database before anything is made. */
 function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string; args: string[]; onBack: () => void; onCopy: (job: number) => void }) {
-  const [plan, setPlan] = useState<CopyPlan | null>(null);
+  const asked = useOnce<CopyPlan>(args.join("\n"), async () => {
+    const end = await runJob(args, "preview");
+    // With every database refused it ends in an error, and the plan says why for each.
+    if (!end.last.data) throw new Error(end.last.message ?? "Kiln didn't say what it would do.");
+    return end.last.data as CopyPlan;
+  });
+  const plan = asked.data;
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
-  useEffect(() => {
-    let live = true;
-    runJob(args, "preview")
-      .then((end) => {
-        if (!live) return;
-        // With every database refused it ends in an error, and the plan says why for each.
-        if (end.last.data) setPlan(end.last.data as CopyPlan);
-        else setError(end.last.message ?? "Kiln didn't say what it would do.");
-      })
-      .catch((e) => live && setError(message(e)));
-    return () => {
-      live = false;
-    };
-  }, [args]);
 
   const ready = (plan?.databases ?? []).filter((d) => d.state !== "blocked");
   const blocked = (plan?.databases ?? []).filter((d) => d.state === "blocked");
@@ -513,7 +507,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
           {error}
         </p>
       )}
-      {!plan && !error && <p className={lead}>Asking both servers whether everything fits…</p>}
+      <ReadState read={asked} what="the plan" busy="Asking both servers whether everything fits…" />
       {plan && (
         <>
           <p className={lead}>
@@ -527,7 +521,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
           {ready.length > 0 && (
             <Section title="Copied and checked" meta={`${ready.length} · ${size(ready.reduce((n, d) => n + d.bytes, 0))}`}>
               {ready.map((d) => (
-                <Row key={d.database} columns="minmax(180px,1fr) 90px 100px minmax(200px,1.6fr)">
+                <Row key={d.database} columns="minmax(130px,1fr) 72px 76px minmax(180px,1.6fr)">
                   <RowName sub={d.to !== d.database ? `as ${d.to}` : undefined}>{d.database}</RowName>
                   <Detail mono>{size(d.bytes)}</Detail>
                   <Detail>{`${d.tables} table${d.tables === 1 ? "" : "s"}`}</Detail>
@@ -554,8 +548,8 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
             {starting ? "Starting…" : ready.length === 1 ? `Copy ${ready[0].database}` : `Copy ${ready.length} databases`}
           </Button>
         )}
-        {(plan || error) && (
-          <Button disabled={starting} onClick={onBack}>
+        {(plan || asked.error) && (
+          <Button disabled={starting} onClick={onBack} className={asked.error ? "mt-4" : ""}>
             Back
           </Button>
         )}
@@ -690,7 +684,7 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
         const differences = i.differences ?? [];
         const [dot, words]: [StatusState, string] = over && begun[i.state] !== undefined ? ["stopped", "Not known"] : looks[i.state];
         return (
-          <Row key={i.database} columns="minmax(180px,1fr) 170px minmax(220px,2fr)">
+          <Row key={i.database} columns="minmax(130px,1fr) 150px minmax(200px,2fr)">
             <RowName sub={i.to !== i.database ? `as ${i.to}` : undefined}>{i.database}</RowName>
             <Status state={dot} label={words} />
             <span className="min-w-0 text-[12.5px] text-text-2">
@@ -747,28 +741,31 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
   const there = useRead<ServiceDatabases>(to ? "services.databases" : null, { name: to });
   const [wire, setWire] = useState<{ site: Site; database: string } | null>(null);
   const instance = services.data?.instances.find((i) => i.name === to);
+  const failed = [services, sites, there].find((r) => r.error);
   const rows = items.flatMap((i) => (i.sites ?? []).map((host) => ({ host, item: i, site: sites.data?.sites.find((s) => s.host === host) })));
   if (rows.length === 0) return null;
   const moved = (host: string, database: string) => there.data?.databases.some((d) => d.name.toLowerCase() === database.toLowerCase() && d.used_by.includes(host)) ?? false;
   return (
     <>
       <Section title="Sites that used them">
+        {failed && <ReadState as="li" read={failed} what="where these sites point now" />}
         {rows.map(({ host, item, site }) => {
           const done = moved(host, item.to);
           return (
-            <Row key={host} columns="minmax(180px,1fr) minmax(220px,2fr) 170px">
+            <Row key={host} columns="minmax(130px,1fr) minmax(180px,2fr) 170px">
               <RowName>
                 <button type="button" className="hover:underline" onClick={() => go(`site:${host}`)}>
                   {host}
                 </button>
               </RowName>
-              <Detail>{done ? `uses ${item.to} on ${to}` : `still uses ${item.database} on ${from}`}</Detail>
+              <Detail>{done ? `uses ${item.to} on ${to}` : there.data ? `still uses ${item.database} on ${from}` : there.error ? "not known" : ""}</Detail>
               <span className="flex justify-end">
                 {done ? (
                   <Status state="running" label="Moved" />
                 ) : (
                   site &&
-                  instance && (
+                  instance &&
+                  there.data && (
                     <Button size="sm" aria-label={`Point ${host} at the copy`} onClick={() => setWire({ site, database: item.to })}>
                       Point it at the copy…
                     </Button>

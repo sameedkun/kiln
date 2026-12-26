@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-// The real pages, rendered against canned daemon answers: what the gallery's mock screens
+// The real pages, rendered against canned daemon answers: what the browser checks
 // don't cover (ADR 0058, ADR 0059).
 const answers: Record<string, (args: Record<string, unknown>) => unknown> = {};
 const asked: { key: string; args: Record<string, unknown> }[] = [];

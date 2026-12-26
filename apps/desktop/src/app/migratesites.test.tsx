@@ -76,6 +76,20 @@ beforeEach(() => {
 });
 afterEach(cleanup);
 
+describe("when kilnd can't say", () => {
+  it("doesn't begin as if nothing was being moved, and asks again", async () => {
+    answers["jobs.list"] = () => {
+      throw new Error("the pipe is busy");
+    };
+    shell(<MigrateSitesPage go={() => {}} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read whether sites are being moved in: the pipe is busy");
+    expect(asked.some((a) => a.key === "migrate.sites")).toBe(false);
+    answers["jobs.list"] = () => [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: /^Set up \d+ in Kiln$/ })).toBeTruthy();
+  });
+});
+
 describe("an import's words", () => {
   it("names what was ticked, and installs PHP only for a site that lacks it", () => {
     expect(importArgs([code, shop], true, false)).toEqual(["migrate", "sites", "--", "D:\\Code", "shop.test"]);

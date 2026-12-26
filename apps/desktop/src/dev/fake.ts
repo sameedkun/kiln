@@ -77,6 +77,7 @@ interface Theirs {
 const theirs: Theirs[] = [
   { name: "shopchan", bytes: 48_234_496, tables: 31, used_by: [] },
   { name: "journal", bytes: 12_582_912, tables: 12, used_by: [] },
+  { name: "customer_portal_staging_2025", bytes: 5_242_880, tables: 18, used_by: [] },
   { name: "analytics", bytes: 734_003_200, tables: 9, used_by: [], note: "the table hits has no transactions, so stop what writes to it while copying" },
   { name: "legacy", bytes: 3_145_728, tables: 44, used_by: [], ends: "differs" },
   { name: "reports", bytes: 1_048_576, tables: 6, used_by: [], ends: "fails" },
