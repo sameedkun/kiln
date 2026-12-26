@@ -103,6 +103,13 @@ export const oneSided = (changes: Preview[]): boolean => changes.length > 1 && c
 
 /** Breaks where a word ends, and inside one only when it has to; two spaces stay two. */
 const wraps = "whitespace-pre-wrap [overflow-wrap:anywhere]";
+/** Whether values are shown letter after letter, so that Hebrew or Arabic ones in a path don't turn it
+ * round: for a program somebody else may have written the file of. Elsewhere it would only be hard to read. */
+const ExactContext = createContext(false);
+const Exact = ({ children }: { children: string | null }) => {
+  const exact = useContext(ExactContext);
+  return children === null ? "(none)" : exact ? <bdo dir="ltr">{children}</bdo> : children;
+};
 
 function OneSided({ changes }: { changes: Preview[] }) {
   return (
@@ -113,7 +120,9 @@ function OneSided({ changes }: { changes: Preview[] }) {
         {changes.map((c, i) => (
           <Fragment key={i}>
             <dt className={`text-text-2 ${wraps}`}>{c.target}</dt>
-            <dd className={`m-0 font-mono text-text ${wraps}`}>{c.after ?? c.before}</dd>
+            <dd className={`m-0 font-mono text-text ${wraps}`}>
+              <Exact>{c.after ?? c.before}</Exact>
+            </dd>
           </Fragment>
         ))}
       </dl>
@@ -130,17 +139,17 @@ function ChangeView({ c }: { c: Preview }) {
         {c.before === c.after ? (
           <div className={wraps}>
             <span className="text-text-3">as before </span>
-            {c.after ?? "(none)"}
+            <Exact>{c.after}</Exact>
           </div>
         ) : (
           <>
             <div className={wraps}>
               <span className="text-text-3">before </span>
-              {c.before ?? "(none)"}
+              <Exact>{c.before}</Exact>
             </div>
             <div className={wraps}>
               <span className="text-text-3">after </span>
-              {c.after ?? "(none)"}
+              <Exact>{c.after}</Exact>
             </div>
           </>
         )}
@@ -294,11 +303,9 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     [execute, toast, dismiss],
   );
 
-  const confirm = useCallback((title: string, args: string[], done: string | null) => {
+  /** Shows what a change would do: the question's own answer is kept in `waiting`. */
+  const look = useCallback((title: string, args: string[], done: string | null) => {
     const events: JobEvent[] = [];
-    // One question at a time: an earlier one still open is answered by this one taking its place.
-    answer(false);
-    const made = new Promise<boolean>((resolve) => (waiting.current = resolve));
     const mine = waiting.current;
     setAsk({ title, args, done, events, phase: "previewing" });
     runJob(args, "preview", (e) => events.push(e))
@@ -320,8 +327,15 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
         );
       })
       .catch((e) => setAsk((a) => (a ? { ...a, phase: "ready", error: message(e) } : a)));
-    return made;
   }, [toast, answer]);
+
+  const confirm = useCallback((title: string, args: string[], done: string | null) => {
+    // One question at a time: an earlier one still open is answered by this one taking its place.
+    answer(false);
+    const made = new Promise<boolean>((resolve) => (waiting.current = resolve));
+    look(title, args, done);
+    return made;
+  }, [look, answer]);
 
   // The dialog stays open while it works, with "Working…" in its button; a failure is shown
   // in it, and the outcome's toast once it has closed.
@@ -349,6 +363,9 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
   // ahead (nothing to change, an error) shows only why.
   const stopped = Boolean(ask?.error) && !ask?.failed;
   const blocked = ask?.phase !== "ready" || stopped;
+  // A yes to what was shown (`with`) can't be given again once it failed, as something may be another
+  // now: it is looked at anew.
+  const stale = Boolean(ask?.failed) && (ask?.events ?? []).some((e) => e.type === "confirm" && e.with?.length);
 
   return (
     <Context.Provider
@@ -381,8 +398,8 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
                 {ask.instead.label}
               </Button>
             )}
-            <Button variant="ink" onClick={apply} disabled={blocked}>
-              {ask?.phase === "applying" ? "Working…" : (ask?.action ?? "Confirm")}
+            <Button variant="ink" onClick={() => (stale && ask ? look(ask.title, ask.args, ask.done) : apply())} disabled={blocked}>
+              {ask?.phase === "applying" ? "Working…" : stale ? "Look again" : (ask?.action ?? "Confirm")}
             </Button>
           </>
         }
@@ -399,12 +416,14 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
             {n.text}
           </p>
         ))}
-        {!stopped && previews.map((p, i) => (
-          <div key={i} className="mt-3">
-            <p className="m-0 mb-2 font-medium text-text">{p.summary}</p>
-            {p.changes && oneSided(p.changes) ? <OneSided changes={p.changes} /> : p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
-          </div>
-        ))}
+        <ExactContext value={ask?.args[0] === "service" && ask.args[1] === "define"}>
+          {!stopped && previews.map((p, i) => (
+            <div key={i} className="mt-3">
+              <p className="m-0 mb-2 font-medium text-text">{p.summary}</p>
+              {p.changes && oneSided(p.changes) ? <OneSided changes={p.changes} /> : p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
+            </div>
+          ))}
+        </ExactContext>
         {question && !stopped && <p className="m-0 mt-3 text-text">{question}</p>}
       </Dialog>
       <Dialog

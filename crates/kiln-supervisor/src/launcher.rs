@@ -488,16 +488,23 @@ impl ProgramWorker {
                 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
                 command.creation_flags(CREATE_NO_WINDOW);
             }
-            if let Ok(mut stopper) = command.spawn() {
-                let mut pumps = pump_output(&mut stopper, &self.log);
-                if !exits_within(&mut stopper, patience) {
-                    let _ = stopper.kill();
-                    let _ = stopper.wait();
+            match command.spawn() {
+                Ok(mut stopper) => {
+                    let mut pumps = pump_output(&mut stopper, &self.log);
+                    if !exits_within(&mut stopper, patience) {
+                        let _ = stopper.kill();
+                        let _ = stopper.wait();
+                    }
+                    logfile::drain(&mut pumps, OUTPUT_DRAIN);
+                    if exits_within(&mut self.child, patience) {
+                        return;
+                    }
                 }
-                logfile::drain(&mut pumps, OUTPUT_DRAIN);
-                if exits_within(&mut self.child, patience) {
-                    return;
-                }
+                // Not known otherwise: a database that is ended hard may have to repair its files.
+                Err(e) => self.log.append(
+                    format!("[kiln] its stop command can't be started, so it is ended without it: {program}: {e}\n")
+                        .as_bytes(),
+                ),
             }
         }
         // A project's app with all it started: `go run` wouldn't pass it on.
@@ -624,6 +631,36 @@ mod tests {
         let text = wait_for(&log, "failed");
         assert!(text.contains("processed"), "{text}");
         worker.stop();
+    }
+
+    /// It was silent, and a database then ended hard with nothing that said why (I-161).
+    #[test]
+    fn a_stop_command_that_isnt_there_is_said_in_the_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("nats.log");
+        let mut launcher = PhpCgiLauncher::new(&dir.path().join("php-errors.log")).unwrap();
+        let (program, args) = shell(if cfg!(windows) {
+            "ping -n 60 127.0.0.1 >nul"
+        } else {
+            "sleep 60"
+        });
+        let pool = PoolSpec::program(
+            "nats".into(),
+            program,
+            0,
+            ProgramSpec {
+                args,
+                cwd: Some(dir.path().to_path_buf()),
+                log: log.clone(),
+                stop_command: Some(vec!["kiln-no-such-program".into(), "quit".into()]),
+                ..ProgramSpec::default()
+            },
+        );
+        let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
+        worker.stop();
+        let text = std::fs::read_to_string(&log).unwrap();
+        assert!(text.contains("stop command can't be started"), "{text}");
+        assert!(text.contains("kiln-no-such-program"), "{text}");
     }
 
     /// What `go run` and npm do: the program Kiln starts is only the parent of the one that

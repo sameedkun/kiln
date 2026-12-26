@@ -638,7 +638,9 @@ pub(crate) fn apply(store: &StateStore) -> Result<(), String> {
     } else {
         check_ports(store)?;
         let log_from = std::fs::metadata(supervisor.log_path()).map_or(0, |m| m.len());
+        let ran = given();
         supervisor.start(&pools).map_err(|e| e.to_string())?;
+        settle_pages(pools.pools.iter().filter(|p| !ran.pools.contains(p)));
         // A process on no port can't be seen listening: the supervisor's log says when one
         // started or stopped (ADR 0060 §2).
         let missing = wait_logged(
@@ -982,7 +984,7 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
             provider.ports().first().map_or("port", |p| p.role)
         ));
     }
-    let ui_before = ui_target(provider, &record.ports);
+    remember_page(&record)?;
     let others = ports_of_others(&store, name)?;
     let listeners = crate::coexist::Listeners::now();
     for (role, &port) in &asked {
@@ -1024,12 +1026,7 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         apply(&store)?;
     }
     // A web UI site that followed the old port follows the new one.
-    if let (Some((site, old)), Some((_, new))) = (ui_before, ui_target(provider, &record.ports))
-        && old != new
-        && let Some(proxy) = ui_proxy(site, &old)?
-    {
-        crate::proxy::proxy(site, &new, proxy.secure)?;
-    }
+    settle_page(name)?;
     say!(
         "{name} now uses {}{}.",
         describe_ports(provider, &record.ports),
@@ -1901,6 +1898,7 @@ pub fn resume() -> Result<(), String> {
     let served = apply(&store);
     crate::site_app::resume()?;
     served?;
+
     if running.is_empty() {
         say!("No services should be running.");
     } else {
@@ -1938,6 +1936,10 @@ pub fn restart(name: &str) -> Result<(), String> {
     stopped?;
     apply(&store)?;
     say!("Restarted {name}.");
+    if provider_of(&record.kind).is_ok_and(ServiceProvider::defined) {
+        // Its file may say something else of a page now.
+        attach_uis(&store, &[name.to_owned()]);
+    }
     Ok(())
 }
 
@@ -2026,6 +2028,7 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
         return Ok(());
     }
     let dirs = dirs_of(&record)?;
+    let page = own_page(&store, &record)?;
     store
         .set_service_enabled(name, false)
         .map_err(|e| e.to_string())?;
@@ -2079,12 +2082,12 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
         }
     }
     say!("Removed {name}.");
-    // Its web UI site goes with it, if it was Kiln's for this instance.
-    if let Ok(provider) = provider_of(&record.kind)
-        && let Some((site, target)) = ui_target(provider, &record.ports)
-        && ui_proxy(site, &target)?.is_some()
-    {
-        crate::proxy::unproxy(site)?;
+    // Its web UI site goes with it, if it was Kiln's for this instance: also one its kind has no more.
+    store
+        .remove_setting(&page_key(name))
+        .map_err(|e| e.to_string())?;
+    if let Some((site, _)) = page {
+        crate::proxy::unproxy(&site)?;
     }
     Ok(())
 }
@@ -2240,15 +2243,157 @@ pub(crate) fn ui_target(
     Some((site, format!("http://127.0.0.1:{port}")))
 }
 
-/// The proxy `<site>.test`, if it forwards to `target`: one Kiln made for this instance.
-fn ui_proxy(site: &str, target: &str) -> Result<Option<kiln_state::ProxyRecord>, String> {
-    let host = crate::web::host_name(site)?;
-    let store = crate::web::open_store()?;
+/// The setting that keeps where an instance's own proxy leads. The ports of one the user defined,
+/// and whether it has a page at all, change with its file (ADR 0110), and the proxy has to be found.
+fn page_key(name: &str) -> String {
+    format!("services.page.{name}")
+}
+
+/// The name of the site Kiln serves an instance's page as: one the user defined is called after its
+/// kind, whether its file has a page now or not.
+fn page_site(record: &ServiceRecord) -> Option<String> {
+    let kilns = kiln_services::providers()
+        .iter()
+        .find(|p| p.kind() == record.kind);
+    match kilns {
+        Some(provider) => provider.web_ui().map(|(site, _)| site.to_owned()),
+        None => Some(record.kind.clone()),
+    }
+}
+
+/// The proxy Kiln made for `record`'s web page, and the site's name: only the one that leads to where
+/// Kiln put it. Any other, also one to another port of the instance, is the user's own. An instance
+/// from an older Kiln, which didn't keep that, has it where its page is.
+fn own_page(
+    store: &StateStore,
+    record: &ServiceRecord,
+) -> Result<Option<(String, kiln_state::ProxyRecord)>, String> {
+    let Some(site) = page_site(record) else {
+        return Ok(None);
+    };
+    let kept = store
+        .setting(&page_key(&record.name))
+        .map_err(|e| e.to_string())?;
+    let Some(target) = kept.or_else(|| {
+        let provider = kiln_services::provider(&record.kind)?;
+        ui_target(provider, &record.ports).map(|(_, target)| target)
+    }) else {
+        return Ok(None);
+    };
+    let host = crate::web::host_name(&site)?;
     let normal = |t: &str| kiln_web::ProxyTarget::parse(t).map(|t| t.to_string()).ok();
-    Ok(store
-        .proxy(host.as_str())
-        .map_err(|e| e.to_string())?
-        .filter(|p| normal(&p.target).is_some() && normal(&p.target) == normal(target)))
+    let proxy = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
+    Ok(proxy
+        .filter(|p| normal(&p.target).is_some() && normal(&p.target) == normal(&target))
+        .map(|p| (site, p)))
+}
+
+/// Somebody made or took away the proxy `host`: no instance's page is kept as being there. Kiln keeps
+/// it again after, where it was Kiln.
+pub(crate) fn forget_page(
+    store: &mut StateStore,
+    host: &kiln_core::HostName,
+) -> Result<(), String> {
+    for record in store.services().map_err(|e| e.to_string())? {
+        let here = page_site(&record)
+            .and_then(|site| crate::web::host_name(&site).ok())
+            .is_some_and(|h| h == *host);
+        if here {
+            store
+                .remove_setting(&page_key(&record.name))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps where the pages of `kind`'s instances are, before its file says something else.
+pub(crate) fn remember_pages(kind: &str) -> Result<(), String> {
+    let all = crate::web::open_store()?
+        .services()
+        .map_err(|e| e.to_string())?;
+    all.iter()
+        .filter(|record| record.kind == kind)
+        .try_for_each(remember_page)
+}
+
+/// Keeps where `record`'s own proxy leads, before its ports change.
+fn remember_page(record: &ServiceRecord) -> Result<(), String> {
+    let mut store = crate::web::open_store()?;
+    if let Some((_, proxy)) = own_page(&store, record)? {
+        store
+            .set_setting(&page_key(&record.name), &proxy.target)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+/// The pages of what was started: one the user defined runs as its file says now, and a change of ports
+/// that failed half-way counts from here.
+fn settle_pages<'a>(started: impl Iterator<Item = &'a PoolSpec>) {
+    for pool in started {
+        if let Err(e) = settle_page(&pool.id) {
+            say!(
+                "Note: {}'s web page has its old address still: {e}",
+                pool.id
+            );
+        }
+    }
+}
+
+/// Brings `name`'s own proxy to where its page is now, or takes it away when it has none any more.
+fn settle_page(name: &str) -> Result<(), String> {
+    let mut store = crate::web::open_store()?;
+    let record = record_of(&store, name)?;
+    // One whose file can't be read is left as it is, and so is its page.
+    let Ok(provider) = provider_of(&record.kind) else {
+        return Ok(());
+    };
+    let Some((site, old)) = own_page(&store, &record)? else {
+        return Ok(());
+    };
+    let Some((_, target)) = ui_target(provider, &record.ports) else {
+        crate::proxy::unproxy(&site)?;
+        store
+            .remove_setting(&page_key(name))
+            .map_err(|e| e.to_string())?;
+        return Ok(());
+    };
+    let normal = |t: &str| kiln_web::ProxyTarget::parse(t).map(|t| t.to_string()).ok();
+    if normal(&target) != normal(&old.target) {
+        crate::proxy::proxy(&site, &target, old.secure)?;
+    }
+    store
+        .set_setting(&page_key(name), &target)
+        .map_err(|e| e.to_string())
+}
+
+/// Who has the name `site` would get, in words; a parked project's counts as a linked one's.
+fn taken_by(store: &StateStore, host: &kiln_core::HostName) -> Result<Option<String>, String> {
+    if let Some(site) = crate::web::resolved(store)?
+        .sites
+        .iter()
+        .find(|s| s.host == *host)
+    {
+        return Ok(Some(format!(
+            "{host} is your site in {}",
+            site.project.display()
+        )));
+    }
+    let proxy = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
+    Ok(proxy.map(|p| format!("{host} is a proxy to {}", p.target)))
+}
+
+/// Whether a service of the kind `kind` wouldn't get its name for its page, and why: said before one is
+/// defined. The page of one that is there already isn't in the way.
+pub(crate) fn page_taken(kind: &str) -> Result<Option<String>, String> {
+    let store = crate::web::open_store()?;
+    for record in store.services().map_err(|e| e.to_string())? {
+        if record.kind == kind && own_page(&store, &record)?.is_some() {
+            return Ok(None);
+        }
+    }
+    taken_by(&store, &crate::web::host_name(kind)?)
 }
 
 /// After `kiln service add`: serves the instance's web UI as `<site>.test`, over HTTPS when
@@ -2258,17 +2403,8 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
         return Ok(());
     };
     let host = crate::web::host_name(site)?;
-    let store = crate::web::open_store()?;
-    let taken = store
-        .site(host.as_str())
-        .map_err(|e| e.to_string())?
-        .is_some()
-        || store
-            .proxy(host.as_str())
-            .map_err(|e| e.to_string())?
-            .is_some();
-    drop(store);
-    if taken {
+    let mut store = crate::web::open_store()?;
+    if taken_by(&store, &host)?.is_some() {
         say!(
             "Its web UI is at {target}; {host} is already taken, so `kiln proxy <name> {target}` serves it under another name."
         );
@@ -2276,6 +2412,9 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
     }
     let secure = crate::web::ca_files().is_ok();
     crate::proxy::proxy(site, &target, secure)?;
+    store
+        .set_setting(&page_key(&record.name), &target)
+        .map_err(|e| e.to_string())?;
     if !secure {
         say!(
             "It's served over HTTP until Kiln's CA is set up: `kiln ca init`, then `kiln secure {site}`."

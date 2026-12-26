@@ -134,7 +134,7 @@ export function wrongWith(d: Draft, download: boolean, taken: string[] = []): Wr
   return {
     name: text(d.name, "What it is called."),
     kind: !isKind(d.kind) ? "Small letters, digits and -, beginning with a letter." : taken.includes(d.kind) ? `Kiln has a service called ${d.kind} already.` : undefined,
-    program: download || /^([A-Za-z]:[\\/]|\\\\)/.test(d.program.trim()) ? undefined : "The program's whole path, such as D:\\Tools\\nats-server.exe.",
+    program: download || isWhole(d.program.trim()) ? undefined : "The program's whole path, such as D:\\Tools\\nats-server.exe.",
     args: quote(d.args),
     ports: d.ports.map((p, i) => {
       const port = Number(p.port);
@@ -144,9 +144,13 @@ export function wrongWith(d: Draft, download: boolean, taken: string[] = []): Wr
     }),
     dotenv: readPairs(d.dotenv).wrong,
     variables: readPairs(d.variables).wrong,
-    stop: quote(d.stop),
+    stop: quote(d.stop) ?? stopFirst(splitWords(d.stop)?.[0]),
   };
 }
+
+const isWhole = (path: string) => /^([A-Za-z]:[\\/]|\\\\)/.test(path);
+/** Kiln looks for no program by its name alone. */
+const stopFirst = (first?: string) => (first === undefined || first === "{program}" || isWhole(first) ? undefined : "It begins with {program}, or with a program's whole path.");
 
 export const isRight = (w: Wrong) => Object.entries(w).every(([field, why]) => (field === "ports" ? (why as (string | undefined)[]).every((p) => !p) : !why));
 

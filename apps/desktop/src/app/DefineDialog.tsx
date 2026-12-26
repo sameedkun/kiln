@@ -46,7 +46,8 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
   const set = (more: Partial<Draft>) => setTyped({ ...draft, ...more });
   const taken = of ? [] : [...(catalog.data?.kinds ?? []), ...(catalog.data?.wrong ?? [])].map((k) => k.kind);
   const wrong = wrongWith(draft, Boolean(was?.download), taken);
-  const shown = (field: string, why?: string) => (left[field] ? why : undefined);
+  // One that Kiln has may be wrong as it is: said at once, or the button would be off without a word.
+  const shown = (field: string, why?: string) => (left[field] || was ? why : undefined);
   const leave = (field: string) => () => setLeft((l) => ({ ...l, [field]: true }));
   const next = isRight(wrong) ? definitionOf(draft, was) : null;
   const same = was !== null && next !== null && toToml(next) === toToml(was);
@@ -76,7 +77,9 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
     }
   };
 
-  const more = Boolean(draft.stop || draft.variables || draft.web);
+  // Open where there is something in it, until the user says otherwise: not by what is typed in it.
+  const [extra, setExtra] = useState<boolean | null>(null);
+  const more = extra ?? Boolean(first.stop || first.variables || first.web);
   const roles = draft.ports.map((p) => p.role.trim()).filter(Boolean);
   return (
     <JobDialog title={of ? `Change ${was?.name ?? of}` : "A program of your own"} action="Show what it runs" ready={ready} wide onClose={onClose} work={() => keep(draft.kind, next!.name, toToml(next!), kept.data?.instances ?? [])}>
@@ -134,7 +137,7 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
             onChange={(e) => set({ program: e.target.value })}
             onBlur={leave("program")}
             error={shown("program", wrong.program)}
-            hint={was?.download ? `${was.version}, from ${was.download.url}. For another version, take it from a file.` : undefined}
+            hint={was?.download ? `${was.version}, from ${was.download.url}. For another version, ${kept.data?.instances.length ? `remove ${fewNames(kept.data.instances)} first (the data stays), then ` : ""}take it from a file.` : undefined}
             addon={
               was?.download ? undefined : (
                 <Button
@@ -194,7 +197,7 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
             error={shown("dotenv", wrong.dotenv)}
             hint="One to a line. Kiln sets them when you wire a site to it, and shows them first."
           />
-          <details open={more || undefined}>
+          <details open={more} onToggle={(e) => e.currentTarget.open !== more && setExtra(e.currentTarget.open)}>
             <summary className="cursor-default text-[13px] text-text-2 hover:text-text">Web page, stopping, environment</summary>
             <div className="mt-3 flex flex-col gap-4">
               <Select

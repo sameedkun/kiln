@@ -294,7 +294,7 @@ fn back_up(target: &Target, text: &str) -> Result<String, String> {
 }
 
 /// Writes `text` to `path` whole: a temporary file beside it, swapped in.
-fn write(path: &Path, text: &str) -> Result<(), String> {
+pub(crate) fn write(path: &Path, text: &str) -> Result<(), String> {
     let temp = path.with_extension("kiln-tmp");
     std::fs::write(&temp, text)
         .and_then(|()| kiln_sys::rename_replace(&temp, path))
