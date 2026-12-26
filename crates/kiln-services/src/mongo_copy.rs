@@ -154,7 +154,7 @@ const own = ['admin', 'config', 'local']; \
 const admin = server.getSiblingDB('admin'); \
 let hello; \
 try { hello = admin.runCommand({ hello: 1 }); } catch { hello = admin.runCommand({ isMaster: 1 }); } \
-let run = hello.topologyVersion?.processId?.toString(); \
+let run = JSON.stringify(hello.topologyVersion?.processId); \
 if (!run) { const s = admin.runCommand({ serverStatus: 1 }); run = s.host + ' ' + s.pid; } \
 const about = { \
   run, \
@@ -431,6 +431,14 @@ fn tidy(made: &mut Value) {
     if let Some(map) = made.as_object_mut() {
         map.remove("uuid");
         map.remove("collectionName");
+    }
+    // Version 9 writes down that a time series' buckets are of a fixed length, which earlier ones do
+    // without saying it. Nobody can set it.
+    if let Some(series) = made
+        .pointer_mut("/options/timeseries")
+        .and_then(Value::as_object_mut)
+    {
+        series.remove("fixedBucketing");
     }
     if let Some(indexes) = made["indexes"].as_array_mut() {
         for index in indexes.iter_mut() {
@@ -747,13 +755,18 @@ mod tests {
 
     #[test]
     fn a_time_series_is_the_same_wherever_its_documents_are_filed() {
-        let (a, data) = (document("a"), made("", "1"));
+        let a = document("a");
+        let made = |more: &str| {
+            format!("{{\"options\":{{\"timeseries\":{{\"timeField\":\"t\"{more}}}}},\"indexes\":[],\"collectionName\":\"heat\",\"type\":\"timeseries\"}}")
+                .into_bytes()
+        };
+        let (data, nine) = (made(""), made(",\"fixedBucketing\":true"));
         let files: [&[(&str, &[u8])]; 2] = [
             &[
                 ("heat.metadata.json", &data),
                 ("system.buckets.heat.bson", &a),
             ],
-            &[("heat.metadata.json", &data), ("heat.bson", &a)],
+            &[("heat.metadata.json", &nine), ("heat.bson", &a)],
         ];
         let [old, new] = files.map(|all| contents(all).unwrap());
         assert_eq!(old.documents(), 1);
