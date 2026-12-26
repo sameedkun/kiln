@@ -2128,6 +2128,28 @@ Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
     $out = & $test.FullName --ignored 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') { throw $out }
 }
+# A test of the real kiln, built with it, on servers of its own run with the programs named here.
+function Run-Built([string]$name) {
+    $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter "$name-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $test) { throw "$name was not built: cargo test --workspace --test $name --no-run" }
+    $out = & $test.FullName --ignored 2>&1 | Out-String
+    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') { throw $out }
+}
+Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers' {
+    $env:KILN_TEST_REDIS = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.10.*").FullName
+    $env:KILN_TEST_REDIS_SOURCE = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.8.*").FullName
+    Run-Built 'redis_copy'
+    Run-Built 'redis'
+}
+Check 'kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln''s own, into a number that is free' {
+    Client 'redis-8.8' 9 'SET moved yes' | Out-Null
+    $out = Kiln migrate databases redis-8.8 redis-8.10 9 --yes
+    Expect 'database 9: copied and verified: 1 key(s)' $out
+    Expect 'yes' (Client 'redis-8.10' 9 'GET moved')
+    $again = & $Kiln migrate databases redis-8.8 redis-8.10 9 --yes 2>&1 | Out-String
+    $global:LASTEXITCODE = 0
+    if ($again -notmatch 'mix') { throw "copied over what is there:`n$again" }
+}
 Check 'kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it' {
     $out = '' | & $Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy 2>&1 | Out-String
     $code = $LASTEXITCODE

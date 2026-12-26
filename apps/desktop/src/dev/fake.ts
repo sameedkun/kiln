@@ -95,7 +95,7 @@ interface Numbered {
 const numbered: Numbered[] = [
   { name: "0", keys: 1_204, bytes: 402_000 },
   { name: "1", keys: 18_332, bytes: 9_400_000 },
-  { name: "5", keys: 40, bytes: 88_000, blocked: "it has 3 key(s) of the kind vectorset, which Kiln can't compare, so it doesn't copy them" },
+  { name: "5", keys: 40, bytes: 88_000, blocked: "it has 3 key(s) of the kind vectorset, which Kiln can't compare, so it isn't copied" },
 ];
 
 interface Script {

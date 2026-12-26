@@ -46,6 +46,9 @@ export const fits = (from: string, to: string) => (from === "mysql" || from === 
 /** The services a database of that kind can go into, when there is none. */
 const homes = (kind: string) => (kind === "mysql" || kind === "mariadb" ? "MySQL or MariaDB" : kindName(kind));
 
+/** Under which name a copy goes, where it isn't its own. */
+const elsewhere = (d: { database: string; to: string }) => (d.to === d.database ? undefined : /^\d+$/.test(d.to) ? `into database ${d.to}` : `as ${d.to}`);
+
 /** A database's name as people read it: Redis only has numbers (ADR 0113). */
 export const called = (name: string) => (/^\d+$/.test(name) ? `database ${name}` : name);
 const count = (n: number, what: string) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"}`;
@@ -363,7 +366,7 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
       {way === "stay" ? (
         <>
           <p className={lead}>
-            Nothing is copied. Sites can use {from} as it is: Kiln points them at it, dumps and snapshots its databases when you ask, and never starts, stops or changes it. It has to be running in its own app
+            Nothing is copied. Sites can use {from} as it is: Kiln points them at it{source.databases && ", dumps and snapshots its databases when you ask"}, and never starts, stops or changes it. It has to be running in its own app
             when you work.
           </p>
           <div className="flex gap-2">
@@ -542,7 +545,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
             <Section title="Copied and checked" meta={`${ready.length} · ${size(ready.reduce((n, d) => n + d.bytes, 0))}`}>
               {ready.map((d) => (
                 <Row key={d.database} columns="minmax(130px,1fr) 72px 76px minmax(180px,1.6fr)">
-                  <RowName sub={d.to !== d.database ? `as ${called(d.to)}` : undefined}>{sentence(called(d.database))}</RowName>
+                  <RowName sub={elsewhere(d)}>{sentence(called(d.database))}</RowName>
                   <Detail mono>{size(d.bytes)}</Detail>
                   <Detail>{d.keys === undefined ? count(d.tables, "table") : count(d.keys, "key")}</Detail>
                   <Notes lines={[...(d.state === "replaces" && d.keys === undefined ? [`replaces Kiln's own copy that never finished, after a snapshot of it`] : []), ...d.notes]} />
@@ -708,7 +711,7 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
         const [dot, words]: [StatusState, string] = over && begun[i.state] !== undefined ? ["stopped", "Not known"] : looks[i.state];
         return (
           <Row key={i.database} columns="minmax(180px,1fr) 170px minmax(220px,2fr)">
-            <RowName sub={i.to !== i.database ? `as ${called(i.to)}` : undefined}>{sentence(called(i.database))}</RowName>
+            <RowName sub={elsewhere(i)}>{sentence(called(i.database))}</RowName>
             <Status state={dot} label={words} />
             <span className="min-w-0 text-[12.5px] text-text-2">
               {i.state === "verified" && (
@@ -721,7 +724,7 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
                 <>
                   <Lines lines={differences} />
                   <span className="mt-1 block break-words">
-                    The copy is kept as {called(i.to)} on {to}
+                    The copy is kept{/^\d+$/.test(i.to) ? ` in ${called(i.to)} of ` : ` as ${i.to} on `}{to}
                     {i.sites?.length ? `; ${fewNames(i.sites)} stay${i.sites.length === 1 ? "s" : ""} on the original.` : "."}
                     {i.dump && (
                       <>

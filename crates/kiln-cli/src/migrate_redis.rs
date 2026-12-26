@@ -120,7 +120,9 @@ fn refusals(facts: &Facts, dest: &mut Server, to: &str) -> Vec<String> {
         .unknown
         .iter()
         .map(|(kind, n)| {
-            format!("it has {n} key(s) of the kind {kind}, which Kiln can't compare, so it doesn't copy them")
+            format!(
+                "it has {n} key(s) of the kind {kind}, which Kiln can't compare, so it isn't copied"
+            )
         })
         .collect();
     // Asked with a value of the source, which makes no key: a newer Redis writes what an older one

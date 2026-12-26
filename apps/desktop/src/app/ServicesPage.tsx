@@ -258,7 +258,7 @@ export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: s
         return ok;
       }}
     >
-      <p className="mb-4 mt-0">For a MySQL, MariaDB, PostgreSQL or Redis server Kiln doesn't run, such as Herd's or XAMPP's. Kiln wires sites to it, copies from it when you ask, and never starts, stops or changes it.</p>
+      <p className="mb-4 mt-0">For a MySQL, MariaDB, PostgreSQL or Redis that Kiln doesn't run, such as Herd's or XAMPP's. Kiln never starts, stops or changes it.</p>
       <div className="flex flex-col gap-3">
         <Select
           label="Kind"
