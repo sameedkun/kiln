@@ -78,7 +78,8 @@ describe("a copy's words and figures", () => {
 
   it("offers only servers that read each other's databases", () => {
     expect([fits("mysql", "mariadb"), fits("mariadb", "mysql"), fits("postgres", "postgres")]).toEqual([true, true, true]);
-    expect([fits("mysql", "postgres"), fits("postgres", "mysql"), fits("mysql", "redis")]).toEqual([false, false, false]);
+    expect([fits("mysql", "postgres"), fits("postgres", "mysql"), fits("mysql", "redis"), fits("redis", "mariadb")]).toEqual([false, false, false, false]);
+    expect(fits("redis", "redis")).toBe(true);
   });
 
   it("moves on with the size of what is done, and a line seen twice changes nothing", () => {
@@ -113,6 +114,31 @@ describe("the Migrate page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.stop")?.args).toEqual({ job: 5 }));
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Stopping…" }).disabled).toBe(true);
+  });
+
+  it("doesn't begin as if no copy ran when kilnd can't say, and asks again", async () => {
+    answers["jobs.list"] = () => {
+      throw new Error("the pipe is busy");
+    };
+    shell(<MigratePage go={() => {}} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read whether a copy is running: the pipe is busy");
+    expect(asked.some((a) => a.key === "migrate.scan")).toBe(false);
+    answers["jobs.list"] = () => [];
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Scan again" })).toBeTruthy();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("says that looking for servers failed, and looks again", async () => {
+    const scan = answers["migrate.scan"];
+    answers["migrate.scan"] = () => {
+      throw new Error("access denied");
+    };
+    shell(<MigratePage go={() => {}} />);
+    expect((await screen.findByRole("alert")).textContent).toContain("Couldn't read the database servers on this PC: access denied");
+    answers["migrate.scan"] = scan;
+    await userEvent.click(screen.getByRole("button", { name: "Try again" }));
+    expect(await screen.findByRole("button", { name: "Choose databases from old" })).toBeTruthy();
   });
 
   it("says what to do about a container that can't be reached, and nothing about one that can", async () => {
@@ -284,7 +310,7 @@ describe("the Migrate page", () => {
 
     // From the server's page, past the result of an earlier copy, and back there.
     answers["jobs.list"] = () => [{ ...record([], { ok: true }), events: undefined }];
-    shell(<MigratePage go={go} first="mysql-8.4" />);
+    shell(<MigratePage go={go} from="mysql-8.4" />);
     await userEvent.click(await screen.findByRole("button", { name: "Show what will happen" }));
     expect(commands()[0]).toEqual({ args: ["migrate", "databases", "mysql-8.4", "mysql-10.1", "--", "shop"], mode: "preview" });
     await userEvent.click(screen.getByRole("button", { name: "Back to the databases" }));
@@ -292,11 +318,51 @@ describe("the Migrate page", () => {
     expect(go).toHaveBeenLastCalledWith("service:mysql-8.4");
   });
 
+  it("copies Redis's databases by number, only into free ones, and moves a site with all it uses", async () => {
+    const cache = instance("cache", { kind: "redis", ports: { redis: 6380 }, main_port: 6380, external: true, databases: false });
+    const redis = instance("redis-8.10", { kind: "redis", ports: { redis: 6379 }, main_port: 6379, databases: false });
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, cache, redis] });
+    const site = (host: string) => ({ host, project: `D:/Code/${host}`, driver: "laravel", source: "link" });
+    answers["sites.list"] = () => ({ parked: [], sites: [site("shop.test"), site("blog.test")], proxies: [], skipped: [], warnings: [] });
+    const numbered = (name: string, keys: number, used_by: string[] = []) => ({ name, keys, bytes: 0, used_by });
+    answers["services.databases"] = ({ name }) => ({ databases: name === "cache" ? [numbered("0", 1204, ["shop.test", "blog.test"]), numbered("1", 1, ["blog.test"])] : [numbered("1", 3)] });
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: true, events: [] });
+    shell(<MigratePage go={() => {}} from="cache" />);
+    const into = (await screen.findByRole("combobox", { name: "Into" })) as HTMLSelectElement;
+    expect([...into.options].map((o) => o.value)).toEqual(["redis-8.10"]);
+    expect(await screen.findByText("1,204 keys")).toBeTruthy();
+    // Number 1 has keys there: left out, and then only another number will do.
+    const one = screen.getByRole("checkbox", { name: "Database 1" }) as HTMLInputElement;
+    expect(one.checked).toBe(false);
+    await userEvent.click(one);
+    const number = screen.getByRole("textbox", { name: /copy it into number/ }) as HTMLInputElement;
+    expect(number.value).toBe("2");
+    await userEvent.clear(number);
+    await userEvent.type(number, "16");
+    expect(screen.getByText("A number, 0 to 15.")).toBeTruthy();
+    await userEvent.click(one);
+    await userEvent.click(screen.getByRole("button", { name: "Show what will happen" }));
+    expect(commands()[0]).toEqual({ args: ["migrate", "databases", "cache", "redis-8.10", "--", "0"], mode: "preview" });
+    cleanup();
+
+    const databases = [{ database: "0", to: "0", state: "verified", keys: 1200, expired: 4, sites: ["shop.test", "blog.test"] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: true, exit: 0, needs_confirmation: false, last: { type: "result", data: { from: "cache", to: "redis-8.10", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByRole("heading", { name: "Database 0 is copied and verified" })).toBeTruthy();
+    expect(screen.getByText("1,200 keys; 4 more expired meanwhile")).toBeTruthy();
+    const sites = await screen.findByRole("region", { name: "Sites that used them" });
+    expect(await within(sites).findByRole("button", { name: "Point shop.test at the copy" })).toBeTruthy();
+    expect(within(sites).queryByRole("button", { name: "Point blog.test at the copy" })).toBeNull();
+    expect(within(sites).getByText("also uses database 1 on cache, which isn't copied")).toBeTruthy();
+  });
+
   it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {
     answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, instance("mysql-8.4", { running: false, enabled: false })] });
     answers["jobs.start"] = () => ({ job: 1 });
     answers["jobs.get"] = () => ({ running: true, events: [] });
-    shell(<MigratePage go={() => {}} first="mysql-8.4" />);
+    shell(<MigratePage go={() => {}} from="mysql-8.4" />);
     await userEvent.click(await screen.findByRole("button", { name: "Start mysql-8.4" }));
     expect(commands()[0].args).toEqual(["service", "start", "mysql-8.4"]);
     expect(asked.some((a) => a.key === "services.databases")).toBe(false);

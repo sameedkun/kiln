@@ -47,7 +47,7 @@ impl Postgres {
 
     /// Records it as the service `name` that a `kiln` with these folders runs itself, with links
     /// to its programs where Kiln's own would be.
-    pub fn as_kilns(self, state: &Path, services: &Path, name: &str) -> Self {
+    pub fn for_kiln(self, state: &Path, services: &Path, name: &str) -> Self {
         let bin = services.join("bin/postgres/test/bin");
         std::fs::create_dir_all(&bin).unwrap();
         for (program, link) in [
@@ -90,6 +90,7 @@ impl Postgres {
     }
 
     /// Runs statements in `database`; the answer, rows by line and columns by `|`.
+    #[allow(dead_code)] // the containers have a client of their own
     pub fn sql(&self, database: &str, sql: &str) -> String {
         let mut client = Command::new(self.bin.join(format!("psql{EXE}")))
             .args([

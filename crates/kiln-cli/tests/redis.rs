@@ -154,10 +154,10 @@ fn redis_databases_are_copied_compared_and_never_mixed_with_others() {
         scan.contains(&found) && scan.contains("attached as theirs"),
         "{scan}"
     );
-    let (_, list) = desk.kiln(&["db", "list", "theirs"]);
+    let (_, listed) = desk.kiln(&["db", "list", "theirs"]);
     assert!(
-        list.contains("database 0  12 key(s)") && list.contains("database 1  2 key(s)"),
-        "{list}"
+        listed.contains("database 0  12 key(s)") && listed.contains("database 1  2 key(s)"),
+        "{listed}"
     );
     desk.kiln(&["service", "detach", "theirs"]);
     let (ok, out) = desk.attach("wrong");

@@ -1,26 +1,31 @@
-import { Add16Regular, Open16Regular, Play16Filled } from "@fluentui/react-icons";
+import { Add16Regular, Delete16Regular, Folder16Regular, MoreHorizontal16Regular, Open16Regular, Play16Filled } from "@fluentui/react-icons";
 import { useState, type ReactNode } from "react";
 import { appearance, setAppearance } from "../appearance";
+import { BarChart } from "../components/BarChart";
 import { Button } from "../components/Button";
+import { Checkbox } from "../components/Checkbox";
+import { Chips } from "../components/Chips";
 import { Dialog } from "../components/Dialog";
+import { Menu } from "../components/Menu";
+import { Meter } from "../components/Meter";
+import { Notice } from "../components/Notice";
+import { Detail, Row, RowName, Section } from "../components/Rows";
+import { Select } from "../components/Select";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
+import { Tabs } from "../components/Tabs";
 import { Tag } from "../components/Tag";
 import { TextField } from "../components/TextField";
 import { useToast } from "../components/Toast";
 import { TrayPopup } from "../components/TrayPopup";
-import { App } from "./screens/App";
-import { More } from "./screens/common";
 
-// The design gallery (P4-02): Kiln's screens and base components with sample data, for
-// review and for the screenshot and accessibility checks (e2e/gallery.spec.ts). Not part of
-// the app. `?page=sites` (or services, php, node, logs, history, settings, site:shop.test)
-// opens the window on that page.
-const startPage = new URLSearchParams(location.search).get("page") ?? "home";
+// The design gallery (P4-02): the app's own components and its tray popup with sample data, each
+// state beside the others, for review and for the screenshot and accessibility checks
+// (e2e/gallery.spec.ts). Not part of the app, whose pages the dev harness shows (dev.html).
 
 function Tray() {
   return (
-    <div className="relative h-[560px] w-[520px] shrink-0 overflow-hidden rounded-lg bg-[linear-gradient(160deg,#5d6b7a,#3b4552_60%,#2c333d)]">
+    <div className="relative h-[600px] w-[520px] shrink-0 overflow-hidden rounded-lg bg-[linear-gradient(160deg,#5d6b7a,#3b4552_60%,#2c333d)]">
       <div className="absolute bottom-[58px] right-3">
         <TrayPopup
           summary="3 of 4 services running"
@@ -65,6 +70,9 @@ function Sheet() {
   const [startInTray, setStartInTray] = useState(true);
   const [atLogin, setAtLogin] = useState(false);
   const [dialog, setDialog] = useState(false);
+  const [composer, setComposer] = useState(true);
+  const [source, setSource] = useState<"all" | "sites" | "services">("all");
+  const [tab, setTab] = useState("overview");
   const toast = useToast();
   return (
     <div className="backdrop w-[1120px] rounded-lg p-7 shadow-[0_30px_80px_rgba(0,0,0,.35)]">
@@ -109,11 +117,83 @@ function Sheet() {
             <Tag>from herd.yml</Tag>
           </div>
         </Group>
+        <Group title="Choices">
+          <div className="flex flex-col items-start gap-4">
+            <Chips
+              label="Which logs"
+              value={source}
+              onChange={setSource}
+              options={[
+                { id: "all", label: "All", count: 7 },
+                { id: "sites", label: "Sites", count: 4 },
+                { id: "services", label: "Services", count: 3 },
+              ]}
+            />
+            <Select label="PHP version" className="w-[160px]" options={["8.5", "8.4", "8.3"].map((v) => ({ value: v, label: `PHP ${v}` }))} />
+            <Checkbox checked={composer} onChange={setComposer}>
+              Include Composer
+            </Checkbox>
+          </div>
+        </Group>
+        <Group title="Progress and figures">
+          <div className="flex flex-col gap-5">
+            <Meter label="Downloading mysql-9.7.4.zip" value={34} max={120} display="34 of 120 MB" />
+            <BarChart
+              label="Requests in each hour, failed ones in red"
+              bars={[4, 9, 12, 7, 0, 3, 16, 11].map((value, i) => ({ label: String(8 + i), value, bad: i === 6 ? 5 : 0, title: `${8 + i}:00: ${value} requests${i === 6 ? ", 5 failed" : ""}` }))}
+            />
+          </div>
+        </Group>
+        <Group title="Notices">
+          <Notice tone="attention" title="Redis stopped at 14:02" actions={<Button size="sm">Start Redis</Button>}>
+            shop.test keeps its cache there.
+          </Notice>
+          <Notice tone="failed" title="The web server didn't start">
+            Port 443 is used by another program.
+          </Notice>
+        </Group>
+        <Group title="Tabs">
+          <Tabs
+            current={tab}
+            onSelect={setTab}
+            tabs={[
+              { id: "overview", label: "Overview" },
+              { id: "databases", label: "Databases", detail: "3" },
+              { id: "logs", label: "Logs" },
+            ]}
+          >
+            <p className="m-0 text-[13px] text-text-2">The arrow keys move between them.</p>
+          </Tabs>
+        </Group>
+        <Group title="A list">
+          <Section title="Databases" meta="1 of 2 running">
+            {(
+              [
+                ["mysql-9.7", "9.7.4", ":3306", "running"],
+                ["postgres-18", "18.1", ":5432", "stopped"],
+              ] as const
+            ).map(([name, version, port, state]) => (
+              <Row key={name} columns="1fr 70px 100px 40px" actions={<Button variant="quiet" aria-label={`Open ${name}`} icon={<Open16Regular />} />}>
+                <RowName sub={version}>{name}</RowName>
+                <Detail mono>{port}</Detail>
+                <Status state={state} />
+              </Row>
+            ))}
+          </Section>
+        </Group>
         <Group title="Menu, dialog and toast">
           <div className="flex flex-wrap gap-2">
-            <More name="shop.test" />
+            <Menu
+              label="More for shop.test"
+              trigger={(props) => <Button variant="quiet" aria-label="More for shop.test" icon={<MoreHorizontal16Regular />} {...props} />}
+              items={[
+                { label: "Open in the browser", icon: <Open16Regular />, onSelect: () => {} },
+                { label: "Open the folder", icon: <Folder16Regular />, onSelect: () => {} },
+                { label: "Unlink…", icon: <Delete16Regular />, danger: true, groupStart: true, onSelect: () => {} },
+              ]}
+            />
             <Button onClick={() => setDialog(true)}>Unlink shop.test…</Button>
-            <Button onClick={() => toast({ message: "Linked api.test as a proxy to 127.0.0.1:5173", action: { label: "Undo", onClick: () => {} } })}>
+            <Button onClick={() => toast({ message: "shop.test uses redis-8.10 now.", action: { label: "Undo", onClick: () => {} } })}>
               Show a toast
             </Button>
           </div>
@@ -132,7 +212,7 @@ function Sheet() {
           </>
         }
       >
-        Kiln stops serving <b className="text-text">https://shop.test</b>. The folder D:\Code\shop and its database stay as they are, and History can undo this.
+        Kiln stops serving <b className="text-text">https://shop.test</b>. The folder D:\Code\shop and its database stay as they are.
         {/* A job's progress while a dialog is open: above its backdrop (P4D-03). */}
         <div className="mt-3">
           <Button size="sm" onClick={() => toast({ message: "Unpacking MySQL 9.7.4…", sticky: true })}>
@@ -181,9 +261,7 @@ export function Gallery() {
     <div className="min-h-full bg-[linear-gradient(160deg,#5d6b7a,#3b4552_60%,#2c333d)] text-text">
       <ReviewBar />
       <div className="flex flex-col gap-10 overflow-x-auto p-8">
-        <Shown title="App">
-          <App start={startPage} />
-        </Shown>
+
         <Shown title="Tray popup (right-click on the tray icon)">
           <Tray />
         </Shown>

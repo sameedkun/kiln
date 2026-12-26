@@ -38,6 +38,7 @@ fn on(redis: &Redis) -> Server {
     Server::open(redis.port, "", &redis.password).unwrap()
 }
 
+#[allow(clippy::unnecessary_wraps)] // it is what a copy asks
 fn goes_on() -> Result<(), String> {
     Ok(())
 }
