@@ -7,8 +7,9 @@ import { DaemonContext, type Read } from "./hooks";
  * What a read says while its content isn't there, the same on every page (ADR 0103): that Kiln
  * is reading, once that takes a moment, or why it couldn't, with "Try again". Beside older
  * content, only the failure shows. While kilnd isn't answering, the window says so already.
+ * `busy` is for one that does more than read, such as asking two servers.
  */
-export function ReadState({ read, what, as: As = "div" }: { read: Pick<Read<unknown>, "data" | "error" | "loading" | "reload">; what: string; as?: "div" | "li" }) {
+export function ReadState({ read, what, busy = `Reading ${what}…`, as: As = "div" }: { read: Pick<Read<unknown>, "data" | "error" | "loading" | "reload">; what: string; busy?: string; as?: "div" | "li" }) {
   const daemon = useContext(DaemonContext);
   if (read.error !== undefined) {
     if (daemon !== "running") return null;
@@ -31,7 +32,7 @@ export function ReadState({ read, what, as: As = "div" }: { read: Pick<Read<unkn
   return (
     <As className="px-1 py-3.5 text-[13px] text-text-2">
       <span role="status" className="animate-[appear_.12s_.35s_both]">
-        Reading {what}…
+        {busy}
       </span>
     </As>
   );

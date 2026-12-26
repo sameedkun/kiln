@@ -18,7 +18,7 @@ function Outside() {
   return (
     <main className="backdrop grid h-screen place-items-center p-8 text-center text-[13px] text-text-2">
       <p className="m-0 max-w-[50ch]">
-        This is Kiln's app, which runs inside its own window (<code className="font-mono">kiln-desktop.exe</code>). The design gallery is at{" "}
+        This is Kiln's app, which runs inside its own window (<code className="font-mono">kiln-desktop.exe</code>). The gallery of its components is at{" "}
         <a className="text-text underline" href="gallery.html">
           gallery.html
         </a>

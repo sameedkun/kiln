@@ -48,7 +48,7 @@ export function RowName({ children, sub, before, mono }: { children: ReactNode; 
   return (
     <span className="flex min-w-0 items-center gap-2 text-sm font-semibold tracking-[-.005em]">
       {before}
-      <span className="min-w-0">
+      <span className="min-w-0 break-words">
         {children}
         {sub && <span className={`block truncate text-xs font-normal text-text-3 ${mono ? "font-mono" : ""}`}>{sub}</span>}
       </span>

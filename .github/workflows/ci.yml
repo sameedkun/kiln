@@ -97,8 +97,8 @@ jobs:
           bash tests/ci/containers.sh target/debug/kiln
 
   # The desktop app's frontend (ADR 0050, 0051): types, unit tests including contrast
-  # measured from the design values, a build that makes no network calls, and the design
-  # gallery checked with axe in Edge (WebView2's engine) in every appearance.
+  # measured from the design values, a build that makes no network calls, and its components
+  # and pages checked with axe in Edge (WebView2's engine).
   desktop:
     name: desktop app (windows-latest)
     runs-on: windows-latest
