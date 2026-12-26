@@ -40,6 +40,8 @@ function Screen({ page, go, setUp }: { page: string; go: (page: string) => void;
   if (page.startsWith("service:")) return <ServicePage name={page.slice(8)} go={go} />;
   // A log chosen elsewhere, such as a site's queue worker: logs:<source>.
   if (page.startsWith("logs:")) return <LogsPage first={page.slice(5)} />;
+  // Databases of one of Kiln's own servers, into another: migrate:from:<service>.
+  if (page.startsWith("migrate:from:")) return <MigratePage from={page.slice(13)} go={go} />;
   // A tab of Settings: settings:<tab>.
   if (page.startsWith("settings:")) return <Settings tab={page.slice(9)} setUp={setUp} go={go} />;
   switch (page) {
@@ -197,7 +199,7 @@ function Main() {
         <Sidebar
           items={pages}
           footer={[{ id: "settings", label: "Settings", icon: <Settings20Regular />, detail: update?.update ? "Update" : undefined, keys: "Ctrl+," }]}
-          current={page.startsWith("site:") || page === "migrate:sites" ? "sites" : page.startsWith("service:") || page === "migrate" ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
+          current={page.startsWith("site:") || page === "migrate:sites" ? "sites" : page.startsWith("service:") || page === "migrate" || page.startsWith("migrate:from:") ? "services" : page.startsWith("logs:") ? "logs" : page.startsWith("settings:") ? "settings" : page}
           // Its "Update" leads to where the update is.
           onSelect={(id) => setPage(id === "settings" && update?.update ? "settings:about" : id)}
           status={

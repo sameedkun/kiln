@@ -5,7 +5,7 @@
 //! [ADR 0091]: ../../../docs/adr/0091-database-servers-kiln-doesnt-run.md
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use kiln_services::{Auth, InstanceDirs};
 use kiln_state::{ServiceRecord, StateStore};
@@ -87,18 +87,48 @@ pub fn record(name: &str, e: &External) -> ServiceRecord {
     }
 }
 
-/// The newest of Kiln's own installs of `kind`, for its client and dump tools.
-fn kilns_bin(kind: &str) -> Option<PathBuf> {
-    let provider = kiln_services::provider(kind)?;
-    let root = crate::service::services_dir().ok()?.join("bin").join(kind);
-    let mut versions: Vec<PathBuf> = std::fs::read_dir(&root)
-        .ok()?
+/// Kiln's own installs of `kind`, the newest first, for their client and dump tools.
+fn kilns_bins(kind: &str) -> Vec<PathBuf> {
+    let Some(provider) = kiln_services::provider(kind) else {
+        return Vec::new();
+    };
+    let Ok(services) = crate::service::services_dir() else {
+        return Vec::new();
+    };
+    let mut versions: Vec<PathBuf> = std::fs::read_dir(services.join("bin").join(kind))
+        .into_iter()
+        .flatten()
         .filter_map(Result::ok)
         .map(|e| e.path())
         .filter(|p| provider.installed(p))
         .collect();
-    versions.sort();
-    versions.pop()
+    versions.sort_by_key(|p| std::cmp::Reverse(version_in(p)));
+    versions
+}
+
+/// The numbers of the version an install's folder is called after: `8.4.13` is newer than `8.4.9`.
+fn version_in(bin: &Path) -> Vec<u32> {
+    bin.file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default()
+        .split('.')
+        .map_while(|n| n.parse().ok())
+        .collect()
+}
+
+/// The tools for a server attached with those in `kept`: these, or once an update of Kiln's own
+/// service has replaced them, the ones of the same series, which logged in to it.
+fn bin_for(kept: Option<&Path>, installed: &[PathBuf]) -> Option<PathBuf> {
+    let series = |p: &Path| version_in(p).into_iter().take(2).collect::<Vec<_>>();
+    match kept {
+        Some(kept) if kept.is_dir() => Some(kept.to_owned()),
+        Some(kept) => installed
+            .iter()
+            .find(|p| series(p) == series(kept))
+            .or(installed.first())
+            .cloned(),
+        None => installed.first().cloned(),
+    }
 }
 
 /// The install folder of the server on `port`, from its running program, if it has the client and
@@ -123,7 +153,7 @@ fn its_own_bin(kind: &str, port: u16) -> Option<PathBuf> {
 pub fn dirs(name: &str, e: &External) -> Result<InstanceDirs, String> {
     let services = crate::service::services_dir()?;
     let mut dirs = InstanceDirs::new(&services, &e.kind, VERSION, name);
-    dirs.bin = e.bin.clone().or_else(|| kilns_bin(&e.kind)).ok_or_else(|| {
+    dirs.bin = bin_for(e.bin.as_deref(), &kilns_bins(&e.kind)).ok_or_else(|| {
         format!(
             "Kiln has no {} tools for {name}: give its install folder with `kiln service attach … --bin <folder>`, or add one of Kiln's (`kiln service add {}`)",
             e.kind, e.kind
@@ -213,7 +243,7 @@ pub fn attach(
     } else {
         "root"
     };
-    let external = External {
+    let mut external = External {
         kind: kind.to_owned(),
         port,
         user: user.unwrap_or(default_user).to_owned(),
@@ -222,17 +252,7 @@ pub fn attach(
     };
     // Kiln's tools reach it with that login before it's kept.
     let provider = crate::service::provider_of(kind)?;
-    let record = record(&name, &external);
-    let dirs = dirs(&name, &external)?;
-    let databases = provider
-        .list_databases(&dirs, &record.ports)
-        .ok_or("that kind has no databases to list")?
-        .map_err(|e| {
-            format!(
-                "Kiln couldn't log in to 127.0.0.1:{port} as {}: {e}",
-                external.user
-            )
-        })?;
+    let databases = log_in(provider, &name, &mut external)?;
     let mut every = all(&store);
     every.insert(name.clone(), external);
     save(&mut store, &every)?;
@@ -242,6 +262,60 @@ pub fn attach(
         databases.len()
     );
     Ok(())
+}
+
+/// The databases of a server Kiln's tools can log in to. Without tools of its own, each version Kiln
+/// has is tried, and the one that could is kept: `MySQL` 9's can't log in to 5.7.
+fn log_in(
+    provider: &dyn kiln_services::ServiceProvider,
+    name: &str,
+    external: &mut External,
+) -> Result<Vec<(String, u64)>, String> {
+    let ports = record(name, external).ports;
+    let given = external.bin.is_some();
+    let mut tries: Vec<Option<PathBuf>> = if given {
+        vec![external.bin.clone()]
+    } else {
+        kilns_bins(&external.kind).into_iter().map(Some).collect()
+    };
+    if tries.is_empty() {
+        // Says that there are none.
+        tries.push(None);
+    }
+    let newest = tries[0].clone();
+    let mut why = String::new();
+    for bin in tries {
+        external.bin = bin;
+        match provider
+            .list_databases(&dirs(name, external)?, &ports)
+            .ok_or("that kind has no databases to list")?
+        {
+            Ok(databases) => {
+                // The newest is what is used without a word, also after an update.
+                if !given && external.bin == newest {
+                    external.bin = None;
+                }
+                return Ok(databases);
+            }
+            // That one of Kiln's versions can't speak to it says less than what another found out.
+            Err(e) if why.is_empty() || !lacks_its_login(&e) => why = e,
+            Err(_) => {}
+        }
+    }
+    let hint = if lacks_its_login(&why) {
+        "\nMySQL 9's programs no longer know the way older servers check a password, and MySQL 8.4's do: `kiln service add mysql --version 8.4`, then attach it again."
+    } else {
+        ""
+    };
+    Err(format!(
+        "Kiln couldn't log in to 127.0.0.1:{} as {}: {why}{hint}",
+        external.port, external.user
+    ))
+}
+
+/// Whether a client of `MySQL` 9 said it has no `mysql_native_password`, which `MySQL` 5.7 asks for.
+fn lacks_its_login(error: &str) -> bool {
+    error.contains("mysql_native_password") && error.contains("cannot be loaded")
 }
 
 /// `kiln service attach` with the password given, or staged by the app (read, then removed).
@@ -287,6 +361,29 @@ pub fn detach(name: &str) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tools_that_an_update_replaced_are_those_of_the_same_series() {
+        let there = tempfile::tempdir().unwrap();
+        let bin = |version: &str| Path::new("bin").join("mysql").join(version);
+        let installed = [bin("9.7.4"), bin("8.4.13")];
+        assert_eq!(bin_for(None, &installed), Some(bin("9.7.4")));
+        assert_eq!(
+            bin_for(Some(&bin("8.4.9")), &installed),
+            Some(bin("8.4.13"))
+        );
+        assert_eq!(
+            bin_for(Some(&bin("5.7.44")), &installed),
+            Some(bin("9.7.4"))
+        );
+        assert_eq!(
+            bin_for(Some(there.path()), &installed),
+            Some(there.path().to_owned())
+        );
+        assert_eq!(bin_for(None, &[]), None);
+        assert!(version_in(&bin("8.4.13")) > version_in(&bin("8.4.9")));
+        assert!(version_in(&bin("10.11.2")) > version_in(&bin("9.7.4")));
+    }
 
     #[test]
     fn an_attached_server_round_trips_and_is_a_record_with_one_port() {

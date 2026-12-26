@@ -4,9 +4,9 @@ From DBngin, Herd, XAMPP, a container or any MySQL, MariaDB or PostgreSQL server
 copies the databases you choose and checks each copy. **It only reads from the old server**, so you
 can go back at any time.
 
-Kiln's tests copy between real MySQL, MariaDB and PostgreSQL servers. Copying with DBngin's own MySQL
-8.4 programs was tried and works. Herd's and XAMPP's servers and containers go the same way but haven't
-been tried yet, so look at the result before you rely on it.
+Kiln's tests copy between real MySQL, MariaDB and PostgreSQL servers, and out of real Docker containers of
+all three. Copying from DBngin's own MySQL 8.4 and PostgreSQL 18 was tried and works. Herd's and XAMPP's
+servers go the same way but haven't been tried yet, so look at the result before you rely on it.
 
 ## In the app
 
@@ -85,6 +85,17 @@ kiln env use mysql-9.7
 
 It shows the change to `.env` first, and `kiln undo` takes it back.
 
+## From one of Kiln's servers to another
+
+For example from MySQL 8.4 to 9.7. Add the new version (**Services → Add a service**), then open the old one's
+page and choose **Databases → Copy into another server…**. In the terminal it is the same command:
+
+```powershell
+kiln migrate databases mysql-8.4 mysql-9.7
+```
+
+The old server keeps its databases until you remove it.
+
 ## What the results mean
 
 | Kiln says | It means |
@@ -117,7 +128,8 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | What you see | What to do |
 |---|---|
 | The scan doesn't list your server | Start it in its own app, then scan again |
-| `Kiln couldn't log in` | Give the login, with `--user` and `--password` in the terminal |
+| `Kiln couldn't log in` | Give the login, with `--user` and `--password` in the terminal. For a container it is the password it was started with, such as `MYSQL_ROOT_PASSWORD` |
+| `MySQL 9's programs no longer know the way older servers check a password` | The server is MySQL 5.7 or set up like one. `kiln service add mysql --version 8.4`, then connect again |
 | `it uses the collation …, which MySQL … lacks` | The database comes from MariaDB: add a MariaDB service (`kiln service add mariadb`) and copy into that |
 | `it uses the extension …, which PostgreSQL … lacks` | Kiln's PostgreSQL doesn't have it (PostGIS, for example). Keep that database on the old server, attached |
 | `… is older than …: PostgreSQL's tools only copy to the same version or a newer one` | Add a newer one: `kiln service add postgres --version 18` |
