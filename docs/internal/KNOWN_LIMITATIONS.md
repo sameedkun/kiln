@@ -112,3 +112,7 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   `kiln tinker` ([ADR 0115](../adr/0115-defining-a-service-in-the-app.md)). It loads nothing from elsewhere.
 - The design gallery shows the app's components and its tray popup, not its pages. Those are looked at and
   checked in the dev harness, with a made-up Kiln behind them.
+
+- **`FLOAT` values with more than six digits are rounded** in copies between servers, dumps, snapshots and
+  worktrees' databases (I-180), as `mysqldump` and `mariadb-dump` write them. Kiln says so and names the columns;
+  it doesn't carry them over exactly yet. A dump of every database at once doesn't say it.

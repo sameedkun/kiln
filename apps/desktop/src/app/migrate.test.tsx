@@ -188,7 +188,7 @@ describe("the Migrate page", () => {
             from: "old",
             to: "mysql-9.7",
             databases: [
-              { database: "shop", to: "shop", state: "verified", tables: 3, rows: 7, sites: ["shop.test"] },
+              { database: "shop", to: "shop", state: "verified", tables: 3, rows: 7, sites: ["shop.test"], notes: ["2 view(s) ran as an account of old"] },
               { database: "blog", to: "blog", state: "copied", differences: ["posts: 1 of 9 rows differs"], dump: "C:/k/blog.sql", sites: ["blog.test"] },
               { database: "crm", to: "crm", state: "failed", why: "mysqldump failed", sites: [] },
             ],
@@ -201,6 +201,7 @@ describe("the Migrate page", () => {
     expect(screen.getByText("posts: 1 of 9 rows differs")).toBeTruthy();
     expect(screen.getByText("C:/k/blog.sql")).toBeTruthy();
     expect(screen.getByText("mysqldump failed")).toBeTruthy();
+    expect(screen.getByText("2 view(s) ran as an account of old.")).toBeTruthy();
     // Only the verified copy's sites are offered to move, to the copy by its name.
     const sites = await screen.findByRole("region", { name: "Sites that used them" });
     expect(within(sites).queryByText("blog.test")).toBeNull();

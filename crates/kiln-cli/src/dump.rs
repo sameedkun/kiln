@@ -8,6 +8,8 @@ use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kiln_services::copy::Endpoint;
+
 /// A database name as Kiln passes it: not empty, and not something a tool would read as an
 /// option.
 fn check_name(database: Option<&str>) -> Result<(), String> {
@@ -44,6 +46,14 @@ pub fn list(name: &str) -> Result<(), String> {
         .list_databases(&dirs, &record.ports)
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
     let users = crate::service::database_users(&record);
+    let unfinished = |db: &str| {
+        let server = Endpoint {
+            provider,
+            dirs: &dirs,
+            ports: &record.ports,
+        };
+        crate::migrate::unfinished(&record, &server, &dirs, db)
+    };
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "databases": databases.iter().map(|(db, bytes)| serde_json::json!({
@@ -51,7 +61,7 @@ pub fn list(name: &str) -> Result<(), String> {
                 "bytes": bytes,
                 "used_by": users.get(db).cloned().unwrap_or_default(),
                 // A copy that never finished: the next one of its name replaces it (ADR 0097).
-                "unfinished": crate::migrate::unfinished(name, db),
+                "unfinished": unfinished(db),
             })).collect::<Vec<_>>(),
         }));
         return Ok(());
@@ -193,7 +203,7 @@ fn run(
     launch: &kiln_services::Launch,
     input: Option<Box<dyn Read + Send>>,
     stdout: Stdio,
-) -> Result<(), String> {
+) -> Result<String, String> {
     let mut command = Command::new(&launch.program);
     command
         .args(&launch.args)
@@ -218,15 +228,15 @@ fn run(
         .map(|(mut from, mut to)| std::thread::spawn(move || std::io::copy(&mut from, &mut to)));
     let output = child.wait_with_output().map_err(cannot)?;
     let fed = feeding.map(std::thread::JoinHandle::join);
+    let errors = String::from_utf8_lossy(&output.stderr);
     if output.status.success() {
         // The program took a file that stopped short for a whole one.
         return match fed {
             Some(Ok(Err(e))) => Err(format!("the file couldn't be read to its end: {e}")),
             Some(Err(_)) => Err("the file couldn't be read to its end".into()),
-            Some(Ok(Ok(_))) | None => Ok(()),
+            Some(Ok(Ok(_))) | None => Ok(errors.into_owned()),
         };
     }
-    let errors = String::from_utf8_lossy(&output.stderr);
     let tail: Vec<&str> = errors.lines().filter(|l| !l.trim().is_empty()).collect();
     Err(format!(
         "{} failed ({}):\n{}",
@@ -258,7 +268,151 @@ pub(crate) fn running(
         ));
     }
     let dirs = crate::service::dirs_of(&record)?;
+    on_its_port(&record, provider, &dirs)?;
     Ok((record, provider, dirs))
+}
+
+/// Refuses to go on when the program on an instance's port isn't that instance (I-181): a server of
+/// another tool that took the port while Kiln's was off has databases of its own under the same
+/// names, and the other way round for an attached one. Nobody there is for its client to say.
+pub(crate) fn on_its_port(
+    record: &kiln_state::ServiceRecord,
+    provider: &'static dyn kiln_services::ServiceProvider,
+    dirs: &kiln_services::InstanceDirs,
+) -> Result<(), String> {
+    let port = provider
+        .ports()
+        .first()
+        .and_then(|role| record.ports.get(role.role));
+    let Some((&port, holder)) =
+        port.and_then(|p| Some((p, crate::coexist::Listeners::now().holder(*p)?)))
+    else {
+        return Ok(());
+    };
+    let name = &record.name;
+    let kilns = crate::service::is_ours(&holder);
+    if record.version == crate::external::VERSION {
+        // One of Kiln's services, not merely its program: that can be run by hand on data of its own.
+        let service = if kilns {
+            crate::web::open_store()?
+                .services()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|s| s.enabled && s.ports.values().any(|&p| p == port))
+        } else {
+            None
+        };
+        return service.map_or(Ok(()), |s| {
+            Err(format!(
+                "port {port}, where {name} was, is Kiln's own {}'s now: give that another one with `kiln service port`, or start {name} on another port, then `kiln service detach {name}` and attach it again",
+                s.name
+            ))
+        });
+    }
+    // Its programs may be in a folder that is a link to another.
+    let from_its_folder = || {
+        let bin = std::fs::canonicalize(&dirs.bin).ok()?;
+        let image = std::fs::canonicalize(holder.image.as_ref()?).ok()?;
+        Some(image.starts_with(bin))
+    };
+    // PostgreSQL writes which process serves a data folder into it.
+    let on_its_data = || {
+        let text = std::fs::read_to_string(dirs.data.join("postmaster.pid")).ok()?;
+        Some(text.lines().next()?.trim().parse::<u32>().ok()? == holder.pid)
+    };
+    if kilns || from_its_folder() == Some(true) || on_its_data() == Some(true) {
+        return Ok(());
+    }
+    Err(format!(
+        "port {port} is {}'s, not {name}'s, so Kiln leaves it alone: stop that program and `kiln service start {name}`, or move {name} with `kiln service port`",
+        holder.image.as_ref().map_or_else(
+            || format!("PID {}", holder.pid),
+            |i| i.display().to_string()
+        )
+    ))
+}
+
+/// What a dump of `database` by the server's own tool doesn't keep as it is, for the user, or that
+/// Kiln couldn't find out (I-180). None when it keeps everything.
+pub(crate) fn rounds(server: &Endpoint<'_>, database: &str) -> Option<Rounds> {
+    if !matches!(server.provider.kind(), "mysql" | "mariadb") {
+        return None;
+    }
+    match server.rounded(database) {
+        Ok(columns) => kiln_migrate::plan::rounded(&columns).map(|what| Rounds {
+            text: format!("{what} are rounded in a dump and a snapshot"),
+            known: true,
+        }),
+        Err(e) => Some(Rounds {
+            text: format!(
+                "Kiln couldn't check whether FLOAT values are rounded in a dump and a snapshot ({e})"
+            ),
+            known: false,
+        }),
+    }
+}
+
+pub(crate) struct Rounds {
+    /// A sentence without its end.
+    pub text: String,
+    /// They are rounded; otherwise nobody could tell.
+    pub known: bool,
+}
+
+impl Rounds {
+    /// For the question before a database gives way to a file, with a snapshot kept.
+    pub(crate) fn before(&self) -> String {
+        let then = if self.known {
+            "won't all come back as they are now"
+        } else {
+            "may not all come back as they are now"
+        };
+        format!("Note: {}. From the snapshot they {then}.", self.text)
+    }
+}
+
+/// Says which events a dump lacks, if any.
+fn say_left_out(warned: &str, provider: &dyn kiln_services::ServiceProvider) {
+    let events = left_out(warned);
+    if !events.is_empty() {
+        crate::out::warning(&format!(
+            "{}'s dump tool can't write an event with `;;` in it, and left out {} and every event after it. Keep those yourself.",
+            provider.display_name(),
+            events.join(", ")
+        ));
+    }
+}
+
+/// The events `mysqldump` left out, from what it warned about while it ended well: it can't write
+/// one with `;;` in it, and says so only there.
+fn left_out(warned: &str) -> Vec<&str> {
+    warned
+        .lines()
+        .filter_map(|l| l.split_once("Can't create delimiter for event"))
+        .map(|(_, event)| event.trim().trim_matches(['\'', '`']))
+        .collect()
+}
+
+/// [`rounds`], of a database on the instance `name`.
+pub(crate) fn rounds_on(name: &str, database: &str) -> Option<Rounds> {
+    let (record, provider, dirs) = running(name).ok()?;
+    let server = Endpoint {
+        provider,
+        dirs: &dirs,
+        ports: &record.ports,
+    };
+    rounds(&server, database)
+}
+
+/// How to call a database that was put back from the snapshot taken a moment before.
+pub(crate) fn as_before(rounds: Option<&Rounds>) -> &'static str {
+    match rounds {
+        None => "is as it was before",
+        Some(r) if r.known => {
+            "is back from the snapshot of a moment ago, but for its rounded FLOAT values"
+        }
+        Some(_) => "is back from the snapshot of a moment ago; FLOAT values may be rounded",
+    }
 }
 
 /// `kiln db dump <instance> [database] [--output <file>]`.
@@ -281,10 +435,9 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
     // Never over an existing file: it may be an earlier dump.
     let file =
         File::create_new(&output).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
-    if let Err(e) = run(&launch, None, Stdio::from(file)) {
+    let warned = run(&launch, None, Stdio::from(file)).inspect_err(|_| {
         let _ = std::fs::remove_file(&output);
-        return Err(e);
-    }
+    })?;
     let size = std::fs::metadata(&output).map_or(0, |m| m.len());
     say!(
         "Wrote {} ({}) with {}'s own dump tool.",
@@ -292,6 +445,20 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
         crate::uninstall::mb(size),
         provider.display_name()
     );
+    let server = Endpoint {
+        provider,
+        dirs: &dirs,
+        ports: &record.ports,
+    };
+    if let Some(rounds) = database.and_then(|d| rounds(&server, d)) {
+        let why = if rounds.known {
+            ": that tool writes six digits"
+        } else {
+            ""
+        };
+        say!("Note: {}{why}.", rounds.text);
+    }
+    say_left_out(&warned, provider);
     say!(
         "`kiln db restore {name} {}{}` loads it back.",
         output.display(),
@@ -332,7 +499,8 @@ pub(crate) fn copy_within(
     let cannot = |e: std::io::Error| format!("cannot write {}: {e}", file.display());
     let through = || {
         let out = File::create_new(file).map_err(cannot)?;
-        run(&server.dump(from)?, None, Stdio::from(out))?;
+        let warned = run(&server.dump(from)?, None, Stdio::from(out))?;
+        say_left_out(&warned, server.provider);
         let dump = File::open(file).map_err(cannot)?;
         let input: Box<dyn Read + Send> = if matches!(server.provider.kind(), "mysql" | "mariadb") {
             // Under another name, it must not reach the database that has its own (I-123).
@@ -342,7 +510,7 @@ pub(crate) fn copy_within(
         } else {
             Box::new(dump)
         };
-        run(&server.load(to)?, Some(input), Stdio::null())
+        run(&server.load(to)?, Some(input), Stdio::null()).map(|_| ())
     };
     let result = through();
     let _ = std::fs::remove_file(file);
@@ -398,6 +566,12 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
             file.display()
         ),
     }
+    let rounded = database
+        .filter(|_| !over.is_empty())
+        .and_then(|db| rounds_on(name, db));
+    if let Some(rounded) = &rounded {
+        say!("{}", rounded.before());
+    }
     // With --json always, new database or not: a preview (ADR 0053 §4) must change nothing.
     if !yes && (crate::out::json() || !over.is_empty()) {
         if !crate::out::json() && !std::io::stdin().is_terminal() {
@@ -418,7 +592,11 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
     })?;
     say!("Kept a snapshot of {db} first: {}.", before.display());
     load(name, file, database).map_err(|e| match replace(name, db, &before) {
-        Ok(()) => format!("{} couldn't be loaded, so {db} is as it was before: {e}", file.display()),
+        Ok(()) => format!(
+            "{} couldn't be loaded, so {db} {}: {e}",
+            file.display(),
+            as_before(rounded.as_ref())
+        ),
         Err(again) => format!(
             "{} couldn't be loaded, and {db} couldn't be put back either; what it held is in {}: {e}\n{again}",
             file.display(),

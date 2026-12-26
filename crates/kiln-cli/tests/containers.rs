@@ -200,8 +200,14 @@ CREATE VIEW named AS SELECT id, name FROM users WHERE name IS NOT NULL;
 CREATE TRIGGER noted AFTER INSERT ON users FOR EACH ROW INSERT INTO log VALUES (NEW.id);
 ";
 
+const FLOATS: &str = "
+CREATE DATABASE floats;
+CREATE TABLE floats.t (id INT, f FLOAT, twice FLOAT AS (f * 2), fixed FLOAT(10,2));
+INSERT INTO floats.t (id, f, fixed) VALUES (1, 10000.78, 10000.78), (2, 0.1, 0.1), (3, 67108904, 1), (4, 1024, NULL), (5, 0, 0);
+";
+
 /// Copies out of `image` into `to`, the last of Kiln's own servers of the `versions`.
-fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str) {
+fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], later: &[&str], to: &str) {
     let env = format!(
         "{}_ROOT_PASSWORD={PASSWORD}",
         if kind == "mysql" { "MYSQL" } else { "MARIADB" }
@@ -219,6 +225,7 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
     ];
     theirs.fill(&client, "SELECT 1;");
     theirs.fill(&client, SHOP);
+    theirs.fill(&client, FLOATS);
     let rows = "SELECT id, name, HEX(raw), price FROM shop.users ORDER BY id; SELECT COUNT(*) FROM shop.log;";
     let before = theirs.ask(&client, rows);
 
@@ -227,13 +234,29 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
         kiln.ok(&["service", "add", kind, "--version", version]);
     }
     kiln.attach(kind, &theirs);
-    let out = kiln.ok(&["migrate", "databases", "theirs", to, "--yes"]);
+    if !later.is_empty() {
+        // The programs that logged in go on being used once there are newer ones (I-183).
+        for version in later {
+            kiln.ok(&["service", "add", kind, "--version", version]);
+        }
+        let there = kiln.ok(&["db", "list", "theirs"]);
+        assert!(there.contains("shop"), "{there}");
+        // And with both there, the one that can is found.
+        kiln.ok(&["service", "detach", "theirs"]);
+        kiln.attach(kind, &theirs);
+    }
+    let out = kiln.ok(&["migrate", "databases", "theirs", to, "shop", "--yes"]);
     assert!(
         out.contains("shop: copied and verified: 2 table(s), 2 row(s)"),
         "{out}"
     );
-    let (ok, again) = kiln.run(&["migrate", "databases", "theirs", to, "--yes"]);
+    let (ok, again) = kiln.run(&["migrate", "databases", "theirs", to, "shop", "--yes"]);
     assert!(!ok && again.contains("won't replace"), "{again}");
+    // Each version writes a FLOAT with six digits, and Kiln finds them on each (I-180).
+    let (ok, out) = kiln.run(&["migrate", "databases", "theirs", to, "floats", "--yes"]);
+    let what = "2 value(s) with more than six digits in FLOAT columns (t.f) were rounded";
+    assert!(!ok && out.contains(what), "{out}");
+    assert!(out.contains("Everything else is the same"), "{out}");
     assert_eq!(theirs.ask(&client, rows), before, "the source is as it was");
     // The copy works by itself, the container gone.
     drop(theirs);
@@ -242,18 +265,29 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
     // Its bytes are in it as they are.
     let dump = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
     assert!(dump.contains("日本 🔥") && dump.contains("noted"), "{dump}");
+    // MariaDB's trigger has the mode it was made under (I-182).
+    if kind == "mariadb" {
+        assert!(dump.contains("NO_AUTO_CREATE_USER"), "{dump}");
+    }
 }
 
 #[test]
 #[ignore = "needs Docker: see the top of this file"]
 fn a_mysql_container_is_copied_into_kilns_mysql() {
-    mysql_like("mysql", "mysql:8.4", "mysql", &["9.7"], "mysql-9.7");
+    mysql_like("mysql", "mysql:8.4", "mysql", &["9.7"], &[], "mysql-9.7");
 }
 
 #[test]
 #[ignore = "needs Docker: see the top of this file"]
 fn an_old_mysql_container_is_copied_with_the_tools_that_can_log_in_to_it() {
-    mysql_like("mysql", "mysql:5.7", "mysql", &["9.7", "8.4"], "mysql-8.4");
+    mysql_like(
+        "mysql",
+        "mysql:5.7",
+        "mysql",
+        &["8.4"],
+        &["9.7"],
+        "mysql-8.4",
+    );
 }
 
 #[test]
@@ -264,6 +298,7 @@ fn a_mariadb_container_is_copied_into_kilns_mariadb() {
         "mariadb:11.4",
         "mariadb",
         &["11.8"],
+        &[],
         "mariadb-11.8",
     );
 }

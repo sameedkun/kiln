@@ -144,6 +144,88 @@ impl Endpoint<'_> {
         Ok((found, defaults))
     }
 
+    /// The `FLOAT` columns of `database` with values `mysqldump` doesn't write as they are, by
+    /// `table.column`, and how many (I-180). The server writes a `FLOAT` as text with six digits,
+    /// and one can hold more: `10000.78` comes out as `10000.8`. Two dumps are rounded alike, so
+    /// comparing them never shows it. Empty for `PostgreSQL`, which writes all of them.
+    ///
+    /// # Errors
+    /// The server doesn't answer.
+    pub fn rounded(&self, database: &str) -> Result<BTreeMap<String, u64>, String> {
+        check_source_name(database)?;
+        if self.engine()? == Engine::Postgres {
+            return Ok(BTreeMap::new());
+        }
+        let mut tables: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for row in rows(&self.ask(&FLOATS.replace("{name}", &literal(database)))?) {
+            let [table, column] = row.as_slice() else {
+                return Err(format!("it answered {row:?} when asked for its columns"));
+            };
+            let columns = tables.entry(unescaped(table)).or_default();
+            columns.push(unescaped(column));
+        }
+        if tables.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        // One look at each table, whatever it has of them.
+        let asked: Vec<String> = tables
+            .iter()
+            .map(|(table, columns)| {
+                let sums: Vec<String> = columns.iter().map(|c| is_rounded(c)).collect();
+                format!(
+                    "SELECT {} FROM {}.{};",
+                    sums.join(", "),
+                    quoted(database),
+                    quoted(table)
+                )
+            })
+            .collect();
+        let counts = rows(&self.ask(&asked.join("\n"))?);
+        if counts.len() != tables.len() {
+            return Err(format!(
+                "it answered for {} of {} tables",
+                counts.len(),
+                tables.len()
+            ));
+        }
+        let mut found = BTreeMap::new();
+        for ((table, columns), row) in tables.iter().zip(&counts) {
+            if row.len() != columns.len() {
+                return Err(format!("it answered {row:?} when asked to count"));
+            }
+            for (column, count) in columns.iter().zip(row) {
+                match count.parse::<u64>() {
+                    Ok(0) => {}
+                    Ok(count) => {
+                        found.insert(format!("{table}.{column}"), count);
+                    }
+                    Err(_) => {
+                        return Err(format!("it answered {count:?} when asked to count"));
+                    }
+                }
+            }
+        }
+        Ok(found)
+    }
+
+    /// What tells this server from another one, whatever the address it is reached at: the same
+    /// answer twice is one server (I-181).
+    ///
+    /// # Errors
+    /// It doesn't answer.
+    pub fn identity(&self) -> Result<String, String> {
+        let answer = self.ask(if self.engine()? == Engine::Postgres {
+            "SELECT current_setting('port') || '|' || extract(epoch FROM pg_postmaster_start_time());"
+        } else {
+            "SELECT CONCAT_WS('|', @@hostname, @@port, @@datadir);"
+        })?;
+        let answer = answer.trim();
+        if answer.is_empty() {
+            return Err("it didn't say which server it is".into());
+        }
+        Ok(answer.to_owned())
+    }
+
     /// Which of `needs` this server doesn't have.
     ///
     /// # Errors
@@ -244,20 +326,15 @@ impl Endpoint<'_> {
         Ok(launch)
     }
 
-    /// Makes the empty `database` with the character set the source has for new tables, which
-    /// a dump doesn't say. False if there already is one.
+    /// Makes the empty `database`. False if there already is one. [`Self::set_defaults`] comes
+    /// next.
     ///
     /// # Errors
-    /// The server refused.
-    pub fn make(&self, database: &str, defaults: &Defaults) -> Result<bool, String> {
-        let made = self
-            .provider
+    /// The server refused: nothing was made.
+    pub fn make(&self, database: &str) -> Result<bool, String> {
+        self.provider
             .create_database(self.dirs, self.ports, database)
-            .ok_or("this server has no databases")??;
-        if made {
-            self.set_defaults(database, defaults)?;
-        }
-        Ok(made)
+            .ok_or("this server has no databases")?
     }
 
     /// What tells `database` from one made later under its name: `PostgreSQL`'s number for it, or
@@ -289,7 +366,8 @@ impl Endpoint<'_> {
         kiln_sys::file_id(&data?.join(name)).ok()
     }
 
-    /// Gives `database`, which Kiln has just made, the character set `defaults` says.
+    /// Gives `database`, which Kiln has just made, the character set the source has for new tables,
+    /// which a dump doesn't say.
     ///
     /// # Errors
     /// The server refused.
@@ -320,11 +398,57 @@ SELECT DISTINCT 'collation', collation_name FROM information_schema.columns WHER
 SELECT 'events', COUNT(*) FROM information_schema.events WHERE event_schema = {name};
 ";
 
+/// Every `FLOAT` column a dump writes: a generated one is computed again. `DEFAULT_GENERATED` is
+/// something else, a default that is an expression.
+const FLOATS: &str = "\
+SELECT c.table_name, c.column_name FROM information_schema.columns c JOIN information_schema.tables t ON t.table_schema = c.table_schema AND t.table_name = c.table_name WHERE c.table_schema = {name} AND c.data_type = 'float' AND c.extra NOT LIKE '%VIRTUAL GENERATED%' AND c.extra NOT LIKE '%STORED GENERATED%' AND c.extra NOT IN ('VIRTUAL', 'PERSISTENT') AND t.table_type NOT LIKE '%VIEW%' AND t.table_type <> 'SEQUENCE';
+";
+
 const PG_FACTS: &str = "\
 SELECT 'bytes', pg_database_size(current_database());
 SELECT 'table', n.nspname || '.' || c.relname FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace WHERE c.relkind IN ('r', 'p') AND c.relpersistence <> 't' AND n.nspname NOT IN ('pg_catalog', 'information_schema') AND NOT EXISTS (SELECT 1 FROM pg_depend d WHERE d.classid = 'pg_class'::regclass AND d.objid = c.oid AND d.deptype = 'e');
 SELECT 'extension', extname FROM pg_extension WHERE extname <> 'plpgsql';
 ";
+
+fn quoted(name: &str) -> String {
+    format!("`{}`", name.replace('`', "``"))
+}
+
+/// What the client's `--batch` writes for a backslash, a tab, a line's end and a zero, undone.
+fn unescaped(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        out.push(match c {
+            '\\' => match chars.next() {
+                Some('t') => '\t',
+                Some('n') => '\n',
+                Some('0') => '\0',
+                Some(other) => other,
+                None => '\\',
+            },
+            c => c,
+        });
+    }
+    out
+}
+
+/// SQL that counts the values of a `FLOAT` column whose text is another `FLOAT` (I-180). `+0e0` is
+/// all of a number's digits, on every version. The text reads back as the same number when it is
+/// nearer than half a step to it; exactly half a step away, when the number is the even one of
+/// the two; and below a power of two the step is half as wide.
+fn is_rounded(column: &str) -> String {
+    let column = quoted(column);
+    let v = format!("({column}+0e0)");
+    let apart = format!("ABS({v} - (CONCAT({column}, '')+0e0))");
+    let step = format!("POW(2, GREATEST(-126, FLOOR(LOG2(ABS({v})))) - 23)");
+    let power = format!("ROUND(LOG2(ABS({v})))");
+    format!(
+        "COALESCE(SUM(CASE WHEN ABS({v}) = POW(2, {power}) AND {power} > -126 AND ABS(CONCAT({column}, '')+0e0) < ABS({v}) \
+         THEN {apart} > POW(2, {power} - 25) \
+         ELSE {apart} > {step} / 2 OR ({apart} = {step} / 2 AND MOD(ABS({v}) / {step}, 2) = 1) END), 0)"
+    )
+}
 
 /// Storage engines whose tables a consistent dump covers.
 const TRANSACTIONAL: &[&str] = &["innodb", "rocksdb", "ndbcluster", "ndb"];

@@ -981,7 +981,7 @@ fn choose_port(
     if let Some(port) = asked {
         if let Some(owner) = others.get(&port) {
             return Err(format!(
-                "its kiln.toml asks for port {port}, which is Kiln's {owner}'s"
+                "its kiln.toml asks for port {port}, which belongs to {owner}"
             ));
         }
         return if settles(port) {

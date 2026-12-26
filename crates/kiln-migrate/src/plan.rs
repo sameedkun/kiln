@@ -2,7 +2,7 @@
 //! §2). What the destination supports is asked of the destination itself, never looked up in a
 //! table of versions kept here: a table would be wrong with the next release.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::Engine;
 
@@ -111,6 +111,8 @@ pub struct Database {
     pub unsafe_tables: Vec<String>,
     /// Scheduled events (`MySQL`, `MariaDB`).
     pub events: u64,
+    /// `FLOAT` columns with values the dump tool rounds, and how many (I-180).
+    pub rounded: BTreeMap<String, u64>,
     /// What it uses that the destination may not have: `("collation", "utf8mb4_uca1400_ai_ci")`,
     /// `("storage engine", "Aria")`, `("extension", "postgis")`.
     pub needs: BTreeSet<(String, String)>,
@@ -154,11 +156,33 @@ pub fn database(database: &Database, missing: &BTreeSet<(String, String)>, to: &
     }
     if database.events > 0 {
         fit.notes.push(format!(
-            "its {} scheduled event(s) will run on both servers",
+            "its {} scheduled event(s) come along, and run on each server whose event scheduler is on: MySQL's is from version 8 on, unless you turned it off",
             database.events
         ));
     }
+    if let Some(what) = rounded(&database.rounded) {
+        fit.notes
+            .push(format!("{what} will be rounded in the copy"));
+    }
     fit
+}
+
+/// `3 value(s) with more than six digits in FLOAT columns (prices.amount)`: what a dump by the
+/// server's own tool doesn't keep as it is. None when there are none.
+#[must_use]
+pub fn rounded(columns: &BTreeMap<String, u64>) -> Option<String> {
+    let names: Vec<&str> = columns.keys().map(String::as_str).collect();
+    let shown = match names.as_slice() {
+        [] => return None,
+        [first, second, third, _, ..] => {
+            format!("{first}, {second}, {third} and {} more", names.len() - 3)
+        }
+        few => few.join(", "),
+    };
+    Some(format!(
+        "{} value(s) with more than six digits in FLOAT columns ({shown})",
+        columns.values().sum::<u64>()
+    ))
 }
 
 /// What a copy's name on the destination means for it.
