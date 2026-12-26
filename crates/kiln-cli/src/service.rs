@@ -640,7 +640,7 @@ pub(crate) fn apply(store: &StateStore) -> Result<(), String> {
         let log_from = std::fs::metadata(supervisor.log_path()).map_or(0, |m| m.len());
         let ran = given();
         supervisor.start(&pools).map_err(|e| e.to_string())?;
-        settle_pages(store, pools.pools.iter().filter(|p| !ran.pools.contains(p)));
+        settle_pages(pools.pools.iter().filter(|p| !ran.pools.contains(p)));
         // A process on no port can't be seen listening: the supervisor's log says when one
         // started or stopped (ADR 0060 §2).
         let missing = wait_logged(
@@ -2328,14 +2328,11 @@ fn remember_page(record: &ServiceRecord) -> Result<(), String> {
     Ok(())
 }
 
-/// The pages of those of `started` that the user defined: each was started as its file says now, for
-/// whatever reason, and may have its page on another port, or none.
-fn settle_pages<'a>(store: &StateStore, started: impl Iterator<Item = &'a PoolSpec>) {
+/// The pages of what was started: one the user defined runs as its file says now, and a change of ports
+/// that failed half-way counts from here.
+fn settle_pages<'a>(started: impl Iterator<Item = &'a PoolSpec>) {
     for pool in started {
-        let own = record_of(store, &pool.id)
-            .and_then(|record| provider_of(&record.kind))
-            .is_ok_and(ServiceProvider::defined);
-        if own && let Err(e) = settle_page(&pool.id) {
+        if let Err(e) = settle_page(&pool.id) {
             say!(
                 "Note: {}'s web page has its old address still: {e}",
                 pool.id
