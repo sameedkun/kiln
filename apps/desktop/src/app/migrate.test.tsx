@@ -287,6 +287,46 @@ describe("the Migrate page", () => {
     expect(await screen.findByText("Asking both servers…")).toBeTruthy();
   });
 
+  it("copies between two of Kiln's own servers, chosen here or on the server's page", async () => {
+    const older = instance("mysql-8.4", { version: "8.4.8", ports: { mysql: 3308 }, main_port: 3308 });
+    const newest = instance("mysql-10.1", { version: "10.1.0", ports: { mysql: 3309 }, main_port: 3309 });
+    const other = instance("postgres-18", { kind: "postgres", ports: { postgres: 5432 }, main_port: 5432 });
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, older, newest, other, old] });
+    answers["services.databases"] = ({ name }) => ({ databases: name === "mysql-8.4" ? [{ name: "shop", bytes: 1_048_576, used_by: ["shop.test"] }] : [] });
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: true, events: [] });
+    const go = vi.fn();
+    shell(<MigratePage go={go} />);
+    const own = await screen.findByRole("region", { name: "Kiln's own" });
+    // PostgreSQL has no other one its databases could go into.
+    expect(within(own).queryByText("postgres-18")).toBeNull();
+    await userEvent.click(within(own).getByRole("button", { name: "Choose databases from mysql-8.4" }));
+    const into = (await screen.findByRole("combobox", { name: "Into" })) as HTMLSelectElement;
+    // Never into itself, nor into a server Kiln doesn't run; the newest first.
+    expect([...into.options].map((o) => o.value)).toEqual(["mysql-10.1", "mysql-9.7"]);
+    expect(screen.queryByRole("radio", { name: "Leave them there" })).toBeNull();
+    cleanup();
+
+    // From the server's page, past the result of an earlier copy, and back there.
+    answers["jobs.list"] = () => [{ ...record([], { ok: true }), events: undefined }];
+    shell(<MigratePage go={go} from="mysql-8.4" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Show what will happen" }));
+    expect(commands()[0]).toEqual({ args: ["migrate", "databases", "mysql-8.4", "mysql-10.1", "--", "shop"], mode: "preview" });
+    await userEvent.click(screen.getByRole("button", { name: "Back to the databases" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Back to mysql-8.4" }));
+    expect(go).toHaveBeenLastCalledWith("service:mysql-8.4");
+  });
+
+  it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, instance("mysql-8.4", { running: false, enabled: false })] });
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: true, events: [] });
+    shell(<MigratePage go={() => {}} from="mysql-8.4" />);
+    await userEvent.click(await screen.findByRole("button", { name: "Start mysql-8.4" }));
+    expect(commands()[0].args).toEqual(["service", "start", "mysql-8.4"]);
+    expect(asked.some((a) => a.key === "services.databases")).toBe(false);
+  });
+
   it("is reached from Services, which leads back to a running copy, and from onboarding", async () => {
     const go = vi.fn();
     answers["jobs.list"] = () => [{ ...record(), events: undefined }];

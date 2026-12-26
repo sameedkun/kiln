@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # `kiln migrate scan` against the runner's own Docker and Podman (ADR 0108): what they really print.
-# Nothing is pulled: each image is one small program that waits, under a database's name.
+# Nothing is pulled for it: each image is one small program that waits, under a database's name.
+# Then databases are copied out of real ones (crates/kiln-cli/tests/containers.rs).
 set -euo pipefail
 kiln=$1
 dir=$(mktemp -d)
@@ -28,4 +29,7 @@ for engine in docker podman; do
   "$engine" kill "kiln-$engine-shop" "kiln-$engine-hidden" > /dev/null
   "$engine" rm -f "kiln-$engine-shop" "kiln-$engine-hidden" "kiln-$engine-old" > /dev/null
 done
-exit "$status"
+[ "$status" = 0 ] || exit "$status"
+# One after the other: each has servers of its own, which the supervisor beside kiln runs.
+cargo build -p kiln-supervisor --locked -q
+cargo test -p kiln-cli --locked --test containers -- --ignored --nocapture --test-threads=1
