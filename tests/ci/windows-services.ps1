@@ -1376,6 +1376,52 @@ Route::get('/kiln-loop', function () {
     Expect 'is deleted' (Kiln record clear shop)
     if (Get-ChildItem "$env:LOCALAPPDATA\Kiln\record\requests" -File) { throw 'something recorded is left' }
 }
+Check 'OPcache (I-157, I-158): on in PHP 8.4 as in 8.5, an edit shows on the next request, and another copy of the same PHP doesn''t keep Kiln''s from starting' {
+    $site = Join-Path $dir 'opc'
+    New-Item -ItemType Directory $site | Out-Null
+    $page = Join-Path $site 'index.php'
+    # Saved a while ago: PHP doesn't keep a file younger than two seconds.
+    function Save([string] $text, [int] $minutesAgo) {
+        Set-Content $page -Encoding ascii -Value "<?php `$s = function_exists('opcache_get_status') ? opcache_get_status() : false; echo '$text ', PHP_MINOR_VERSION, ' ', isset(`$s['scripts'][__FILE__]) ? 'kept' : 'not kept', ' ', ini_get('opcache.cache_id');"
+        (Get-Item $page).LastWriteTime = (Get-Date).AddMinutes(-$minutesAgo)
+    }
+    Save 'one' 9
+    Push-Location $site
+    try { Expect 'opc.test' (Kiln link opc) } finally { Pop-Location }
+    $newest = ((& $Kiln --json php list | Select-Object -Last 1 | ConvertFrom-Json).data).serves
+    Expect "PHP 8.4" (Kiln php install 8.4)
+    foreach ($php in '8.4', '8.5') {
+        Expect "PHP $php" (Kiln isolate $php opc)
+        $minor = $php.Split('.')[1]
+        Save "first-$minor" 9
+        # Each worker compiles it once; the page says from its second request on that it is kept.
+        $said = ''
+        foreach ($n in 1..20) { $said = Page (SiteBase 'opc'); if ($said -match "^first-$minor $minor kept kiln[0-9a-f]{16}") { break } }
+        Expect "first-$minor $minor kept kiln" $said
+        Save "second-$minor" 5
+        foreach ($n in 1..8) { Expect "second-$minor" (Page (SiteBase 'opc')) }
+    }
+    # Another copy of this PHP with OPcache on, started first: what Herd's PHP is to Kiln's.
+    $from = Join-Path $env:LOCALAPPDATA "Kiln\php\$newest"
+    $copy = Join-Path $dir 'php-copy'
+    Copy-Item $from $copy -Recurse
+    Kiln web stop | Out-Null
+    $listener = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0); $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+    $other = Start-Process (Join-Path $copy 'php-cgi.exe') -ArgumentList '-n', '-d', 'opcache.enable=1', '-b', "127.0.0.1:$port" -PassThru -WindowStyle Hidden
+    try {
+        Start-Sleep 2
+        if ($other.HasExited) { throw "the other PHP didn't start: exit code $($other.ExitCode)" }
+        Kiln web start | Out-Null
+        Expect 'second-5' (Page (SiteBase 'opc'))
+    } finally {
+        if (-not $other.HasExited) { Stop-Process -Id $other.Id -Force }
+        Push-Location $site
+        try { Kiln unlink opc | Out-Null } finally { Pop-Location }
+    }
+    $older = (& $Kiln --json php list | Select-Object -Last 1 | ConvertFrom-Json).data.versions.version | Where-Object { $_ -like '8.4.*' }
+    Kiln php remove $older | Out-Null
+    Remove-Item $copy, $site -Recurse -Force
+}
 Check 'kiln php xdebug on: fetched, checked, loaded by a debug worker of its own' {
     Expect 'is on for PHP' (Kiln php xdebug on)
     $list = (Kiln --json php list) -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json

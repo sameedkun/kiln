@@ -30,7 +30,9 @@ const tooWide = (page: Page) =>
       const out = [...box.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1);
       // A chart's last hour stands under the middle of its bar, a little past the edge.
       const cells = [...box.querySelectorAll("li > *:not(figure)")].filter((el) => getComputedStyle(el).overflowX === "visible" && el.clientWidth > 0 && el.scrollWidth > el.clientWidth + 1);
-      return [...out, ...cells].map(said);
+      // The page itself, or a part of it, scrolling sideways (I-159).
+      const sideways = [box, ...box.querySelectorAll("*")].filter((el) => /auto|scroll/.test(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1);
+      return [...out, ...cells, ...sideways].map(said);
     });
   });
 

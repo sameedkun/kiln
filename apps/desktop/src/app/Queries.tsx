@@ -7,6 +7,7 @@ import type { QueriesList, RecordedRequest, RequestDetail, Site } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { duration } from "./words";
 
 // A site's Queries tab (ADR 0105): the database queries of each request, where in the project they
 // came from, and which repeat. Off until the switch is on; `kiln queries` is the same in a terminal.
@@ -15,7 +16,7 @@ import { ReadState } from "./ReadState";
 const LOOK_AGAIN_MS = 3000;
 
 const time = (at: number) => new Date(at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: false });
-const ms = (n: number) => `${n >= 100 ? Math.round(n) : Math.round(n * 10) / 10} ms`;
+const ms = duration;
 const many = (n: number, what: string) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"}`;
 
 /** What is wrong with a request, in a few words; empty when nothing is. */
