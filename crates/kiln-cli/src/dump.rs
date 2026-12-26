@@ -43,10 +43,22 @@ pub fn list(name: &str) -> Result<(), String> {
     if record.kind == "redis" {
         return list_redis(&record, &dirs);
     }
+    if record.kind == "mongodb" {
+        let found = crate::migrate_mongo::open(&record, &dirs)?.has.databases;
+        let found: Vec<_> = found.into_iter().map(|d| (d.name, d.bytes)).collect();
+        say_databases(&record, &found);
+        return Ok(());
+    }
     let databases = provider
         .list_databases(&dirs, &record.ports)
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
-    let users = crate::service::database_users(&record);
+    say_databases(&record, &databases);
+    Ok(())
+}
+
+fn say_databases(record: &kiln_state::ServiceRecord, databases: &[(String, u64)]) {
+    let name = record.name.as_str();
+    let users = crate::service::database_users(record);
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "databases": databases.iter().map(|(db, bytes)| serde_json::json!({
@@ -57,12 +69,12 @@ pub fn list(name: &str) -> Result<(), String> {
                 "unfinished": crate::migrate::unfinished(name, db),
             })).collect::<Vec<_>>(),
         }));
-        return Ok(());
+        return;
     }
     if databases.is_empty() {
         say!("{name} has no databases of its own yet.");
     }
-    for (db, bytes) in &databases {
+    for (db, bytes) in databases {
         let sites = users.get(db).map(|s| format!("  used by {}", s.join(", ")));
         say!(
             "{db}  {}{}",
@@ -70,7 +82,6 @@ pub fn list(name: &str) -> Result<(), String> {
             sites.unwrap_or_default()
         );
     }
-    Ok(())
 }
 
 /// Redis's numbered databases, those with something in them (ADR 0113): the keys of each, as how

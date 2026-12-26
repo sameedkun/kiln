@@ -68,7 +68,7 @@ fn port_of(ports: &BTreeMap<String, u16>) -> u16 {
     ports.get(PORTS[0].role).copied().unwrap_or(PORTS[0].usual)
 }
 
-fn mongosh(bin: &Path) -> PathBuf {
+pub(crate) fn mongosh(bin: &Path) -> PathBuf {
     release_folder(bin, &MONGOSH[0]).join(MONGOSH[0].executable)
 }
 

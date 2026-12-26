@@ -295,6 +295,16 @@ pub(crate) fn with_external_login(
             match key.as_str() {
                 "DB_USERNAME" | "DB_USER" => value.clone_from(&e.user),
                 "DB_PASSWORD" => value.clone_from(&e.password),
+                "MONGODB_URI" => {
+                    let auth = kiln_services::Auth {
+                        user: e.user.clone(),
+                        password: e.password.clone(),
+                    };
+                    let login = kiln_services::mongo_copy::login(Some(&auth));
+                    if !login.is_empty() {
+                        *value = format!("mongodb://{login}127.0.0.1:{}/?authSource=admin", e.port);
+                    }
+                }
                 "REDIS_PASSWORD" if !e.password.is_empty() => value.clone_from(&e.password),
                 _ => {}
             }

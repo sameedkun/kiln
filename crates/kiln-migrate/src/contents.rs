@@ -25,7 +25,8 @@ pub struct Rows {
 }
 
 impl Rows {
-    fn add(&mut self, row: &[u8]) {
+    /// Counts one more row, or whatever is kept in rows' place.
+    pub fn add(&mut self, row: &[u8]) {
         let hash = Sha256::digest(row);
         let mut half = [0_u8; 16];
         half.copy_from_slice(&hash[..16]);

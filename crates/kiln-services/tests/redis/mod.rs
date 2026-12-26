@@ -24,7 +24,8 @@ impl Redis {
     /// empty.
     pub fn serve(programs: &Path, data: &Path, password: &str) -> Self {
         let exe = std::env::consts::EXE_SUFFIX;
-        let server = ["kiln-redis", "redis-server"]
+        // Under its own name first: that is how `kiln migrate scan` knows another tool's.
+        let server = ["redis-server", "kiln-redis"]
             .map(|name| programs.join(format!("{name}{exe}")))
             .into_iter()
             .find(|p| p.is_file())

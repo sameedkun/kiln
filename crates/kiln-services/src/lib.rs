@@ -16,6 +16,7 @@ pub mod hot;
 pub mod install;
 mod mailpit;
 mod meilisearch;
+pub mod mongo_copy;
 mod mongodb;
 mod mysql;
 pub mod pgadmin;

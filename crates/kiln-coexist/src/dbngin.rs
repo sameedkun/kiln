@@ -32,6 +32,7 @@ impl Server {
             "mariadb" => Some("mariadb"),
             "postgresql" | "postgres" => Some("postgres"),
             "redis" => Some("redis"),
+            "mongodb" => Some("mongodb"),
             _ => None,
         }
     }

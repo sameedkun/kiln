@@ -38,6 +38,7 @@ mod mcp;
 mod mcp_log;
 mod mcp_made;
 mod migrate;
+mod migrate_mongo;
 mod migrate_redis;
 mod migrate_sites;
 mod new;

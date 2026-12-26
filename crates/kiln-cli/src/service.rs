@@ -1483,6 +1483,27 @@ fn used_by(record: &ServiceRecord, projects: &[(String, String)]) -> Vec<String>
         return Vec::new();
     };
     let ports: Vec<String> = record.ports.values().map(ToString::to_string).collect();
+    if record.kind == "mongodb" {
+        // Its address can have a login and a database in it.
+        let at: Vec<String> = ports
+            .iter()
+            .flat_map(|p| [format!("127.0.0.1:{p}"), format!("localhost:{p}")])
+            .collect();
+        return projects
+            .iter()
+            .filter(|(_, text)| {
+                kiln_platform::env_file::value_of(text, "MONGODB_URI").is_some_and(|uri| {
+                    let after = uri.rsplit_once('@').map_or(uri.as_str(), |(_, host)| host);
+                    let host = after
+                        .trim_start_matches("mongodb://")
+                        .split(['/', '?'])
+                        .next();
+                    host.is_some_and(|h| at.iter().any(|a| a == h))
+                })
+            })
+            .map(|(host, _)| host.clone())
+            .collect();
+    }
     let keys: Vec<(&str, String)> = provider
         .env_keys(&record.ports)
         .into_iter()
@@ -1518,7 +1539,17 @@ pub(crate) fn database_users(record: &ServiceRecord) -> BTreeMap<String, Vec<Str
             }
             continue;
         }
-        if let Some(database) = value("DB_DATABASE") {
+        let database = if record.kind == "mongodb" {
+            value("MONGODB_DATABASE").or_else(|| {
+                // The site's other database has this name, unless MongoDB is its only one.
+                (value("DB_CONNECTION").as_deref() == Some("mongodb"))
+                    .then(|| value("DB_DATABASE"))
+                    .flatten()
+            })
+        } else {
+            value("DB_DATABASE")
+        };
+        if let Some(database) = database {
             users.entry(database).or_default().push(host);
         }
     }

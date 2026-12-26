@@ -25,6 +25,7 @@ pub enum Engine {
     Postgres,
     /// Redis, and Valkey, which reads and writes as it does.
     Redis,
+    Mongodb,
 }
 
 impl Engine {
@@ -36,6 +37,7 @@ impl Engine {
             "mariadb" => Some(Self::Mariadb),
             "postgres" => Some(Self::Postgres),
             "redis" => Some(Self::Redis),
+            "mongodb" => Some(Self::Mongodb),
             _ => None,
         }
     }
@@ -47,6 +49,7 @@ impl Engine {
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
             Self::Redis => "Redis",
+            Self::Mongodb => "MongoDB",
         }
     }
 
@@ -58,6 +61,7 @@ impl Engine {
             Self::Mariadb => "mariadb",
             Self::Postgres => "postgres",
             Self::Redis => "redis",
+            Self::Mongodb => "mongodb",
         }
     }
 
@@ -68,6 +72,7 @@ impl Engine {
             Self::Mysql | Self::Mariadb => 3306,
             Self::Postgres => 5432,
             Self::Redis => 6379,
+            Self::Mongodb => 27017,
         }
     }
 

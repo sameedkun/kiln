@@ -31,6 +31,7 @@ fn engine_of(image: &str) -> Option<Engine> {
             Some(Engine::Postgres)
         }
         "redis" | "valkey" => Some(Engine::Redis),
+        "mongo" | "mongodb" | "mongodb-community-server" => Some(Engine::Mongodb),
         _ => None,
     }
 }
@@ -98,6 +99,8 @@ mod tests {
             ("prodrigestivill/postgres-backup-local", None),
             ("redis:8", Some(Engine::Redis)),
             ("docker.io/valkey/valkey:8-alpine", Some(Engine::Redis)),
+            ("mongo:7", Some(Engine::Mongodb)),
+            ("mongo-express", None),
             ("oliver006/redis_exporter", None),
             ("redis/redisinsight:2.60", None),
             ("3f2a9b", None),

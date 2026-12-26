@@ -155,6 +155,8 @@ pub(crate) enum What {
     Tables(usize),
     /// Redis.
     Keys(u64),
+    /// `MongoDB`.
+    Collections(usize),
 }
 
 impl What {
@@ -162,6 +164,7 @@ impl What {
         match self {
             Self::Tables(n) => format!("{n} table(s)"),
             Self::Keys(n) => format!("{n} key(s)"),
+            Self::Collections(n) => format!("{n} collection(s)"),
         }
     }
 }
@@ -181,7 +184,7 @@ impl Item {
     /// Its name as people read it: a number alone says too little.
     fn called(&self) -> String {
         match self.what {
-            What::Tables(_) => self.database.name.clone(),
+            What::Tables(_) | What::Collections(_) => self.database.name.clone(),
             What::Keys(_) => format!("database {}", self.database.name),
         }
     }
@@ -221,8 +224,13 @@ impl Item {
             "why": self.fit.blockers,
             "notes": self.fit.notes,
         });
-        if let What::Keys(n) = self.what {
-            plan["keys"] = n.into();
+        match self.what {
+            What::Tables(_) => {}
+            What::Keys(n) => plan["keys"] = n.into(),
+            What::Collections(n) => {
+                plan["tables"] = 0.into();
+                plan["collections"] = n.into();
+            }
         }
         plan
     }
@@ -254,6 +262,8 @@ enum Pair {
     Sql(Box<(Side, Side)>, Server),
     /// Key by key.
     Redis(Box<(crate::migrate_redis::Server, crate::migrate_redis::Server)>),
+    /// Through a dump in a folder, by `MongoDB`'s own tools.
+    Mongo(Box<(crate::migrate_mongo::Server, crate::migrate_mongo::Server)>),
 }
 
 /// The two servers as people read them, and what is known of the pair.
@@ -287,7 +297,19 @@ impl Pair {
             };
             return Ok((Self::Redis(Box::new((theirs, ours))), between));
         }
-        if kinds.0 == "redis" || kinds.1 == "redis" {
+        if kinds == ("mongodb", "mongodb") {
+            use crate::migrate_mongo::{fit, open};
+            let theirs = open(&source.record, &source.dirs)?;
+            let ours = open(&dest.record, &dest.dirs)?;
+            let between = Between {
+                source: theirs.is(),
+                destination: ours.is(),
+                fit: fit(&theirs, &ours)?,
+            };
+            return Ok((Self::Mongo(Box::new((theirs, ours))), between));
+        }
+        let apart = |kind| matches!(kind, "redis" | "mongodb");
+        if apart(kinds.0) || apart(kinds.1) {
             return Err(format!(
                 "{} and {} don't read each other's databases",
                 source.provider.display_name(),
@@ -327,6 +349,7 @@ impl Pair {
                 let (source, dest) = &mut **two;
                 crate::migrate_redis::plan((source, dest), servers, names, rename, dir)
             }
+            Self::Mongo(two) => crate::migrate_mongo::plan((&two.0, &two.1), names, rename, dir),
         }
     }
 
@@ -338,6 +361,8 @@ impl Pair {
                 crate::migrate_redis::copy(source, dest, item, (to, dir))
                     .unwrap_or_else(Outcome::Failed)
             }
+            Self::Mongo(two) => crate::migrate_mongo::copy(&two.0, &two.1, item, dir, keep_dump)
+                .unwrap_or_else(Outcome::Failed),
         }
     }
 }
@@ -535,7 +560,7 @@ fn show_plan(from: &str, to: &str, between: &Between, items: &[Item]) {
         if i.to != i.database.name {
             text = format!("{text}, as {}", i.to);
         }
-        if i.target == Target::Unfinished && matches!(i.what, What::Tables(_)) {
+        if i.target == Target::Unfinished && !matches!(i.what, What::Keys(_)) {
             text.push_str("; replaces Kiln's own copy that never finished");
         }
         for note in &i.fit.notes {
@@ -752,6 +777,10 @@ fn switch(item: &Item, to: &str) -> String {
     match item.what {
         _ if same => format!("`kiln env use {to}`"),
         What::Tables(_) => format!("`kiln env use {to} --database {}`", item.to),
+        What::Collections(_) => format!(
+            "`kiln env use {to}`, and {} for its database's name,",
+            item.to
+        ),
         What::Keys(_) => format!(
             "`kiln env use {to}`, and {} instead of {} for its REDIS_DB or REDIS_CACHE_DB,",
             item.to, item.database.name
@@ -823,7 +852,7 @@ fn say_outcome(
     report
 }
 
-fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
+pub(crate) fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
     let mut command = Command::new(&launch.program);
     command
         .args(&launch.args)
@@ -843,7 +872,7 @@ fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> 
 }
 
 /// Reads a program's errors as it runs, so that a full pipe never stops it.
-fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
+pub(crate) fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
     let stderr = child.stderr.take();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -855,7 +884,7 @@ fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
 }
 
 /// Waits for the program to end well; its last errors otherwise.
-fn ended(
+pub(crate) fn ended(
     mut child: Child,
     launch: &Launch,
     errors: std::thread::JoinHandle<String>,
@@ -1011,6 +1040,7 @@ fn kind_of_program(image: &Path) -> Option<&'static str> {
         "postgres" => Some("postgres"),
         // Memurai is Redis for Windows by another name.
         "redis-server" | "valkey-server" | "memurai" => Some("redis"),
+        "mongod" => Some("mongodb"),
         _ => None,
     }
 }
@@ -1029,7 +1059,7 @@ fn greeting(bytes: &[u8]) -> Option<String> {
 /// Which version a server says it is before anyone logs in.
 fn version_on(kind: Option<&str>, port: u16) -> Option<String> {
     match kind {
-        Some("postgres") => None,
+        Some("postgres" | "mongodb") => None,
         // It answers this to anyone too, unless it wants a password.
         Some("redis") => kiln_services::redis_copy::Server::open(port, "", "")
             .ok()
@@ -1187,6 +1217,7 @@ fn servers(
             3306 => Some("mysql"),
             5432 => Some("postgres"),
             6379 => Some("redis"),
+            27017 => Some("mongodb"),
             _ => None,
         };
         let relayed = usual.is_some()
@@ -1296,7 +1327,14 @@ fn say_installed(tools: &[(kiln_coexist::Tool, PathBuf)]) {
 
 /// The PC's own services of a kind Kiln copies from that aren't running.
 fn stopped_services() -> Vec<kiln_coexist::SystemService> {
-    let kinds = ["MySQL", "MariaDB", "PostgreSQL", "Redis", "Memurai"];
+    let kinds = [
+        "MySQL",
+        "MariaDB",
+        "PostgreSQL",
+        "Redis",
+        "Memurai",
+        "MongoDB",
+    ];
     crate::coexist::system_services()
         .into_iter()
         .filter(|s| !s.running && kinds.contains(&s.kind))

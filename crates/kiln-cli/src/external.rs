@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub const KEY: &str = "services.external";
 /// The version an attached server's record carries.
 pub const VERSION: &str = "external";
-const KINDS: &[&str] = &["mysql", "mariadb", "postgres", "redis"];
+const KINDS: &[&str] = &["mysql", "mariadb", "postgres", "redis", "mongodb"];
 
 /// One attached server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -204,7 +204,7 @@ pub fn attach(
 ) -> Result<(), String> {
     if !KINDS.contains(&kind) {
         return Err(format!(
-            "Kiln attaches MySQL, MariaDB, PostgreSQL and Redis servers, not {kind}"
+            "Kiln attaches MySQL, MariaDB, PostgreSQL, Redis and MongoDB servers, not {kind}"
         ));
     }
     let name = name.map_or_else(|| format!("{kind}-{port}"), str::to_owned);
@@ -245,8 +245,8 @@ pub fn attach(
     }
     let default_user = match kind {
         "postgres" => "postgres",
-        // Its own unnamed one.
-        "redis" => "",
+        // Redis's own unnamed one; MongoDB has none unless it was set up with one.
+        "redis" | "mongodb" => "",
         _ => "root",
     };
     let mut external = External {
@@ -284,6 +284,15 @@ fn log_in(
         return Ok(all
             .into_iter()
             .map(|(n, keys)| (n.to_string(), keys))
+            .collect());
+    }
+    if external.kind == "mongodb" {
+        let server = crate::migrate_mongo::open(&record(name, external), &dirs(name, external)?)?;
+        return Ok(server
+            .has
+            .databases
+            .into_iter()
+            .map(|d| (d.name, d.bytes))
             .collect());
     }
     let ports = record(name, external).ports;
