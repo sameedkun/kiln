@@ -244,7 +244,7 @@ fn keys_of_something_else_are_said_though_as_many_ended() {
 /// Copies with `meanwhile` run on the source once some keys are through; what looking at it again
 /// says.
 fn settled(two: &Two, meanwhile: &dyn Fn(&mut kiln_services::resp::Connection)) -> Vec<String> {
-    let (mut source, mut guard, mut dest) = (on(&two.from), on(&two.from), on(&two.to));
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
     let asked = Cell::new(0);
     let stop = || {
         asked.set(asked.get() + 1);
@@ -255,7 +255,7 @@ fn settled(two: &Two, meanwhile: &dyn Fn(&mut kiln_services::resp::Connection)) 
     };
     let mut copy = Copy::load(&mut source, &mut dest, 1, &stop, &mut |_, _, _| {}).unwrap();
     assert!(asked.get() > 4, "it was over before anything happened");
-    copy.settle(&mut source, &mut guard, &goes_on).unwrap();
+    copy.settle(&mut source, &goes_on).unwrap();
     check(copy, &mut dest).differences
 }
 
@@ -325,12 +325,149 @@ fn a_source_that_never_rests_is_said() {
                 app.answers().unwrap();
             }
         });
-        let (mut source, mut guard, mut dest) = (on(&two.from), on(&two.from), on(&two.to));
+        let (mut source, mut dest) = (on(&two.from), on(&two.to));
         let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
-        copy.settle(&mut source, &mut guard, &goes_on).unwrap();
+        copy.settle(&mut source, &goes_on).unwrap();
         done.send(()).unwrap();
         assert_ne!(check(copy, &mut dest).differences, [] as [String; 0]);
     });
+}
+
+/// Fills the first database of the source with `count` small keys.
+fn many(from: &Redis, count: u32) {
+    let mut app = from.open();
+    for n in 0..count {
+        app.add(&[b"SET", format!("key{n}").as_bytes(), b"x"]);
+        if n % 500 == 499 {
+            app.answers().unwrap();
+        }
+    }
+    app.answers().unwrap();
+}
+
+/// Each key is watched, whichever connection has it: one that is written to all the time with the
+/// value it has is seen by nothing else.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_key_that_is_written_to_is_noticed_wherever_it_is_among_many() {
+    let two = two();
+    many(&two.from, 3_500);
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
+    for (number, key) in ["key0", "key777", "key1500", "key2222", "key3000", "key3499"]
+        .iter()
+        .enumerate()
+    {
+        dest.select(u32::try_from(number).unwrap()).unwrap();
+        let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+        let writes = || {
+            let mut app = two.from.open();
+            app.ask(&[b"SET", key.as_bytes(), b"x"]).map(|_| ())
+        };
+        copy.settle(&mut source, &writes).unwrap();
+        let said = check(copy, &mut dest).differences;
+        assert_eq!(said.len(), 1, "{key}: {said:?}");
+        assert!(said[0].contains("writes to the original"), "{said:?}");
+    }
+}
+
+/// Redis goes through all a connection watches for each key it is to watch as well, and serves
+/// nobody meanwhile: with every key on one, the original's own apps waited for seconds.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn the_original_goes_on_serving_its_apps_while_many_keys_are_looked_at_again() {
+    let two = two();
+    many(&two.from, 50_000);
+    // As it is set up, and with room for a few more only.
+    for (number, most, watching) in [(0, "10000", 50..=60), (1, "60", 5..=20)] {
+        let limit = format!("CONFIG SET maxclients {most}");
+        two.from.run(0, &limit);
+        let (mut source, mut dest) = (on(&two.from), on(&two.to));
+        dest.select(number).unwrap();
+        let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+        let (done, seen) = std::sync::mpsc::channel::<()>();
+        let mut app = two.from.open();
+        // Judged after both have ended: a test that fails in between would wait for ever.
+        let (longest, asked, clients) = std::thread::scope(|scope| {
+            let app = scope.spawn(move || {
+                let mut longest = std::time::Duration::ZERO;
+                while seen.try_recv().is_err() {
+                    let began = std::time::Instant::now();
+                    app.ask(&[b"PING"]).unwrap();
+                    longest = longest.max(began.elapsed());
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                longest
+            });
+            let (asked, clients) = (Cell::new(0_u32), Cell::new(0_usize));
+            let looking = RefCell::new(two.from.open());
+            let stop = || {
+                asked.set(asked.get() + 1);
+                if asked.get().is_multiple_of(20) {
+                    let all = looking.borrow_mut().ask(&[b"CLIENT", b"LIST"]).unwrap();
+                    clients.set(clients.get().max(text(&all).lines().count()));
+                }
+                Ok(())
+            };
+            copy.settle(&mut source, &stop).unwrap();
+            done.send(()).unwrap();
+            (app.join().unwrap(), asked.get(), clients.get())
+        });
+        // It can be stopped while the keys are being watched, too.
+        assert!(asked > 600, "{asked}");
+        assert!(watching.contains(&clients), "{clients}");
+        println!("{most} clients: the longest wait was {longest:?}");
+        assert!(
+            longest < std::time::Duration::from_millis(500),
+            "{longest:?}"
+        );
+        let copied = check(copy, &mut dest);
+        assert_eq!(copied.differences, [] as [String; 0]);
+        assert_eq!(copied.same, 50_000);
+    }
+}
+
+/// A key's end counts as a change to who watches it. A look that takes long mustn't take that for
+/// something that writes: the next one leaves out what may end during it.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn keys_that_end_during_a_long_look_arent_taken_for_writes() {
+    let two = two();
+    two.from
+        .run(0, "SET stays 1\nSET first 1 PX 7000\nSET second 1 PX 14500");
+    let began = std::time::Instant::now();
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
+    let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+    // A look asks three times: before it watches, before it lists the keys, before it reads them.
+    let asked = Cell::new(0_u32);
+    let slow = || {
+        asked.set(asked.get() + 1);
+        let until = match asked.get() {
+            2 => 7_200,
+            5 => 14_700,
+            _ => 0,
+        };
+        let until = std::time::Duration::from_millis(until);
+        std::thread::sleep(until.saturating_sub(began.elapsed()));
+        Ok(())
+    };
+    copy.settle(&mut source, &slow).unwrap();
+    assert_eq!(asked.get(), 6, "the second look was enough");
+    let copied = check(copy, &mut dest);
+    assert_eq!(copied.differences, [] as [String; 0]);
+    assert_eq!((copied.same, copied.expired), (1, 2));
+}
+
+/// A server can close a connection that is idle.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_connection_that_was_closed_is_made_anew() {
+    let two = two();
+    two.from.run(0, "SET a 1");
+    let mut source = on(&two.from);
+    two.from.run(0, "CLIENT KILL TYPE normal");
+    assert!(source.size().is_err());
+    source.renew().unwrap();
+    assert_eq!(source.size(), Ok(1));
 }
 
 /// A key an app told to stay, or to go later, is the app's.

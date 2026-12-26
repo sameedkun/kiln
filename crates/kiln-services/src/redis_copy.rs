@@ -9,8 +9,9 @@
 //!
 //! [ADR 0113]: ../../../docs/adr/0113-redis-mongodb-and-sqlite.md
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
 
@@ -32,6 +33,23 @@ const BIGGEST: usize = 512 << 20;
 /// How far apart the ends of a key's time may be when an earlier try copied it: each try works
 /// them out anew, from what is left.
 const SAME_TIME: u64 = 60_000;
+
+/// How many keys one connection watches, and the most it may. Redis goes through all that one
+/// watches already for each more, and nobody else is served meanwhile: 40,000 on one connection
+/// kept an app waiting for five seconds.
+const WATCHED: usize = 1_000;
+const MOST_WATCHED: usize = 10_000;
+
+/// Keys watched with one command, for the same reason.
+const WATCHED_AT_ONCE: usize = 100;
+
+/// The most connections that watch, and how many when a server doesn't say what it has room for.
+const MOST_GUARDS: usize = 500;
+const SOME_GUARDS: usize = 50;
+
+/// A key that ends within this many milliseconds after a look at the source isn't watched in it:
+/// its end counts as a change.
+const SOON: u64 = 5_000;
 
 type Key = Vec<u8>;
 
@@ -140,6 +158,12 @@ impl Read {
         let up = |until: Option<u64>| until.is_some_and(|until| until <= now);
         up(self.until) || !self.fields.is_empty() && self.fields.iter().all(|f| up(f.until))
     }
+
+    /// When something of it first goes by itself.
+    fn first_end(&self) -> Option<u64> {
+        let fields = self.fields.iter().filter_map(|f| f.until);
+        self.until.into_iter().chain(fields).min()
+    }
 }
 
 /// Splits what has a size into parts of at most [`KEYS_AT_ONCE`] and about [`BYTES_AT_ONCE`].
@@ -189,10 +213,33 @@ pub struct Failure {
     pub left: bool,
 }
 
+/// How a server is reached.
+#[derive(Clone)]
+struct Door {
+    port: u16,
+    user: String,
+    password: String,
+}
+
+impl Door {
+    fn open(&self) -> Result<Connection, String> {
+        Connection::open(self.port, &self.user, &self.password)
+    }
+}
+
+impl std::fmt::Debug for Door {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Door({})", self.port)
+    }
+}
+
 /// A Redis server, as a copy sees it.
 #[derive(Debug)]
 pub struct Server {
     connection: Connection,
+    door: Door,
+    /// The numbered database it is in.
+    number: u32,
     /// `8.10.3`.
     pub version: String,
     /// It can tell when a hash's fields go (7.4 and later).
@@ -233,7 +280,12 @@ impl Server {
     /// It doesn't answer, refuses the login, isn't Redis, or is one Kiln doesn't copy: a cluster's
     /// member, which has a part of the keys, or a sentinel, which has none.
     pub fn open(port: u16, user: &str, password: &str) -> Result<Self, String> {
-        let mut connection = Connection::open(port, user, password)?;
+        let door = Door {
+            port,
+            user: user.to_owned(),
+            password: password.to_owned(),
+        };
+        let mut connection = door.open()?;
         let about = connection.ask(&[b"INFO"])?.text()?;
         // Valkey also says which version of Redis it is like.
         let version = info(&about, "valkey_version")
@@ -277,9 +329,45 @@ impl Server {
             // It gives whole seconds.
             apart: apart.saturating_sub(1_000),
             connection,
+            door,
+            number: 0,
             version,
             field_times,
         })
+    }
+
+    /// Connects anew, to the first database: a server can close a connection that was idle, and one
+    /// that broke is of no more use.
+    ///
+    /// # Errors
+    /// It doesn't answer, or isn't the one it was.
+    pub fn renew(&mut self) -> Result<(), String> {
+        let new = Self::open(self.door.port, &self.door.user, &self.door.password)?;
+        if new.run != self.run {
+            return Err(format!(
+                "the server on port {} isn't the one it was a moment ago, or was started again: copy once more",
+                self.door.port
+            ));
+        }
+        *self = new;
+        Ok(())
+    }
+
+    /// How many more connections may be opened to it, with plenty left for its apps.
+    fn room(&mut self) -> usize {
+        let about = self.connection.ask(&[b"INFO", b"clients"]);
+        let about = about.and_then(Reply::text).unwrap_or_default();
+        let number = |text: &str| text.trim().parse::<usize>().ok();
+        // Newer servers say it there too, also where the settings are locked.
+        let most = info(&about, "maxclients").and_then(number).or_else(|| {
+            let answer = self.connection.ask(&[b"CONFIG", b"GET", b"maxclients"]);
+            number(&answer.ok()?.many().ok()?.pop()?.text().ok()?)
+        });
+        let now = info(&about, "connected_clients").and_then(number);
+        match (most, now) {
+            (Some(most), Some(now)) => (most.saturating_sub(now) / 4).clamp(1, MOST_GUARDS),
+            _ => SOME_GUARDS,
+        }
     }
 
     /// The numbered databases with something in them, and how many keys each has.
@@ -305,8 +393,9 @@ impl Server {
     /// The server has none of that number.
     pub fn select(&mut self, number: u32) -> Result<(), String> {
         self.connection
-            .ask(&[b"SELECT", number.to_string().as_bytes()])
-            .map(|_| ())
+            .ask(&[b"SELECT", number.to_string().as_bytes()])?;
+        self.number = number;
+        Ok(())
     }
 
     /// How many keys are in the database it is in.
@@ -528,53 +617,11 @@ impl Server {
             .collect()
     }
 
-    /// Watches the keys of a copy in this, its source, until [`Self::held_still`]. Not those that
-    /// end soon: a key's end counts as a change.
-    fn watch(&mut self, copy: &Copy) -> Result<(), String> {
-        // Nothing of an earlier look.
-        self.connection.add(&[b"UNWATCH"]);
-        let soon = now().saturating_add(SAME_TIME);
-        let lasting: Vec<&Key> = copy
-            .keys
-            .iter()
-            .filter(|(_, (read, _))| {
-                read.until.is_none_or(|until| until > soon)
-                    && read
-                        .fields
-                        .iter()
-                        .all(|f| f.until.is_none_or(|until| until > soon))
-            })
-            .map(|(key, _)| key)
-            .collect();
-        for some in lasting.chunks(KEYS_AT_ONCE) {
-            let mut watch: Vec<&[u8]> = vec![b"WATCH"];
-            watch.extend(some.iter().map(|k| k.as_slice()));
-            self.connection.add(&watch);
-        }
-        self.connection
-            .answers()?
-            .into_iter()
-            .try_for_each(|a| a.text().map(|_| ()))
-    }
-
-    /// Whether none of the watched keys changed since. Reads one name, and writes nothing.
-    fn held_still(&mut self) -> Result<bool, String> {
-        self.connection.add(&[b"MULTI"]);
-        self.connection.add(&[b"EXISTS", b"kiln:not-there"]);
-        self.connection.add(&[b"EXEC"]);
-        match self.connection.answers()?.pop() {
-            Some(Reply::Many(_)) => Ok(true),
-            Some(Reply::Nothing) => Ok(false),
-            Some(other) => Err(other.text().err().unwrap_or_default()),
-            None => Err("it didn't answer".to_owned()),
-        }
-    }
-
     /// Reads a key that changed while it was read, by itself, until it stays the same for as long
     /// as that takes.
     fn read_again(&mut self, key: &Key, whole: bool) -> Result<Found, String> {
         for tried in 0..TRIES {
-            std::thread::sleep(std::time::Duration::from_millis(u64::from(tried)));
+            std::thread::sleep(Duration::from_millis(u64::from(tried)));
             let kinds = self.kinds(std::slice::from_ref(key))?;
             let kind = kinds.first().map_or("none", |(kind, _)| kind);
             if kind == "none" {
@@ -649,6 +696,73 @@ pub struct Copy {
     apart: u64,
     /// Keys that aren't in the copy, which was said.
     left_out: HashSet<Key>,
+    /// How long it took, in milliseconds.
+    took: u64,
+}
+
+/// Connections to the source of a copy that watch its keys, so many each that no command of theirs
+/// holds the server up.
+struct Guards {
+    all: Vec<Connection>,
+    /// When they last said something: a server can close one that is idle.
+    heard: Instant,
+}
+
+impl Guards {
+    /// Watches `keys` in the database `from` is in, until [`Self::held_still`]. None when there are
+    /// too many for the connections that server has room for.
+    fn watch(from: &mut Server, keys: &[&Key], stop: &Stop<'_>) -> Result<Option<Self>, String> {
+        let each = keys.len().div_ceil(from.room()).max(WATCHED);
+        if each > MOST_WATCHED {
+            return Ok(None);
+        }
+        let mut guards = Self {
+            all: Vec::new(),
+            heard: Instant::now(),
+        };
+        for some in keys.chunks(each) {
+            let mut guard = from.door.open()?;
+            guard.ask(&[b"SELECT", from.number.to_string().as_bytes()])?;
+            for few in some.chunks(WATCHED_AT_ONCE) {
+                stop()?;
+                guards.stay()?;
+                let mut watch: Vec<&[u8]> = vec![b"WATCH"];
+                watch.extend(few.iter().map(|k| k.as_slice()));
+                // One after the other: a server does all it was sent at once before it turns to
+                // anybody else.
+                guard.ask(&watch)?;
+            }
+            guards.all.push(guard);
+        }
+        Ok(Some(guards))
+    }
+
+    /// Lets the server hear of them now and then.
+    fn stay(&mut self) -> Result<(), String> {
+        if self.heard.elapsed() > Duration::from_secs(5) {
+            for guard in &mut self.all {
+                guard.ask(&[b"PING"])?;
+            }
+            self.heard = Instant::now();
+        }
+        Ok(())
+    }
+
+    /// Whether none of the watched keys changed since. Reads one name, and writes nothing.
+    fn held_still(mut self) -> Result<bool, String> {
+        for guard in &mut self.all {
+            guard.add(&[b"MULTI"]);
+            guard.add(&[b"EXISTS", b"kiln:not-there"]);
+            guard.add(&[b"EXEC"]);
+            match guard.answers()?.pop() {
+                Some(Reply::Many(_)) => {}
+                Some(Reply::Nothing) => return Ok(false),
+                Some(other) => return Err(other.text().err().unwrap_or_default()),
+                None => return Err("it didn't answer".to_owned()),
+            }
+        }
+        Ok(true)
+    }
 }
 
 /// What became of the source's keys since they were read.
@@ -703,6 +817,7 @@ impl Copy {
             apart: from.apart,
             ..Self::default()
         };
+        let began = now();
         let through = from.each(stop, &mut |from, keys| {
             // A key can come twice, also in one answer.
             let mut once = HashSet::new();
@@ -735,6 +850,7 @@ impl Copy {
             progress(Step::Loading, copy.bytes.min(about), about);
             Ok(())
         });
+        copy.took = now().saturating_sub(began);
         match through {
             Ok(()) => Ok(copy),
             Err(why) => Err(Failure {
@@ -756,33 +872,58 @@ impl Copy {
     /// all, with every key as it was read. Only a source that is the same as the copy at one moment
     /// proves that it isn't.
     ///
-    /// `guard` is a second connection to it: it watches every key for as long as they are read.
+    /// Connections of their own watch every key for as long as they are read, but for those that end
+    /// soon: a key's end counts as a change. If one ended all the same, the next look leaves out
+    /// more of them.
     ///
     /// # Errors
     /// The source doesn't answer, or a stop was asked for.
-    pub fn settle(
-        &mut self,
-        from: &mut Server,
-        guard: &mut Server,
-        stop: &Stop<'_>,
-    ) -> Result<(), String> {
-        const LOOKS: u32 = 3;
-        for look in 1..=LOOKS {
-            guard.watch(self)?;
-            let moved = self.moved(from, stop)?;
+    pub fn settle(&mut self, from: &mut Server, stop: &Stop<'_>) -> Result<(), String> {
+        const LOOKS: u32 = 4;
+        let mut soon = SOON + 2 * self.took;
+        let mut ended = false;
+        for _ in 0..LOOKS {
+            let began = now();
+            let lasting: Vec<(&Key, Option<u64>)> = self
+                .keys
+                .iter()
+                .map(|(key, (read, _))| (key, read.first_end()))
+                .filter(|(_, end)| end.is_none_or(|end| end > began.saturating_add(soon)))
+                .collect();
+            let first_end = lasting.iter().filter_map(|(_, end)| *end).min();
+            let keys: Vec<&Key> = lasting.into_iter().map(|(key, _)| key).collect();
+            let Some(guards) = Guards::watch(from, &keys, stop)? else {
+                self.differences.push(format!(
+                    "it has {} keys, more than Kiln can watch at a time on that server, so it can't tell whether the copy is what it was at one moment",
+                    self.keys.len()
+                ));
+                return Ok(());
+            };
+            let guards = RefCell::new(guards);
+            let moved = self.moved(from, &|| {
+                stop()?;
+                guards.borrow_mut().stay()
+            })?;
             if !moved.is_empty() {
                 self.differences.push(moved.words());
                 return Ok(());
             }
-            if guard.held_still()? {
+            if guards.into_inner().held_still()? {
                 return Ok(());
             }
-            if look == LOOKS {
-                self.differences.push(
-                    "something writes to the original all the time, so Kiln can't tell whether the copy is what it was at one moment: stop that, and copy it again".to_owned(),
-                );
+            // A field's time is by the source's clock.
+            let over = now().saturating_add(SAME_CLOCK);
+            ended = first_end.is_some_and(|end| end <= over);
+            if ended {
+                soon = soon.max(2 * now().saturating_sub(began)) + SOON;
             }
         }
+        let why = if ended {
+            "keys of the original ended each time Kiln looked at it again, so it can't tell whether the copy is what it was at one moment: copy it again"
+        } else {
+            "something writes to the original all the time, so Kiln can't tell whether the copy is what it was at one moment: stop that, and copy it again"
+        };
+        self.differences.push(why.to_owned());
         Ok(())
     }
 
@@ -807,6 +948,12 @@ impl Copy {
                 .map(|(k, (read, _))| ((*k).clone(), read.kind))
                 .collect();
             for ((key, (was, _)), found) in some.iter().zip(from.read(&named, false)?) {
+                // Written to at that moment, maybe with what it had.
+                let found = if matches!(found, Found::Changed) {
+                    from.read_again(key, false)?
+                } else {
+                    found
+                };
                 let same = match &found {
                     Found::There(is, _) => {
                         is.is_still(was, now())

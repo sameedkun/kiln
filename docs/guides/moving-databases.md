@@ -126,6 +126,10 @@ Kiln downloads MongoDB's own tools for the first copy (46 MB). They read MongoDB
 time series, indexes and rules for documents come along. If an index deletes old documents by itself, the copy
 may have fewer, and Kiln says why.
 
+**Stop the old project first.** MongoDB's tools read one document after the other, and Kiln can't tell whether
+something was written to the old database meanwhile. It says so with each copy. If something was, copy it again
+under another name, or drop the copy first: `kiln db mongodb-9 shop`, then `db.dropDatabase()`.
+
 ## SQLite
 
 There is nothing to move: the file is in the project, usually `database/database.sqlite`. Two things to know:

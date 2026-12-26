@@ -2000,6 +2000,11 @@ commits and PRs.
   - A second review found more: jobs that moved from one Redis list to another during a copy were in it twice or
     not at all, "verified"; Garnet's lists were left out without a word; and a time series of MongoDB 8 couldn't be
     copied.
+  - The first fix for those jobs watched every key over one connection. With 40,000 keys the original served nobody
+    for 5.5 seconds at a time, and Stop did nothing meanwhile. Keys that ended by themselves could count as writes.
+  - What an app first wrote into a MongoDB copy that had broken off, between the look at it and its drop, was dropped.
+  - A copy between SQL servers that broke off stayed when the source had got a table since the plan: Kiln took that
+    one for somebody else's.
 - **Fix:** each has a test. Garnet itself wasn't run: its answers are made up in the test.
 
 ### I-191: `kiln migrate scan` offered a container that has the port of Kiln's own server (fixed)

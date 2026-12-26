@@ -484,7 +484,7 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     assert!(!scan.contains(r#"the container \"hidden\""#), "{scan}");
     let scan: serde_json::Value = serde_json::from_str(&scan).unwrap();
     let servers = scan["data"]["servers"].as_array().unwrap();
-    assert!(servers.iter().any(|s| s["port"] == server.port()), "{scan}");
+    assert!(servers.iter().any(|s| s["port"] == free), "{scan}");
     let on_kilns = |s: &serde_json::Value| s["port"] == server.kilns_port();
     assert!(!servers.iter().any(on_kilns), "{scan}");
     drop(other);
@@ -572,10 +572,20 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
         for line in BufReader::new(copy.stdout.take().unwrap()).lines() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
             let item = &event["item"];
+            if item["database"] == "a_small" && item["state"] == "reading" && step == "loading" {
+                // One the plan didn't have is in the dump, and in the copy: it is Kiln's.
+                server.sql("CREATE TABLE IF NOT EXISTS big.since (id INT)");
+            }
             if item["database"] == "big" && item["state"] == step {
                 if used {
                     // Kiln has made the database by then.
                     server.kilns_sql("CREATE TABLE big.own (id INT)");
+                } else if step == "loading" {
+                    // Stopped once the table the plan didn't have is in the copy.
+                    let began = std::time::Instant::now();
+                    while !server.kilns_sql("SHOW TABLES FROM big").contains("since") {
+                        assert!(began.elapsed().as_secs() < 30, "it never came");
+                    }
                 }
                 input.take().unwrap().write_all(b"\n").unwrap();
             }

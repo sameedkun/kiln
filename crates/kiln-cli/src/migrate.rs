@@ -414,8 +414,7 @@ enum Pair {
     /// Through a dump that the source's own tool writes.
     Sql(Box<(Side, Side)>, Server),
     /// Key by key.
-    /// The source, a second connection to it, and the destination.
-    Redis(Box<[crate::migrate_redis::Server; 3]>),
+    Redis(Box<(crate::migrate_redis::Server, crate::migrate_redis::Server)>),
     /// Through a dump in a folder, by `MongoDB`'s own tools.
     Mongo(Box<(crate::migrate_mongo::Server, crate::migrate_mongo::Server)>),
 }
@@ -436,7 +435,6 @@ impl Pair {
         if kinds == ("redis", "redis") {
             use crate::migrate_redis::{name_of, open};
             let mut theirs = open(&source.record, &source.dirs)?;
-            let guard = open(&source.record, &source.dirs)?;
             let ours = open(&dest.record, &dest.dirs)?;
             apart((from, Ok(theirs.run.clone())), (to, Ok(ours.run.clone())))?;
             let mut fit = Fit::default();
@@ -451,7 +449,7 @@ impl Pair {
                 destination: name_of(&ours),
                 fit,
             };
-            return Ok((Self::Redis(Box::new([theirs, guard, ours])), between));
+            return Ok((Self::Redis(Box::new((theirs, ours))), between));
         }
         if kinds == ("mongodb", "mongodb") {
             use crate::migrate_mongo::{fit, open};
@@ -510,30 +508,37 @@ impl Pair {
                 plan_items(&sides.0, &sides.1, dest_is, names, rename, dir)
             }
             Self::Redis(all) => {
-                let [source, _, dest] = &mut **all;
+                let (source, dest) = &mut **all;
                 crate::migrate_redis::plan((source, dest), servers, names, rename, dir)
             }
             Self::Mongo(two) => crate::migrate_mongo::plan((&two.0, &two.1), names, rename, dir),
         }
     }
 
-    /// Copies one database: how it ended, and what is worth knowing of the copy. Redis and
-    /// `MongoDB` change nothing on the way that would have to be said.
+    /// Copies one database: how it ended, and what is worth knowing of the copy. Redis changes
+    /// nothing on the way that would have to be said.
     fn copy(
         &mut self,
         item: &Item,
         (dir, to): (&Path, &str),
         keep_dump: bool,
     ) -> (Outcome, Vec<String>) {
+        let mut notes = Vec::new();
         let ended = match self {
             Self::Sql(sides, _) => return copy(&sides.0, &sides.1, item, dir, keep_dump),
             Self::Redis(all) => {
-                let [source, guard, dest] = &mut **all;
-                crate::migrate_redis::copy((source, guard, dest), item, (to, dir))
+                let (source, dest) = &mut **all;
+                crate::migrate_redis::copy((source, dest), item, (to, dir))
             }
-            Self::Mongo(two) => crate::migrate_mongo::copy(&two.0, &two.1, item, dir, keep_dump),
+            Self::Mongo(two) => {
+                let ended = crate::migrate_mongo::copy(&two.0, &two.1, item, dir, keep_dump);
+                if ended.is_ok() {
+                    notes.push(crate::migrate_mongo::unwatched(&two.0));
+                }
+                ended
+            }
         };
-        (ended.unwrap_or_else(Outcome::Failed), Vec::new())
+        (ended.unwrap_or_else(Outcome::Failed), notes)
     }
 }
 
@@ -882,6 +887,8 @@ fn copy_through(
     // Again now: one written since the plan is in the dump too.
     let rounding = said_rounded(&item.database.rounded, from.rounded(name));
 
+    // Those of the dump: the source can have got another one since the plan.
+    let known = tables_of(loaded.tables.keys());
     let mut note = Note::take(dir, dest.name(), &item.to)?;
     if item.target == Target::Unfinished {
         note = clear_unfinished(dest, &item.to, note)?;
@@ -891,7 +898,7 @@ fn copy_through(
         Ok(true) => {
             let begun = note.made(dest.mark(&item.to));
             if let Err(e) = begun.and_then(|()| to.set_defaults(&item.to, &item.defaults)) {
-                return Err(undo(dest, item, note, &e));
+                return Err(undo(dest, (&item.to, &known), note, &e));
             }
         }
         Ok(false) => {
@@ -938,9 +945,9 @@ fn copy_through(
         Ok(changes) => changes,
         // What broke off is the stop's doing, whichever program said it first.
         Err(_) if crate::stop::asked() => {
-            return Err(undo(dest, item, note, crate::stop::WHY));
+            return Err(undo(dest, (&item.to, &known), note, crate::stop::WHY));
         }
-        Err(e) => return Err(undo(dest, item, note, &e)),
+        Err(e) => return Err(undo(dest, (&item.to, &known), note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
@@ -1058,6 +1065,13 @@ fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", dest.provider.display_name()))?
 }
 
+/// Tables' names to compare: a dump of `PostgreSQL`'s has them in quotes where they need some, its
+/// list doesn't, and servers here change capitals.
+fn tables_of<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    let bare = |n: &String| n.replace(['"', '`'], "").to_lowercase();
+    names.into_iter().map(bare).collect()
+}
+
 /// Why a copy that failed isn't taken away, by whether it has tables the original doesn't: only when
 /// it is known to have none may it go.
 fn why_kept(others: Result<bool, String>, dest: &str, database: &str) -> Option<String> {
@@ -1075,8 +1089,12 @@ fn why_kept(others: Result<bool, String>, dest: &str, database: &str) -> Option<
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
 /// can't, the note stays, and the next try replaces it. So does one that isn't what Kiln made any
 /// more, that has a table the original doesn't have, or of which neither can be told.
-fn undo(dest: &Side, item: &Item, note: Note, error: &str) -> String {
-    let database = &item.to;
+fn undo(
+    dest: &Side,
+    (database, known): (&str, &BTreeSet<String>),
+    note: Note,
+    error: &str,
+) -> String {
     let now = dest.mark(database);
     if note.mark.is_some() && note.mark != now {
         return if now.is_some() {
@@ -1093,18 +1111,10 @@ fn undo(dest: &Side, item: &Item, note: Note, error: &str) -> String {
             )
         };
     }
-    let known: BTreeSet<String> = item
-        .database
-        .tables
-        .iter()
-        .map(|t| t.to_lowercase())
-        .collect();
-    let others = dest.endpoint().database(database).map(|(found, _)| {
-        found
-            .tables
-            .iter()
-            .any(|t| !known.contains(&t.to_lowercase()))
-    });
+    let others = dest
+        .endpoint()
+        .database(database)
+        .map(|(found, _)| !tables_of(&found.tables).is_subset(known));
     if let Some(why) = why_kept(others, dest.name(), database) {
         return format!("{error}\n{why}");
     }
@@ -1815,6 +1825,15 @@ pub fn scan() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_is_the_same_in_a_dump_and_in_the_servers_list() {
+        let names =
+            |all: &[&str]| tables_of(&all.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+        let dumped = names(&["public.\"My Table\"", "public.users", "Shop"]);
+        assert!(names(&["public.My Table", "shop"]).is_subset(&dumped));
+        assert!(!names(&["public.own"]).is_subset(&dumped));
+    }
 
     #[test]
     fn a_failed_copy_only_goes_when_nothing_else_is_known_to_be_in_it() {

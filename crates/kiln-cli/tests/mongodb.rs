@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
+use kiln_services::mongo_copy as tools;
 use serde_json::{Value, json};
 
 struct Mongo {
@@ -295,6 +296,11 @@ fn mongodb_databases_are_copied_compared_and_never_put_over_others() {
     let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
     assert_eq!(last["needs_confirmation"], true, "{out}");
     let plan = last["data"]["databases"].as_array().unwrap();
+    let notes = last["data"]["notes"].to_string();
+    assert!(
+        notes.contains("stop what writes to theirs first"),
+        "{notes}"
+    );
     let shop = plan.iter().find(|d| d["database"] == "shop").unwrap();
     assert_eq!(
         (&shop["collections"], &shop["state"]),
@@ -311,6 +317,12 @@ fn mongodb_databases_are_copied_compared_and_never_put_over_others() {
     );
     assert!(
         out.contains("my-blog: copied and verified: 1 collection(s), 1 document(s)"),
+        "{out}"
+    );
+    assert_eq!(
+        out.matches("can't tell whether something wrote to theirs")
+            .count(),
+        2,
         "{out}"
     );
     assert_eq!(desk.ours.js(READ), before);
@@ -379,6 +391,44 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     assert!(ok && out.contains("shop: copied and verified"), "{out}");
     assert_eq!(desk.ours.js("print(db.users.countDocuments())"), "1");
     assert_eq!(desk.left(), [] as [String; 0]);
+}
+
+/// What an app writes between the look at a copy that broke off and its drop isn't dropped with it.
+#[test]
+#[ignore = "needs MongoDB: see the top of this file"]
+fn a_database_is_only_dropped_as_it_was_looked_at() {
+    let desk = Desk::new();
+    let services = desk.root.path().join(r"Local\Kiln\services");
+    let dirs = kiln_services::InstanceDirs::new(&services, "mongodb", "test", "mongodb-9");
+    let address = tools::address(desk.ours.port, None);
+    let ask = |launch: kiln_services::Launch| {
+        let out = Command::new(&launch.program)
+            .args(&launch.args)
+            .envs(&launch.env)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    desk.ours.js("const app = db.getSiblingDB('app'); app.users.insertOne({}); app.createView('v', 'users', []); app.createCollection('heat', { timeseries: { timeField: 't' } });");
+    let held = || tools::read_held(&ask(tools::held(&dirs, &address, "app"))).unwrap();
+    let drop_it = |held: &str| {
+        let launch = tools::drop_database(&dirs, &address, "app", held).unwrap();
+        tools::dropped(&ask(launch))
+    };
+    for write in [
+        "users.insertOne({})",
+        "createCollection('more')",
+        "heat.insertOne({ t: new Date() })",
+    ] {
+        let before = held();
+        desk.ours.js(&format!("db.getSiblingDB('app').{write}"));
+        assert_eq!(drop_it(&before), Ok(false), "{write}");
+    }
+    let count = "print(db.getSiblingDB('app').users.countDocuments())";
+    assert_eq!(desk.ours.js(count), "2");
+    assert_eq!(drop_it(&held()), Ok(true));
+    assert_eq!(desk.ours.js(count), "0");
 }
 
 /// Some 150 MB, made by the server itself, so that loading them takes a while.

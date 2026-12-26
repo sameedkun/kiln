@@ -353,6 +353,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     const renamed = Object.fromEntries(args.flatMap((x, i) => (x === "--as" ? [args[i + 1].split("=") as [string, string]] : [])));
     const redis = find(from)?.kind === "redis";
     const mongo = find(from)?.kind === "mongodb";
+    const unwatched = `Kiln can't tell whether something wrote to ${from} meanwhile; if something did, copy it again`;
     const chosen: (Theirs & { keys?: number })[] = names.map((n) => (redis ? { tables: 0, used_by: [], ...numbered.find((t) => t.name === n)! } : theirs.find((t) => t.name === n)!));
     const as = (t: Theirs) => renamed[t.name] ?? t.name;
     const plan: CopyPlan = {
@@ -360,7 +361,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       to,
       source: redis ? "Redis 7.4.0" : mongo ? "MongoDB 7.0.5" : "MySQL 8.4",
       destination: redis ? "Redis 8.10.3" : mongo ? "MongoDB 9.0.4" : "MySQL 9.7",
-      notes: mongo ? ["MongoDB's own tools for this (46 MB, Apache-2.0) are downloaded from MongoDB first"] : [],
+      notes: mongo ? [`stop what writes to ${from} first: MongoDB's tools read it one document after the other, and Kiln can't tell whether something changed meanwhile`, "MongoDB's own tools for this (46 MB, Apache-2.0) are downloaded from MongoDB first"] : [],
       databases: chosen.map((t) => ({ database: t.name, to: as(t), bytes: t.bytes, tables: t.tables, keys: t.keys, collections: mongo ? t.tables : undefined, state: t.blocked ? "blocked" : "ready", why: t.blocked ? [t.blocked] : [], notes: t.note ? [t.note] : [] })),
     };
     return {
@@ -394,8 +395,8 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
             : t.ends === "fails"
               ? { ...at, state: "failed", sites, why: "mysql failed (exit code: 1):\nERROR 1146 (42S02) at line 214: Table 'crm.customers' doesn't exist\nNothing of it was kept on mysql-9.7." }
               : t.ends === "differs"
-                ? { ...at, state: "copied", sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
-                : { ...at, state: "verified", sites, ...(t.keys !== undefined ? { keys: t.keys - 4, expired: 4 } : mongo ? { collections: t.tables, documents: t.tables * 1204 } : { tables: t.tables, rows: t.tables * 1204 }) };
+                ? { ...at, state: "copied", ...(mongo ? { notes: [unwatched] } : {}), sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
+                : { ...at, state: "verified", sites, ...(t.keys !== undefined ? { keys: t.keys - 4, expired: 4 } : mongo ? { collections: t.tables, documents: t.tables * 1204, notes: [unwatched] } : { tables: t.tables, rows: t.tables * 1204 }) };
           if (end.state !== "failed") (held[to] ??= []).push({ name: as(t), bytes: t.bytes, used_by: [] });
           await say({ type: "item", item: end });
           report.push(end);

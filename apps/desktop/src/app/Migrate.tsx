@@ -547,7 +547,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
           </p>
           {plan.notes.map((n) => (
             <p key={n} className={lead}>
-              {n}.
+              {n.charAt(0).toUpperCase() + n.slice(1)}.
             </p>
           ))}
           {ready.length > 0 && (
@@ -710,14 +710,20 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
 /** One row per database, the same while it is copied and after. `over`: nothing more is heard of
  * the copy, so one that had begun isn't known to have ended. */
 function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: boolean }) {
+  // What is worth knowing of each copy alike is said once.
+  const copied = items.filter((i) => i.state === "verified" || i.state === "copied");
+  const shared = copied.length > 1 ? (copied[0].notes ?? []).filter((n) => copied.every((i) => i.notes?.includes(n))) : [];
+  const noted = (notes: string[]) => <Lines lines={notes.map((n) => n[0].toUpperCase() + n.slice(1) + ".")} />;
   return (
     <Section title="Databases">
+      {shared.length > 0 && <div className="mt-2 mb-1 max-w-[68ch] px-1 text-[13px] text-text-2">{noted(shared)}</div>}
       {items.map((i) => {
         const why = [i.why ?? []].flat();
         const differences = i.differences ?? [];
+        const notes = (i.notes ?? []).filter((n) => !shared.includes(n));
         const [dot, words]: [StatusState, string] = over && begun[i.state] !== undefined ? ["stopped", "Not known"] : looks[i.state];
         return (
-          <Row key={i.database} columns="minmax(180px,1fr) 170px minmax(220px,2fr)">
+          <Row key={i.database} columns="minmax(140px,1fr) 160px minmax(180px,2fr)">
             <RowName sub={elsewhere(i)}>{sentence(called(i.database))}</RowName>
             <Status state={dot} label={words} />
             <span className="min-w-0 text-[12.5px] text-text-2">
@@ -743,11 +749,7 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
                   </span>
                 </>
               )}
-              {(i.notes ?? []).length > 0 && (
-                <span className="mt-1 block text-text-3">
-                  <Lines lines={i.notes!.map((n) => n[0].toUpperCase() + n.slice(1) + ".")} />
-                </span>
-              )}
+              {notes.length > 0 && <span className="mt-1 block text-text-3">{noted(notes)}</span>}
             </span>
           </Row>
         );

@@ -29,10 +29,16 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
 3. **Each key as it was at one moment,** not the whole database at one. Under `WATCH`, Kiln reads its time and its value through the commands an
    app uses, then its serialised form (`DUMP`). If the key changed in between, it is read again. The serialised
    form goes to the destination with `RESTORE`.
-   **Then the source is looked at again,** every key, while a second connection watches them all. A job that
+   **Then the source is looked at again,** every key, while other connections watch them all. A job that
    moved from one list to another meanwhile can be in the copy twice or not at all, with each key as it was
    read. Only if the source is the same as the copy at one moment is it called verified. Otherwise Kiln says what
    changed, and to stop what writes to it.
+   **The source must go on serving its apps meanwhile.** Redis goes through all a connection watches for each key it
+   is to watch as well, and serves nobody until then: 40,000 keys on one connection kept others waiting for 5.5
+   seconds. So each connection watches about 1,000, a hundred with one command, and Kiln uses at most a quarter of
+   the connections the server has left. A database with too many keys for that is copied and not called verified.
+   **A key's end counts as a change** to who watches it. Those that end soon are compared, but not watched. If one
+   ended during a look all the same, the next look leaves out more of them.
 4. **Verified means compared by value.** The copy is read back through the same commands. Serialised forms can't
    be compared: two versions of Redis write the same value differently. A kind of value Kiln can't read that way
    (vector sets, arrays, those of modules) is refused before anything is copied. A hash whose field ended by
@@ -53,7 +59,9 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
 10. **The source and the destination must be two servers,** as for the SQL ones
     ([ADR 0097](0097-copying-databases.md), amended). Redis (`run_id`) and MongoDB (its process's own number) are
     asked, and no answer is a refusal.
-11. **The note of an unfinished copy holds no mark,** unlike a SQL one's. Neither a number of Redis nor a database
+11. **Each database is copied over connections of its own:** a server may close one that was idle, and one that broke
+    is of no use to the next database. If another server answers by then, or it was started again, Kiln stops.
+12. **The note of an unfinished copy holds no mark,** unlike a SQL one's. Neither a number of Redis nor a database
     of MongoDB has one that tells it from the next of its name. What is in it decides, as above.
 
 ### MongoDB
@@ -68,11 +76,18 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
 3. **A copy that breaks off is looked through before it is dropped.** MongoDB makes a database when something is
    first written to it, so an app may have written there too. If anything in it isn't in the dump, or that can't be
    told, it stays, unfinished. After the drop Kiln looks again, as what an ended tool had sent can still arrive.
+   The drop itself asks once more, in the same call: if a collection came or went since before that look, or one has
+   another number of documents, nothing is dropped. **What that can't see,** in the seconds between: a document that
+   was changed in place, or one removed for each one added; and whatever is written in the instant between the
+   count and the drop.
    `admin`, `config` and `local` are never copied into, nor dropped.
 4. **The password** goes to the tools on their standard input, and to the shell through the environment: it is
    on no command line and in no file. The tools end with `kiln`, and the next copy clears away what an ended one
    left on the disk.
-5. **Refused before anything is made:** a server older than 4.2, which the tools don't read; a sharded cluster; two
+5. **Whether the source rested can't be told.** `mongodump` reads one document after the other, and a server that
+   runs alone, as a developer's does, has nothing like Redis's `WATCH`. "Verified" says that the copy is what was
+   read. The plan says to stop what writes to the source, and the result that Kiln can't tell whether something did.
+6. **Refused before anything is made:** a server older than 4.2, which the tools don't read; a sharded cluster; two
    collections that differ only in capitals, whose dumps would be one file on Windows.
 
 ### SQLite

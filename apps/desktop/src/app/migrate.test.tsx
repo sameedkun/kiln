@@ -372,6 +372,17 @@ describe("the Migrate page", () => {
     expect(screen.queryByRole("button", { name: "Point shop.test at the copy" })).toBeNull();
   });
 
+  it("says once what is worth knowing of every copy alike", async () => {
+    const note = "Kiln can't tell whether something wrote to old meanwhile";
+    const one = (database: string, notes: string[]) => ({ database, to: database, state: "verified", collections: 1, documents: 1, sites: [], notes });
+    const databases = [one("shop", [note, "only here"]), one("blog", [note]), { database: "crm", to: "crm", state: "failed", why: "mongodump failed", sites: [], notes: [] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: false, exit: 1, needs_confirmation: false, last: { type: "error", message: "1 of 3", data: { from: "old", to: "mongodb-9", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("Only here.")).toBeTruthy();
+    expect(screen.getAllByText(`${note}.`)).toHaveLength(1);
+  });
+
   it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {
     answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, instance("mysql-8.4", { running: false, enabled: false })] });
     answers["jobs.start"] = () => ({ job: 1 });

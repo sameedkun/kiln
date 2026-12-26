@@ -68,20 +68,38 @@ impl Server {
         look(self.port, &self.dirs)
     }
 
-    fn drop_database(&self, name: &str) -> Result<(), String> {
+    /// How much the database called `name` has.
+    fn held(&self, name: &str) -> Result<String, String> {
         let address = tools::address(self.port, self.dirs.auth.as_ref());
-        let out = ask(&tools::drop_database(&self.dirs, &address, name)?)?;
-        if tools::dropped(&out) {
-            Ok(())
-        } else {
-            Err("the server didn't say that it is gone".to_owned())
-        }
+        tools::read_held(&ask(&tools::held(&self.dirs, &address, name))?)
     }
+
+    /// Drops the database called `name` if it still has as much as it `held`, and says whether.
+    fn drop_database(&self, name: &str, held: &str) -> Result<bool, String> {
+        let address = tools::address(self.port, self.dirs.auth.as_ref());
+        tools::dropped(&ask(&tools::drop_database(
+            &self.dirs, &address, name, held,
+        )?)?)
+    }
+}
+
+/// What a copy of `from` can't tell, for its report: its dump reads one document after the other.
+pub fn unwatched(from: &Server) -> String {
+    format!(
+        "Kiln can't tell whether something wrote to {} meanwhile; if something did, copy it again",
+        from.name
+    )
 }
 
 /// Whether databases can go from one to the other at all.
 pub fn fit(from: &Server, to: &Server) -> Result<Fit, String> {
-    let mut fit = Fit::default();
+    let mut fit = Fit {
+        blockers: Vec::new(),
+        notes: vec![format!(
+            "stop what writes to {} first: MongoDB's tools read it one document after the other, and Kiln can't tell whether something changed meanwhile",
+            from.name
+        )],
+    };
     let (Some(a), Some(b)) = (from.has.number(), to.has.number()) else {
         return Err(format!(
             "Kiln can't tell the versions of {} and {}",
@@ -437,17 +455,19 @@ fn clear_part(
     // What a tool that was ended had sent can still arrive after the drop, and makes it again.
     for _ in 0..3 {
         let _ = std::fs::remove_dir_all(part.0);
+        // Before the dump: whatever comes after it is seen in one or the other.
+        let held = dest.held(database)?;
         ours.dump(database, part.0, false, &mut || {})?;
         if tools::has_others(loaded.0, loaded.1, part.0, database)? {
             return Ok(false);
         }
-        dest.drop_database(database)?;
+        let dropped = dest.drop_database(database, &held)?;
         std::thread::sleep(Duration::from_millis(300));
-        if dest.look_again()?.has(database).is_none() {
+        if dropped && dest.look_again()?.has(database).is_none() {
             return Ok(true);
         }
     }
-    Err("it is there again each time".to_owned())
+    Err("something is written to it all the time".to_owned())
 }
 
 /// The dump stays, under a name that says so: it explains a difference, or was asked for.
@@ -503,8 +523,8 @@ fn undo(
             dest.name
         ),
         Err(e) => format!(
-            "{why}\nAn unfinished {database} is left on {}, as it couldn't be removed: {e}. Copying it again replaces it, if nothing else has used it.",
-            dest.name
+            "{why}\nAn unfinished {database} is left on {}, as it couldn't be removed: {e}. Copying it again replaces it, if nothing else has used it. To remove it yourself: `kiln db {} {database}`, then `db.dropDatabase()`.",
+            dest.name, dest.name
         ),
     }
 }

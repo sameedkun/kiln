@@ -119,6 +119,9 @@ pub fn login(auth: Option<&Auth>) -> String {
 const ADDRESS: &str = "KILN_MONGODB_ADDRESS";
 const DATABASE: &str = "KILN_MONGODB_DATABASE";
 
+/// The variable with what a database held when it was looked at, [`held`].
+const HELD: &str = "KILN_MONGODB_HELD";
+
 /// What a line of the shell's output begins with that is an answer.
 const ANSWER: &str = "kiln:";
 
@@ -168,9 +171,27 @@ const about = { \
 }; \
 print('kiln:' + JSON.stringify(about));";
 
+/// What a database has, as one word: each collection, and how many documents are in it.
+const COUNT: &str = "\
+const held = () => { \
+  const all = server.getSiblingDB(database); \
+  const each = all.getCollectionInfos({}).filter((c) => !c.name.startsWith('system.')).map((c) => { \
+    const one = all.getCollection(c.name); \
+    let count = 0; \
+    if (c.type === 'timeseries') { count = one.countDocuments({}); } \
+    else if (c.type !== 'view') { count = one.estimatedDocumentCount(); } \
+    return JSON.stringify([c.name, c.type, count]); \
+  }); \
+  return require('crypto').createHash('sha256').update(each.sort().join()).digest('hex'); \
+}; ";
+
+const SAY_HELD: &str = "print('kiln:' + JSON.stringify({ held: held() }));";
+
+/// Only what still is as it was looked at, in one go: what an app writes until then is counted.
 const DROP: &str = "\
-const answer = server.getSiblingDB(database).dropDatabase(); \
-print('kiln:' + JSON.stringify({ ok: answer.ok }));";
+const same = held() === process.env.KILN_MONGODB_HELD; \
+const ok = same ? server.getSiblingDB(database).dropDatabase().ok : 1; \
+print('kiln:' + JSON.stringify({ ok, same }));";
 
 /// The shell asked what a server is and what it has; [`read_look`] reads its output.
 #[must_use]
@@ -178,15 +199,36 @@ pub fn look(dirs: &InstanceDirs, address: &str) -> Launch {
     shell(dirs, address, "", LOOK)
 }
 
-/// The shell dropping `database`.
+/// The shell asked how much `database` has, for [`drop_database`]; [`read_held`] reads its output.
+#[must_use]
+pub fn held(dirs: &InstanceDirs, address: &str, database: &str) -> Launch {
+    shell(dirs, address, database, &format!("{COUNT}{SAY_HELD}"))
+}
+
+/// # Errors
+/// The shell's output doesn't say.
+pub fn read_held(output: &str) -> Result<String, String> {
+    answer(output)
+        .and_then(|a| Some(a["held"].as_str()?.to_owned()))
+        .ok_or_else(|| "it didn't say what it has".to_owned())
+}
+
+/// The shell dropping `database`, if it has as much as it `held`; [`dropped`] reads its output.
 ///
 /// # Errors
 /// It is one of `MongoDB`'s own.
-pub fn drop_database(dirs: &InstanceDirs, address: &str, database: &str) -> Result<Launch, String> {
+pub fn drop_database(
+    dirs: &InstanceDirs,
+    address: &str,
+    database: &str,
+    held: &str,
+) -> Result<Launch, String> {
     if is_its_own(database) {
         return Err(format!("{database} is MongoDB's own"));
     }
-    Ok(shell(dirs, address, database, DROP))
+    let mut launch = shell(dirs, address, database, &format!("{COUNT}{DROP}"));
+    launch.env.insert(HELD.to_owned(), held.to_owned());
+    Ok(launch)
 }
 
 /// A database, by what the server lists.
@@ -263,10 +305,16 @@ pub fn read_look(output: &str) -> Result<Look, String> {
     read().ok_or_else(|| "it didn't say what it has".to_owned())
 }
 
-/// Whether the shell said that the database is gone.
-#[must_use]
-pub fn dropped(output: &str) -> bool {
-    answer(output).is_some_and(|a| a["ok"].as_f64() == Some(1.0))
+/// Whether the shell dropped the database: false when it had something else by then, and stays.
+///
+/// # Errors
+/// It didn't say either.
+pub fn dropped(output: &str) -> Result<bool, String> {
+    let said = answer(output).unwrap_or_default();
+    match (said["ok"].as_f64(), said["same"].as_bool()) {
+        (Some(1.0), Some(same)) => Ok(same),
+        _ => Err("the server didn't say that it is gone".to_owned()),
+    }
 }
 
 /// Why Kiln can't name `database` to the tools, which read `*` and `\` as patterns.
@@ -560,16 +608,22 @@ pub fn has_others(loaded: &Path, database: &str, now: &Path, copy: &str) -> Resu
         let Some(of_it) = documents_of(&was, stem.strip_prefix(BUCKETS).unwrap_or(stem)) else {
             return Ok(true);
         };
-        let hashes = |path: &Path| -> Result<HashSet<[u8; 32]>, String> {
+        let each = |path: &Path, with: &mut dyn FnMut([u8; 32])| {
             let file = File::open(path).map_err(|e| cannot(path, e))?;
-            let mut all = HashSet::new();
             each_document(BufReader::with_capacity(1 << 20, file), &mut |document| {
-                all.insert(Sha256::digest(document).into());
+                with(Sha256::digest(document).into());
                 Ok(())
-            })?;
-            Ok(all)
+            })
         };
-        if !hashes(&path)?.is_subset(&hashes(&of_it)?) {
+        // Only the copy's are held, which is the smaller one: a part.
+        let mut left = HashSet::new();
+        each(&path, &mut |document| {
+            left.insert(document);
+        })?;
+        each(&of_it, &mut |document| {
+            left.remove(&document);
+        })?;
+        if !left.is_empty() {
             return Ok(true);
         }
     }
@@ -617,13 +671,14 @@ mod tests {
         let secret = "mongodb://app:secret@127.0.0.1:1/";
         for launch in [
             look(&dirs, secret),
-            drop_database(&dirs, secret, "shop").unwrap(),
+            held(&dirs, secret, "shop"),
+            drop_database(&dirs, secret, "shop", "1").unwrap(),
         ] {
             assert!(!launch.args.join(" ").contains("secret"));
             assert_eq!(launch.env[ADDRESS], secret);
         }
         for own in ["local", "admin", "Config"] {
-            assert!(drop_database(&dirs, secret, own).is_err(), "{own}");
+            assert!(drop_database(&dirs, secret, own, "1").is_err(), "{own}");
         }
         assert!(!is_its_own("shop"));
     }
@@ -645,8 +700,16 @@ mod tests {
         ] {
             assert!(read_look(bad).is_err(), "{bad}");
         }
-        assert!(dropped("kiln:{\"ok\":1}"));
-        assert!(!dropped("kiln:{\"ok\":0}") && !dropped("") && !dropped("kiln:{}"));
+        assert_eq!(dropped("kiln:{\"ok\":1,\"same\":true}"), Ok(true));
+        assert_eq!(dropped("kiln:{\"ok\":1,\"same\":false}"), Ok(false));
+        for unclear in [
+            "kiln:{\"ok\":0,\"same\":true}",
+            "kiln:{\"ok\":1}",
+            "kiln:{}",
+            "",
+        ] {
+            assert!(dropped(unclear).is_err(), "{unclear}");
+        }
     }
 
     #[test]

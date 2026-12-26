@@ -9,15 +9,16 @@
 //!
 //! `MySQL` and `MariaDB` go into servers Kiln itself downloads and runs. It has no `PostgreSQL` for
 //! Linux: there the machine's own one stands in for Kiln's, its programs and a server of it. Nor has it
-//! a Redis or a `MongoDB`: a second container stands in for those, and `MongoDB`'s programs come out of
-//! its image.
+//! a Redis or a `MongoDB`: a second container stands in for those, behind a [`Door`], and `MongoDB`'s
+//! programs come out of its image.
 
 #![cfg(target_os = "linux")]
 
 mod postgres;
 
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use postgres::Postgres;
@@ -353,6 +354,77 @@ impl Kiln {
     }
 }
 
+/// Says to this test's own program which port to listen on, and which to pass on to.
+const DOOR: &str = "KILN_TEST_DOOR";
+
+/// Kiln takes a server for its own only when it runs from Kiln's folder, which a container's doesn't.
+/// So this test's own program does, and passes on what it is sent.
+struct Door {
+    child: Child,
+    port: u16,
+}
+
+impl Door {
+    fn open(kiln: &Kiln, kind: &str, to: &Container) -> Self {
+        let bin = kiln.dir.path().join("data/kiln/services/bin");
+        let bin = bin.join(kind).join("test");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("door");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let child = Command::new(program)
+            .args(["--ignored", "--exact", "the_door_to_a_container"])
+            .env(DOOR, format!("{port} {}", to.port))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let door = Self { child, port };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < deadline, "the door never opened");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        door
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "a part of other tests: see `Door`"]
+fn the_door_to_a_container() {
+    let Ok(ports) = std::env::var(DOOR) else {
+        return;
+    };
+    let ports: Vec<u16> = ports.split(' ').map(|p| p.parse().unwrap()).collect();
+    for from in TcpListener::bind(("127.0.0.1", ports[0]))
+        .unwrap()
+        .incoming()
+    {
+        let from = from.unwrap();
+        let Ok(to) = TcpStream::connect(("127.0.0.1", ports[1])) else {
+            continue;
+        };
+        for (mut a, mut b) in [
+            (from.try_clone().unwrap(), to.try_clone().unwrap()),
+            (to, from),
+        ] {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut a, &mut b);
+                let _ = b.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    }
+}
+
 /// Until a server in a container takes a login, through its port on this machine.
 fn wait_for(theirs: &Container, command: &[&str]) {
     theirs.fill(command, "");
@@ -375,7 +447,8 @@ fn a_redis_container_is_copied_key_by_key() {
     wait_for(&ours, &["redis-cli", "ping"]);
 
     let kiln = Kiln::new();
-    kiln.takes("redis", ours.port);
+    let door = Door::open(&kiln, "redis", &ours);
+    kiln.takes("redis", door.port);
     kiln.attach("redis", &theirs);
     let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(
@@ -459,7 +532,8 @@ fn a_mongodb_container_is_copied_with_mongodbs_own_tools() {
     }
     std::fs::create_dir_all(bin.join("mongodb/test/bin")).unwrap();
     std::fs::write(bin.join("mongodb/test/bin/kiln-mongod"), "").unwrap();
-    kiln.takes("mongodb", ours.port);
+    let door = Door::open(&kiln, "mongodb", &ours);
+    kiln.takes("mongodb", door.port);
     kiln.attach("mongodb", &theirs);
     let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(

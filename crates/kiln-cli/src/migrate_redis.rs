@@ -168,17 +168,20 @@ fn into(
     }
 }
 
-/// Copies one database, whose numbers `item` has. `guard` is a second connection to the source.
+/// Copies one database, whose numbers `item` has, over connections of its own: what broke one, or a
+/// server that closes those that are idle, is no matter to the next.
 pub fn copy(
-    (source, guard, dest): (&mut Server, &mut Server, &mut Server),
+    (source, dest): (&mut Server, &mut Server),
     item: &Item,
     (to, dir): (&str, &Path),
 ) -> Result<Outcome, String> {
+    source.renew()?;
+    dest.renew()?;
     let note = Note::take(dir, to, &item.to)?;
     // Asked again now that the note is held: what was put there since the plan isn't mixed with.
     let unfinished = item.target == Target::Unfinished;
     let ready = number(&item.database.name)
-        .and_then(|n| source.select(n).and_then(|()| guard.select(n)))
+        .and_then(|n| source.select(n))
         .and_then(|()| into(source, dest, &item.to, unfinished, to));
     if let Err(why) = ready {
         // Nothing was made: a note would call the next thing there a copy of Kiln's.
@@ -228,7 +231,7 @@ pub fn copy(
     note.done();
     item.begins("checking", &checking);
     let checked = copy
-        .settle(source, guard, &crate::stop::check)
+        .settle(source, &crate::stop::check)
         .and_then(|()| copy.check(dest, &crate::stop::check, &mut progress));
     Ok(match checked {
         Ok(copied) => outcome(copied),
