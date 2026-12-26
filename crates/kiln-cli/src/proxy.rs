@@ -59,6 +59,7 @@ pub(crate) fn put_proxy(
         crate::web::ca_files()?;
     }
     let previous = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
+    crate::service::forget_page(store, host)?;
     store
         .put_proxy(&ProxyRecord {
             host: host.to_string(),
@@ -80,6 +81,7 @@ pub fn unproxy(name: &str) -> Result<(), String> {
     store
         .remove_proxy(host.as_str())
         .map_err(|e| e.to_string())?;
+    crate::service::forget_page(&mut store, &host)?;
     say!("{host} no longer proxies to {}.", old.target);
     if let Some(site) = resolved(&store)?.sites.iter().find(|s| s.host == host) {
         say!(

@@ -22,9 +22,13 @@ use std::time::{Duration, Instant};
 
 use postgres::Postgres;
 
-/// Public, without Docker Hub's limit on how often a machine may ask. The last part of the name,
-/// which Kiln goes by, is the same.
-const REGISTRY: &str = "public.ecr.aws/docker/library";
+/// Public ones, asked in turn: each gives a machine only so much. The last part of a name,
+/// which Kiln goes by, is the same in all.
+const REGISTRIES: [&str; 3] = [
+    "public.ecr.aws/docker/library",
+    "mirror.gcr.io/library",
+    "docker.io/library",
+];
 const PASSWORD: &str = "s3cret pass+word!";
 
 fn output(command: &mut Command) -> (bool, String) {
@@ -66,16 +70,20 @@ impl Container {
             .unwrap()
             .port();
         let name = format!("kiln-test-{name}");
-        let image = format!("{REGISTRY}/{image}");
-        // A registry that is away for a moment isn't Kiln's failure.
-        for tries in 1..=4 {
-            let (ok, text) = output(Command::new("docker").args(["pull", "-q", &image]));
-            if ok {
-                break;
-            }
-            assert!(tries < 4, "{text}");
-            std::thread::sleep(Duration::from_secs(tries * 5));
-        }
+        // A registry that is away, or has given this runner its share, isn't Kiln's failure.
+        let mut said = String::new();
+        let image = (1..=6)
+            .zip(REGISTRIES.iter().cycle())
+            .find_map(|(tries, registry)| {
+                let image = format!("{registry}/{image}");
+                let (ok, text) = output(Command::new("docker").args(["pull", "-q", &image]));
+                if !ok {
+                    said += &text;
+                    std::thread::sleep(Duration::from_secs(tries * 3));
+                }
+                ok.then_some(image)
+            })
+            .unwrap_or_else(|| panic!("{said}"));
         let publish = format!("127.0.0.1:{port}:{inside}");
         let mut run = vec!["run", "-d", "--name", &name, "-p", &publish];
         if let Some(env) = env {

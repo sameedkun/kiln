@@ -190,10 +190,15 @@ fn site_folder(sites: &Value, host: &str) -> Option<String> {
 /// Windows' folder dialog, for linking or parking a folder: the folder chosen, or nothing.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
-async fn pick_folder(title: String, app: AppHandle) -> Option<String> {
+async fn pick_folder(title: String, window: WebviewWindow) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog().file().set_title(title).blocking_pick_folder()
+        window
+            .dialog()
+            .file()
+            .set_parent(&window)
+            .set_title(title)
+            .blocking_pick_folder()
     })
     .await
     .ok()
@@ -204,11 +209,13 @@ async fn pick_folder(title: String, app: AppHandle) -> Option<String> {
 /// Windows' open dialog for a `.sql` file, to restore (ADR 0056 §3).
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
-async fn pick_sql(title: String, app: AppHandle) -> Option<String> {
+async fn pick_sql(title: String, window: WebviewWindow) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        window
+            .dialog()
             .file()
+            .set_parent(&window)
             .set_title(title)
             .add_filter("SQL dump", &["sql"])
             .blocking_pick_file()
@@ -222,11 +229,13 @@ async fn pick_sql(title: String, app: AppHandle) -> Option<String> {
 /// Windows' open dialog for a program, to run as a service (ADR 0115): only its path.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
-async fn pick_program(title: String, app: AppHandle) -> Option<String> {
+async fn pick_program(title: String, window: WebviewWindow) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        window
+            .dialog()
             .file()
+            .set_parent(&window)
             .set_title(title)
             .add_filter("Program", &["exe"])
             .blocking_pick_file()
@@ -248,12 +257,16 @@ struct DefinitionFile {
 /// chose, never one it names: there is no command that reads a path.
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
-async fn pick_definition(title: String, app: AppHandle) -> Result<Option<DefinitionFile>, String> {
+async fn pick_definition(
+    title: String,
+    window: WebviewWindow,
+) -> Result<Option<DefinitionFile>, String> {
     use tauri_plugin_dialog::DialogExt;
     tauri::async_runtime::spawn_blocking(move || {
-        let chosen = app
+        let chosen = window
             .dialog()
             .file()
+            .set_parent(&window)
             .set_title(title)
             .add_filter("A service's file", &["toml"])
             .blocking_pick_file();
@@ -301,11 +314,13 @@ fn read_definition(path: &std::path::Path) -> Result<DefinitionFile, String> {
 /// Windows' save dialog, for where a dump goes (ADR 0056 §3).
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
-async fn pick_save(title: String, name: String, app: AppHandle) -> Option<String> {
+async fn pick_save(title: String, name: String, window: WebviewWindow) -> Option<String> {
     use tauri_plugin_dialog::DialogExt;
     let chosen = tauri::async_runtime::spawn_blocking(move || {
-        app.dialog()
+        window
+            .dialog()
             .file()
+            .set_parent(&window)
             .set_title(title)
             .set_file_name(name)
             .add_filter("SQL dump", &["sql"])

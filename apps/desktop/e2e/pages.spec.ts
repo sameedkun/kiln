@@ -212,6 +212,8 @@ for (const theme of ["light", "dark"] as const) {
     // Kept, it is there to be added, and to be changed.
     await expect(page.getByRole("button", { name: "Add Message Broker" })).toBeVisible();
     await expect(page.getByText(/Your own broker isn't offered/)).toBeVisible();
+    // Below what the list shows at first, and brought into view.
+    await expect(page.getByRole("radio", { name: /^Message Broker/ })).toBeInViewport({ ratio: 1 });
     await look("kept");
     await page.getByRole("button", { name: "Change how Message Broker runs…" }).click();
     await expect(page.getByLabel("Arguments", { exact: true })).toHaveValue('--listen 127.0.0.1:{port} --title "my broker"');
