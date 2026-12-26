@@ -47,10 +47,15 @@ pub fn recognise(project: &Path) -> Option<Driver> {
 
 /// Every kind of app the project's files speak of, most telling first.
 fn kinds(project: &Path) -> Vec<Driver> {
-    [node(project), python(project), go(project), rust(project)]
+    let found: Vec<Driver> = [node(project), python(project), go(project), rust(project)]
         .into_iter()
         .flatten()
-        .collect()
+        .collect();
+    // Beside another app, a script that runs Node is one of its tools.
+    if found.is_empty() && plain_node(project).is_some() {
+        return vec![Driver::Node];
+    }
+    found
 }
 
 /// The command that runs `project`'s app: `kiln.toml`'s, else what its kind usually runs.
@@ -118,7 +123,7 @@ fn guess(project: &Path) -> Result<Guess, String> {
     let kinds = kinds(project);
     let Some(&kind) = kinds.first() else {
         return Err(cannot_tell(
-            "it isn't a Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest or Express app Kiln recognises",
+            "it isn't a Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest, Express or Node app Kiln recognises",
             "the program and its arguments",
         ));
     };
@@ -293,9 +298,28 @@ fn python(project: &Path) -> Option<Driver> {
         Some(Driver::FastApi)
     } else if names_package(&needs, "flask") {
         Some(Driver::Flask)
+    } else if !python_objects(project, "FastAPI").is_empty() {
+        // The frameworks' own tutorials write the app and no list of what it needs.
+        Some(Driver::FastApi)
+    } else if !python_objects(project, "Flask").is_empty() || !flask_factories(project).is_empty() {
+        Some(Driver::Flask)
     } else {
         None
     }
+}
+
+/// The packages with a `create_app` of Flask's, as in its tutorial (`flaskr/__init__.py`):
+/// `flask --app flaskr` calls it by itself.
+fn flask_factories(project: &Path) -> Vec<String> {
+    entries(project, |p| {
+        read(&p.join("__init__.py")).is_some_and(|text| {
+            text.lines().any(|l| l.starts_with("def create_app("))
+                && text.lines().any(|l| {
+                    let mut words = l.split_whitespace();
+                    matches!(words.next(), Some("from" | "import")) && words.next() == Some("flask")
+                })
+        })
+    })
 }
 
 /// Where a Python app's object usually is.
@@ -305,6 +329,7 @@ const PYTHON_FILES: &[&str] = &[
     "wsgi.py",
     "asgi.py",
     "server.py",
+    "hello.py",
     "app/main.py",
     "app/__init__.py",
     "src/main.py",
@@ -385,7 +410,10 @@ fn python_command(project: &Path, kind: Driver) -> Result<Vec<String>, String> {
             "python -m flask --app package.module run --host 127.0.0.1 --port {port} --reload",
         )
     };
-    let found = python_objects(project, class);
+    let mut found = python_objects(project, class);
+    if found.is_empty() && kind == Driver::Flask {
+        found = flask_factories(project);
+    }
     let object = match found.as_slice() {
         [one] => one,
         [] => {
@@ -554,6 +582,43 @@ fn node(project: &Path) -> Option<Driver> {
     }
 }
 
+/// The script that serves a project without a framework Kiln knows: `dev` or `start`, if it runs a
+/// file with Node (`node server.js`, `tsx watch src/index.ts`), and not a bundler or a test.
+fn plain_node(project: &Path) -> Option<&'static str> {
+    let package = package_json(project)?;
+    ["dev", "start"].into_iter().find(|name| {
+        let runs = |script: &str| {
+            let mut words = own_words(script);
+            words.next().is_some_and(|w| {
+                matches!(
+                    w,
+                    "node" | "nodemon" | "tsx" | "ts-node" | "ts-node-dev" | "fastify"
+                )
+            }) && words.next().is_some()
+        };
+        package["scripts"][*name].as_str().is_some_and(runs)
+    })
+}
+
+/// Whether Next refuses its hot reload at the site's name: since 16 it does for every name its
+/// configuration doesn't allow. Its pages show all the same, so nothing else says it.
+#[must_use]
+pub fn next_refuses_reload(project: &Path, driver: Driver) -> bool {
+    let major = || {
+        version(project, driver)?
+            .split('.')
+            .next()?
+            .parse::<u32>()
+            .ok()
+    };
+    driver == Driver::Next
+        && major().is_some_and(|major| major >= 16)
+        && !["js", "mjs", "ts", "mts"]
+            .iter()
+            .filter_map(|x| read(&project.join(format!("next.config.{x}"))))
+            .any(|config| config.contains("allowedDevOrigins"))
+}
+
 /// The package manager of a project, by its lock file.
 fn package_manager(project: &Path) -> &'static str {
     [
@@ -568,13 +633,18 @@ fn package_manager(project: &Path) -> &'static str {
     .map_or("npm", |(_, manager)| manager)
 }
 
+/// The words of the last command in a script, from the program on: `next`, `dev` in
+/// `node gen.js && cross-env A=1 next dev`.
+fn own_words(script: &str) -> impl Iterator<Item = &str> {
+    let last = script.rsplit(['&', '|', ';']).next().unwrap_or_default();
+    last.split_whitespace()
+        .skip_while(|w| matches!(*w, "npx" | "cross-env") || w.contains('='))
+}
+
 /// Whether a script ends in the framework's own command (`next dev`), so that options added to
 /// the script reach it. `concurrently "next dev" …` doesn't.
 fn ends_in(script: &str, tool: &str) -> bool {
-    let last = script.rsplit(['&', '|', ';']).next().unwrap_or_default();
-    let mut words = last
-        .split_whitespace()
-        .skip_while(|w| matches!(*w, "npx" | "cross-env") || w.contains('='));
+    let mut words = own_words(script);
     words.next() == Some(tool) && matches!(words.next(), Some("dev" | "start"))
 }
 
@@ -583,10 +653,11 @@ fn node_command(project: &Path, kind: Driver) -> Result<Guess, String> {
     let script = |name: &str| package["scripts"][name].as_str().map(str::to_owned);
     let manager = package_manager(project);
     // Nest's own template calls the one that watches `start:dev`.
-    let names: &[&str] = if kind == Driver::Nest {
-        &["start:dev", "dev", "start"]
-    } else {
-        &["dev", "start"]
+    let names: &[&str] = match (kind, plain_node(project)) {
+        (Driver::Nest, _) => &["start:dev", "dev", "start"],
+        // Its `dev` may be something else, as a bundler beside the server.
+        (Driver::Node, Some("start")) => &["start"],
+        _ => &["dev", "start"],
     };
     let Some((name, text)) = names.iter().find_map(|n| Some((*n, script(n)?))) else {
         return Err(cannot_tell(
@@ -828,6 +899,23 @@ mod tests {
             ("app.py", "api = FastAPI()"),
         ];
         assert!(runs(&two).1.unwrap_err().contains("main:app, app:api"));
+        // Its tutorials leave no list of what they need.
+        assert_eq!(
+            runs(&[(
+                "main.py",
+                "from fastapi import FastAPI\n\napp = FastAPI()\n"
+            )])
+            .0,
+            Some(Driver::FastApi)
+        );
+        let (kind, command) = runs(&[("hello.py", "app = Flask(__name__)\n")]);
+        assert_eq!(kind, Some(Driver::Flask));
+        assert!(command.unwrap().contains("--app hello:app run"));
+        let factory = "import os\n\nfrom flask import Flask\n\n\ndef create_app(test_config=None):\n    app = Flask(__name__)\n    return app\n";
+        let (kind, command) = runs(&[("flaskr/__init__.py", factory), ("tests/__init__.py", "")]);
+        assert_eq!(kind, Some(Driver::Flask));
+        assert!(command.unwrap().contains("--app flaskr run"));
+        assert_eq!(runs(&[("main.py", "print('hello')\n")]).0, None);
         // Not the package itself, or only in a comment.
         assert_eq!(
             runs(&[("requirements.txt", "flask-login\n# flask\n")]).0,
@@ -887,6 +975,65 @@ mod tests {
         // A tool among the development packages doesn't make it a server.
         let tool = r#"{"devDependencies": {"express": "5"}, "scripts": {"dev": "vite"}}"#;
         assert_eq!(runs(&[("package.json", tool)]).0, None);
+    }
+
+    #[test]
+    fn a_node_server_without_a_framework_is_known_by_its_script() {
+        let of = |scripts: &str| runs(&[("package.json", &package("", scripts))]);
+        for (scripts, command) in [
+            (r#""start": "node server.js""#, "npm run start"),
+            (
+                r#""start": "node dist/index.js", "dev": "tsx watch src/index.ts""#,
+                "npm run dev",
+            ),
+            (
+                r#""dev": "webpack --watch", "start": "NODE_ENV=x node ."  "#,
+                "npm run start",
+            ),
+        ] {
+            assert_eq!(
+                of(scripts),
+                (Some(Driver::Node), Ok(command.into())),
+                "{scripts}"
+            );
+        }
+        // A bundler's, a test, Node alone, and nothing.
+        for scripts in [
+            r#""dev": "vite""#,
+            r#""test": "node test.js""#,
+            r#""start": "node""#,
+            "",
+        ] {
+            assert_eq!(of(scripts).0, None, "{scripts}");
+        }
+        // Another app's tools.
+        let tools = package("", r#""dev": "node build.js""#);
+        let files = [
+            ("package.json", tools.as_str()),
+            ("go.mod", "module x\n"),
+            ("main.go", "package main\n"),
+        ];
+        assert_eq!(runs(&files), (Some(Driver::Go), Ok("go run .".into())));
+    }
+
+    #[test]
+    fn next_is_asked_whether_it_reloads_at_another_name() {
+        let next = package(r#""next": "16""#, r#""dev": "next dev""#);
+        let with = |version: &str, config: &str| {
+            let installed = format!(r#"{{"version": "{version}"}}"#);
+            let dir = project(&[
+                ("package.json", &next),
+                ("node_modules/next/package.json", &installed),
+                ("next.config.ts", config),
+            ]);
+            next_refuses_reload(dir.path(), Driver::Next)
+        };
+        assert!(with("16.5.3", "export default {}"));
+        assert!(!with(
+            "16.5.3",
+            "export default { allowedDevOrigins: ['shop.test'] }"
+        ));
+        assert!(!with("15.1.0", "export default {}"));
     }
 
     #[test]

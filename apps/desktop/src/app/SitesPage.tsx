@@ -58,6 +58,7 @@ export function framework(site: Site): string {
     nuxt: "Nuxt",
     nest: "NestJS",
     express: "Express",
+    node: "Node",
     app: "Own app",
   };
   const name = names[frameworkId(site)] ?? "PHP";

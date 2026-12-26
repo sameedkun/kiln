@@ -10,6 +10,7 @@ import {
   siLaravel,
   siNestjs,
   siNextdotjs,
+  siNodedotjs,
   siNuxt,
   siPhp,
   siRoots,
@@ -46,6 +47,7 @@ const icons: Record<string, Pick<SimpleIcon, "hex" | "path">> = {
   nuxt: siNuxt,
   nest: siNestjs,
   express: siExpress,
+  node: siNodedotjs,
   app: terminal,
 };
 

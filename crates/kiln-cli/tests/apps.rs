@@ -446,6 +446,11 @@ fn a_node_project_runs_its_script_and_is_asked_about_when_that_changes() {
     );
     let port = port_of(&kiln.app("shop.test"));
     assert!(get(port, "/").unwrap().contains("one"));
+    let (_, doctor) = kiln.kiln(&["doctor", "shop"]);
+    assert!(
+        doctor.contains("Node v") && doctor.contains("with npm "),
+        "{doctor}"
+    );
     kiln.ok(&["app", "stop", "shop"]);
     assert!(get(port, "/").is_none(), "the server outlived npm");
     std::fs::write(folder.join("package.json"), package("node evil.js")).unwrap();
@@ -540,4 +545,86 @@ fn nothing_runs_or_shows_before_it_was_agreed_to() {
     let said = kiln.ok(&["link", "api", "--path", elsewhere.to_str().unwrap()]);
     assert!(said.contains("Stopped its app"), "{said}");
     assert!(get(port, "/").is_none());
+}
+
+/// Sends Ctrl+C to itself and all it shares a console with, and serves only once it was heeded: how
+/// uvicorn tells its worker to make room for the changed code. `kiln-supervisor` ignores Ctrl+C,
+/// and what a program ignores, those it starts ignore too (I-155).
+const HEEDS_CTRL_C: &str = r#"
+Add-Type -ReferencedAssemblies System -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Threading;
+public class Signal {
+    public static ManualResetEvent Heard = new ManualResetEvent(false);
+    [DllImport("kernel32.dll")] static extern bool GenerateConsoleCtrlEvent(uint what, uint group);
+    public static bool Works() {
+        Console.CancelKeyPress += delegate(object s, ConsoleCancelEventArgs e) { e.Cancel = true; Heard.Set(); };
+        GenerateConsoleCtrlEvent(0, 0);
+        return Heard.WaitOne(3000);
+    }
+}
+'@
+if (-not [Signal]::Works()) { 'CTRL+C IS IGNORED'; exit 1 }
+$server = New-Object Net.Sockets.TcpListener ([Net.IPAddress]::Loopback), ([int]$env:PORT)
+$server.Start()
+while ($true) { Start-Sleep -Milliseconds 100 }
+"#;
+
+/// What uvicorn's `--reload` does, twice: the worker is told with Ctrl+C to end, and the next one is
+/// started once it has. It serves when both heard it.
+const RELOADER: &str = r#"
+import os, signal, subprocess, sys, time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+if sys.argv[1:] == ["worker"]:
+    try:
+        while True:
+            time.sleep(0.1)
+    except KeyboardInterrupt:
+        sys.exit(0)
+
+signal.signal(signal.SIGINT, lambda *_: None)
+for turn in ("first", "second"):
+    worker = subprocess.Popen([sys.executable, __file__, "worker"])
+    time.sleep(1)
+    os.kill(worker.pid, signal.CTRL_C_EVENT)
+    try:
+        worker.wait(10)
+    except subprocess.TimeoutExpired:
+        sys.exit(f"THE {turn} WORKER NEVER HEARD IT")
+
+class Page(BaseHTTPRequestHandler):
+    def do_GET(self):
+        self.send_response(200)
+        self.end_headers()
+
+HTTPServer(("127.0.0.1", int(os.environ["PORT"])), Page).serve_forever()
+"#;
+
+#[test]
+fn a_python_reloader_can_replace_its_worker() {
+    let Some(kiln) = sandbox("python") else {
+        return;
+    };
+    let toml = format!(
+        "[app]\ncommand = \"python reloader.py\"\nport = {}\n",
+        own_port()
+    );
+    kiln.project("reload", &[("reloader.py", RELOADER), ("kiln.toml", &toml)]);
+    kiln.ok(&["app", "start", "reload", "--yes"]);
+    assert_eq!(kiln.app("reload.test")["state"], "running");
+}
+
+#[test]
+fn an_app_heeds_ctrl_c_as_in_a_terminal() {
+    let Some(kiln) = sandbox("node") else { return };
+    let toml = format!(
+        "[app]\ncommand = \"powershell -NoProfile -ExecutionPolicy Bypass -File serve.ps1\"\nport = {}\n",
+        own_port()
+    );
+    kiln.project(
+        "signal",
+        &[("serve.ps1", HEEDS_CTRL_C), ("kiln.toml", &toml)],
+    );
+    kiln.ok(&["app", "start", "signal", "--yes"]);
+    assert_eq!(kiln.app("signal.test")["state"], "running");
 }

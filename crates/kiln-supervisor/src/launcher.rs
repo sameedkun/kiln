@@ -66,6 +66,34 @@ impl PhpCgiLauncher {
     }
 }
 
+/// `kiln-supervisor --console-of <pid>`: not a supervisor, but the companion of one app
+/// ([`touch_console`]).
+#[cfg(windows)]
+pub const CONSOLE_OF: &str = "--console-of";
+
+/// Starts what keeps an app's console awake ([`kiln_sys::win::keep_console_awake`]), so a reloader's
+/// Ctrl+C reaches its worker (I-155). It is in the app's job, and ends with it.
+#[cfg(windows)]
+fn touch_console(app: &Child, tree: &kiln_sys::win::KillOnCloseJob) -> io::Result<()> {
+    use std::os::windows::process::CommandExt;
+    // No console of its own: it is to use the app's.
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    let mut companion = Command::new(std::env::current_exe()?)
+        .args([CONSOLE_OF, &app.id().to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(DETACHED_PROCESS)
+        .spawn()?;
+    // Never one that could outlive the app.
+    if let Err(e) = tree.assign(&companion) {
+        let _ = companion.kill();
+        let _ = companion.wait();
+        return Err(e);
+    }
+    Ok(())
+}
+
 impl PhpCgiLauncher {
     /// Any other program ([ADR 0036] §1), such as a service instance: its own arguments,
     /// environment and working folder, its output read from pipes and appended to its own
@@ -106,6 +134,13 @@ impl PhpCgiLauncher {
         }
         #[cfg(target_os = "linux")]
         kiln_sys::linux::terminate_with_parent(&mut command);
+        // Reloaders tell their worker with Ctrl+C that it is to make room (uvicorn): one that
+        // ignores it would never be replaced (I-155). The app has a console of its own, so none of
+        // it gets here.
+        #[cfg(windows)]
+        if spec.app {
+            kiln_sys::win::heed_ctrl_c()?;
+        }
         // What `go run` or npm starts goes with it: on Windows by the job below.
         #[cfg(unix)]
         if spec.app {
@@ -130,6 +165,13 @@ impl PhpCgiLauncher {
         let tree = kiln_sys::win::KillOnCloseJob::new()
             .ok()
             .filter(|job| job.assign(&child).is_ok());
+        // Without it the app runs all the same; its reloader may not.
+        #[cfg(windows)]
+        if spec.app
+            && let Some(tree) = &tree
+        {
+            let _ = touch_console(&child, tree);
+        }
         Ok(Box::new(ProgramWorker {
             child,
             spec,

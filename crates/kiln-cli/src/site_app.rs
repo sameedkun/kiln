@@ -505,23 +505,48 @@ fn parents() -> Option<HashMap<u32, u32>> {
     }
 }
 
+/// When a process was started, as a number that only grows; `None` where that can't be told.
+#[cfg(windows)]
+fn born(pid: u32) -> Option<u64> {
+    kiln_sys::win::Process::open_for_query(pid)
+        .ok()??
+        .started()
+        .ok()
+}
+
+/// On Linux an orphan gets a new parent, so a parent is always the real one.
+#[cfg(not(windows))]
+#[allow(clippy::unnecessary_wraps)] // as on Windows
+fn born(_: u32) -> Option<u64> {
+    Some(0)
+}
+
 /// Whether `pid` is `root` or was started by it, however far down.
-fn descends(parents: &HashMap<u32, u32>, mut pid: u32, root: u32) -> bool {
-    for _ in 0..64 {
-        if pid == root {
-            return true;
-        }
+///
+/// Windows goes on naming a parent that has ended, and gives its number to the next process: a
+/// parent younger than its child is a stranger (I-154).
+fn descends(
+    parents: &HashMap<u32, u32>,
+    mut pid: u32,
+    root: u32,
+    born: impl Fn(u32) -> Option<u64>,
+) -> bool {
+    let mut line = vec![pid];
+    while pid != root {
         match parents.get(&pid) {
-            Some(&parent) if parent != 0 && parent != pid => pid = parent,
+            Some(&parent) if parent != 0 && !line.contains(&parent) => pid = parent,
             _ => return false,
         }
+        line.push(pid);
     }
-    false
+    // Asked only of those that seem to be the app's: most programs on the PC aren't.
+    line.windows(2)
+        .all(|pair| matches!((born(pair[0]), born(pair[1])), (Some(child), Some(parent)) if parent <= child))
 }
 
 /// Whether `pid` was started by `root`, however far down. False where that can't be told.
 pub(crate) fn started_by(pid: u32, root: u32) -> bool {
-    parents().is_some_and(|parents| descends(&parents, pid, root))
+    parents().is_some_and(|parents| descends(&parents, pid, root, born))
 }
 
 /// One look at what runs: the supervisor's workers, who listens where, and who started whom.
@@ -604,7 +629,7 @@ impl Look {
         self.listeners
             .all()
             .iter()
-            .filter(|(_, pid)| descends(parents, *pid, root))
+            .filter(|(_, pid)| descends(parents, *pid, root, born))
             .map(|(addr, _)| *addr)
             .collect()
     }
@@ -802,12 +827,24 @@ pub fn start(
     }
     // Without the lock: a first build takes minutes, and nothing of Kiln's changes meanwhile.
     wait(&site, &record)?;
+    if let Some(advice) = advice(host, &site.project, site.driver) {
+        say!("Note: {advice}");
+    }
     let url = crate::web::site_urls(&crate::web::open_store()?)
         .get(host)
         .cloned()
         .unwrap_or_default();
     say!("{host} runs, and Kiln keeps it running: {url}");
     Ok(())
+}
+
+/// What the project's own configuration is missing to work in full at its name.
+fn advice(host: &str, project: &Path, driver: Driver) -> Option<String> {
+    app::next_refuses_reload(project, driver).then(|| {
+        format!(
+            "Next doesn't reload changed pages at {host} until its next.config has `allowedDevOrigins: [\"{host}\"]`"
+        )
+    })
 }
 
 /// Hands the app to the supervisor and the web server. `None` when it runs as it should already.
@@ -1198,6 +1235,7 @@ pub(crate) fn doctor_facts(
         .map_or_else(|| "PORT".to_owned(), |p| p.to_string());
     facts.command = Some(join_command(&with_port(&plan.command, &port)));
     facts.install = app::missing_packages(project, &plan);
+    facts.advice = advice(host, project, driver);
     match crate::toolchain::find(&plan.command[0], project) {
         Err(why) => facts.problem = Some(why),
         Ok(tool) => {
@@ -1211,7 +1249,7 @@ pub(crate) fn doctor_facts(
             let version = if own && !known {
                 Some("not asked for its version before you agree to run it".to_owned())
             } else {
-                crate::toolchain::version_of(&tool.program, &tool.before)
+                tool.version()
             };
             let wanted = app::wanted_version(project, driver);
             if let (Some(version), Some(wanted)) = (&version, &wanted) {
@@ -1362,11 +1400,17 @@ mod tests {
             (30, 31),
             (31, 30),
         ]);
+        let in_order = |pid| Some(u64::from(pid));
         for pid in [10, 11, 12] {
-            assert!(descends(&parents, pid, 10), "{pid}");
+            assert!(descends(&parents, pid, 10, in_order), "{pid}");
         }
         for pid in [4, 20, 30, 99] {
-            assert!(!descends(&parents, pid, 10), "{pid}");
+            assert!(!descends(&parents, pid, 10, in_order), "{pid}");
         }
+        // 11 ran before 10: its parent was another process, whose number 10 has now.
+        let older = |pid| Some(if pid == 10 { 50 } else { u64::from(pid) });
+        assert!(!descends(&parents, 11, 10, older));
+        assert!(!descends(&parents, 12, 10, older));
+        assert!(!descends(&parents, 11, 10, |_| None));
     }
 }

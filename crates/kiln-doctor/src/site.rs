@@ -61,6 +61,8 @@ pub struct AppFacts {
     pub taken_by: Option<String>,
     /// It listens for the whole network.
     pub wide: bool,
+    /// What its own configuration is missing to work in full at its name.
+    pub advice: Option<String>,
     /// The end of its log, when it keeps ending.
     pub last_lines: String,
 }
@@ -1023,6 +1025,9 @@ fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
             start,
         ),
     });
+    if let Some(advice) = &app.advice {
+        out.push(found(Area::Answer, Status::Warn, advice.clone()));
+    }
     if app.wide {
         out.push(found(
             Area::Answer,
@@ -1458,6 +1463,14 @@ mod tests {
                     ..AppFacts::default()
                 },
                 "whole network",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Running,
+                    advice: Some("allowedDevOrigins".into()),
+                    ..AppFacts::default()
+                },
+                "allowedDevOrigins",
             ),
         ];
         for (facts, says) in cases {
