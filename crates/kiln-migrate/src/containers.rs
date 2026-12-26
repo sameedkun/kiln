@@ -30,6 +30,7 @@ fn engine_of(image: &str) -> Option<Engine> {
         "postgres" | "postgresql" | "postgis" | "pgvector" | "timescaledb" | "timescaledb-ha" => {
             Some(Engine::Postgres)
         }
+        "redis" | "valkey" => Some(Engine::Redis),
         _ => None,
     }
 }
@@ -64,18 +65,13 @@ pub fn read(text: &str) -> Vec<Container> {
             let (name, image) = (fields.next()?.trim(), fields.next()?.trim());
             let state = fields.next()?.trim();
             let engine = engine_of(image)?;
-            let inside = if engine == Engine::Postgres {
-                5432
-            } else {
-                3306
-            };
             Some(Container {
                 name: name.to_owned(),
                 image: image.to_owned(),
                 engine,
                 running: state.eq_ignore_ascii_case("running"),
                 paused: state.eq_ignore_ascii_case("paused"),
-                port: published(fields.next().unwrap_or_default(), inside),
+                port: published(fields.next().unwrap_or_default(), engine.port()),
             })
         })
         .filter(|c| !c.name.is_empty())
@@ -100,7 +96,10 @@ mod tests {
             ("mysql", Some(Engine::Mysql)),
             ("prom/mysqld-exporter:v0.15", None),
             ("prodrigestivill/postgres-backup-local", None),
-            ("redis:8", None),
+            ("redis:8", Some(Engine::Redis)),
+            ("docker.io/valkey/valkey:8-alpine", Some(Engine::Redis)),
+            ("oliver006/redis_exporter", None),
+            ("redis/redisinsight:2.60", None),
             ("3f2a9b", None),
             ("", None),
         ] {
@@ -143,7 +142,8 @@ mod tests {
                     cache\tredis:8\trunning\t0.0.0.0:6379->6379/tcp\n\
                     WARNING: something else\n";
         let all = read(text);
-        assert_eq!(all.len(), 3);
+        assert_eq!(all.len(), 4);
+        assert_eq!((all[3].engine, all[3].port), (Engine::Redis, Some(6379)));
         assert_eq!((all[2].running, all[2].paused), (false, true));
         assert_eq!(
             (all[0].name.as_str(), all[0].running, all[0].port),

@@ -23,6 +23,8 @@ pub enum Engine {
     Mysql,
     Mariadb,
     Postgres,
+    /// Redis, and Valkey, which reads and writes as it does.
+    Redis,
 }
 
 impl Engine {
@@ -33,6 +35,7 @@ impl Engine {
             "mysql" => Some(Self::Mysql),
             "mariadb" => Some(Self::Mariadb),
             "postgres" => Some(Self::Postgres),
+            "redis" => Some(Self::Redis),
             _ => None,
         }
     }
@@ -43,7 +46,35 @@ impl Engine {
             Self::Mysql => "MySQL",
             Self::Mariadb => "MariaDB",
             Self::Postgres => "PostgreSQL",
+            Self::Redis => "Redis",
         }
+    }
+
+    /// The Kiln service kind that is this engine.
+    #[must_use]
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Mysql => "mysql",
+            Self::Mariadb => "mariadb",
+            Self::Postgres => "postgres",
+            Self::Redis => "redis",
+        }
+    }
+
+    /// The port it usually listens on.
+    #[must_use]
+    pub fn port(self) -> u16 {
+        match self {
+            Self::Mysql | Self::Mariadb => 3306,
+            Self::Postgres => 5432,
+            Self::Redis => 6379,
+        }
+    }
+
+    /// Whether its databases are copied as SQL.
+    #[must_use]
+    pub fn is_sql(self) -> bool {
+        self.is_mysql_like() || self == Self::Postgres
     }
 
     /// Whether it writes and reads `MySQL`'s SQL.

@@ -4,7 +4,7 @@
 //! [ADR 0035]: ../../../docs/adr/0035-services.md
 //! [ADR 0036]: ../../../docs/adr/0036-service-framework.md
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1500,11 +1500,25 @@ pub(crate) fn database_users(record: &ServiceRecord) -> BTreeMap<String, Vec<Str
     let projects = site_projects(&store);
     let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for host in used_by(record, &projects) {
-        let database = projects
-            .iter()
-            .find(|(h, _)| *h == host)
-            .and_then(|(_, text)| kiln_platform::env_file::value_of(text, "DB_DATABASE"));
-        if let Some(database) = database {
+        let text = projects.iter().find(|(h, _)| *h == host).map(|(_, t)| t);
+        let value = |key: &str| kiln_platform::env_file::value_of(text?, key);
+        if record.kind == "redis" {
+            // The numbers Laravel uses where the .env names none, and a cache that is in Redis.
+            let number = |key: &str, usual: &str| value(key).unwrap_or_else(|| usual.to_owned());
+            let mut numbers = BTreeSet::from([number("REDIS_DB", "0")]);
+            if value("CACHE_STORE")
+                .or_else(|| value("CACHE_DRIVER"))
+                .as_deref()
+                == Some("redis")
+            {
+                numbers.insert(number("REDIS_CACHE_DB", "1"));
+            }
+            for number in numbers {
+                users.entry(number).or_default().push(host.clone());
+            }
+            continue;
+        }
+        if let Some(database) = value("DB_DATABASE") {
             users.entry(database).or_default().push(host);
         }
     }

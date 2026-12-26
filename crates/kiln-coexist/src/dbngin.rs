@@ -31,6 +31,7 @@ impl Server {
             "mysql" => Some("mysql"),
             "mariadb" => Some("mariadb"),
             "postgresql" | "postgres" => Some("postgres"),
+            "redis" => Some("redis"),
             _ => None,
         }
     }
@@ -101,7 +102,7 @@ mod tests {
             found,
             [
                 ("Main", Some("mysql"), 3306),
-                ("Cache", None, 6379),
+                ("Cache", Some("redis"), 6379),
                 ("Pg", Some("postgres"), 5433),
             ]
         );

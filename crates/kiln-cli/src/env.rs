@@ -295,8 +295,13 @@ pub(crate) fn with_external_login(
             match key.as_str() {
                 "DB_USERNAME" | "DB_USER" => value.clone_from(&e.user),
                 "DB_PASSWORD" => value.clone_from(&e.password),
+                "REDIS_PASSWORD" if !e.password.is_empty() => value.clone_from(&e.password),
                 _ => {}
             }
+        }
+        // Laravel's name for it; without one Redis takes the password for its unnamed user.
+        if e.kind == "redis" && !e.user.is_empty() {
+            keys.push(("REDIS_USERNAME".to_owned(), e.user));
         }
     }
     keys

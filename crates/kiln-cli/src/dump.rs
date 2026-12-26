@@ -40,6 +40,9 @@ pub(crate) fn strict_name(database: &str) -> Result<(), String> {
 /// `.env` points at each (ADR 0068 §1).
 pub fn list(name: &str) -> Result<(), String> {
     let (record, provider, dirs) = running(name)?;
+    if record.kind == "redis" {
+        return list_redis(&record, &dirs);
+    }
     let databases = provider
         .list_databases(&dirs, &record.ports)
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
@@ -64,6 +67,43 @@ pub fn list(name: &str) -> Result<(), String> {
         say!(
             "{db}  {}{}",
             crate::uninstall::mb(*bytes),
+            sites.unwrap_or_default()
+        );
+    }
+    Ok(())
+}
+
+/// Redis's numbered databases, those with something in them (ADR 0113): the keys of each, as how
+/// much they take isn't kept anywhere.
+fn list_redis(
+    record: &kiln_state::ServiceRecord,
+    dirs: &kiln_services::InstanceDirs,
+) -> Result<(), String> {
+    let all = crate::migrate_redis::open(record, dirs)?.databases()?;
+    let users = crate::service::database_users(record);
+    if crate::out::json() {
+        crate::out::data(serde_json::json!({
+            "databases": all.iter().map(|(number, keys)| {
+                let number = number.to_string();
+                serde_json::json!({
+                    "bytes": 0,
+                    "keys": keys,
+                    "used_by": users.get(&number).cloned().unwrap_or_default(),
+                    "unfinished": crate::migrate::unfinished(&record.name, &number),
+                    "name": number,
+                })
+            }).collect::<Vec<_>>(),
+        }));
+        return Ok(());
+    }
+    if all.is_empty() {
+        say!("{} has no keys yet.", record.name);
+    }
+    for (number, keys) in &all {
+        let sites = users.get(&number.to_string());
+        let sites = sites.map(|s| format!("  used by {}", s.join(", ")));
+        say!(
+            "database {number}  {keys} key(s){}",
             sites.unwrap_or_default()
         );
     }

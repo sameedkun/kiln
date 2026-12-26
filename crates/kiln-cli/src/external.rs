@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 pub const KEY: &str = "services.external";
 /// The version an attached server's record carries.
 pub const VERSION: &str = "external";
-const KINDS: &[&str] = &["mysql", "mariadb", "postgres"];
+const KINDS: &[&str] = &["mysql", "mariadb", "postgres", "redis"];
 
 /// One attached server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -153,16 +153,21 @@ fn its_own_bin(kind: &str, port: u16) -> Option<PathBuf> {
 pub fn dirs(name: &str, e: &External) -> Result<InstanceDirs, String> {
     let services = crate::service::services_dir()?;
     let mut dirs = InstanceDirs::new(&services, &e.kind, VERSION, name);
-    dirs.bin = bin_for(e.bin.as_deref(), &kilns_bins(&e.kind)).ok_or_else(|| {
+    dirs.auth = Some(Auth {
+        user: e.user.clone(),
+        password: e.password.clone(),
+    });
+    let found = bin_for(e.bin.as_deref(), &kilns_bins(&e.kind));
+    // Kiln speaks to Redis itself: only `kiln db` needs its client.
+    if e.kind == "redis" && found.is_none() {
+        return Ok(dirs);
+    }
+    dirs.bin = found.ok_or_else(|| {
         format!(
             "Kiln has no {} tools for {name}: give its install folder with `kiln service attach … --bin <folder>`, or add one of Kiln's (`kiln service add {}`)",
             e.kind, e.kind
         )
     })?;
-    dirs.auth = Some(Auth {
-        user: e.user.clone(),
-        password: e.password.clone(),
-    });
     Ok(dirs)
 }
 
@@ -199,7 +204,7 @@ pub fn attach(
 ) -> Result<(), String> {
     if !KINDS.contains(&kind) {
         return Err(format!(
-            "Kiln attaches MySQL, MariaDB and PostgreSQL servers, not {kind}"
+            "Kiln attaches MySQL, MariaDB, PostgreSQL and Redis servers, not {kind}"
         ));
     }
     let name = name.map_or_else(|| format!("{kind}-{port}"), str::to_owned);
@@ -238,10 +243,11 @@ pub fn attach(
             "nothing answers on 127.0.0.1:{port}; start that server first"
         ));
     }
-    let default_user = if kind == "postgres" {
-        "postgres"
-    } else {
-        "root"
+    let default_user = match kind {
+        "postgres" => "postgres",
+        // Its own unnamed one.
+        "redis" => "",
+        _ => "root",
     };
     let mut external = External {
         kind: kind.to_owned(),
@@ -271,6 +277,15 @@ fn log_in(
     name: &str,
     external: &mut External,
 ) -> Result<Vec<(String, u64)>, String> {
+    if external.kind == "redis" {
+        let mut server =
+            crate::migrate_redis::open(&record(name, external), &dirs(name, external)?)?;
+        let all = server.databases()?;
+        return Ok(all
+            .into_iter()
+            .map(|(n, keys)| (n.to_string(), keys))
+            .collect());
+    }
     let ports = record(name, external).ports;
     let given = external.bin.is_some();
     let mut tries: Vec<Option<PathBuf>> = if given {

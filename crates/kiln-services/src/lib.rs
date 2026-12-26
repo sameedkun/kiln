@@ -21,6 +21,8 @@ mod mysql;
 pub mod pgadmin;
 mod postgres;
 mod redis;
+pub mod redis_copy;
+pub mod resp;
 pub mod reverb;
 mod rustfs;
 pub mod search;
