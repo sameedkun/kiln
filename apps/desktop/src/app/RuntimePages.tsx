@@ -145,7 +145,9 @@ export function PhpPage() {
   const [chosen, setChosen] = useState<string | null>(null);
   // php.ini edited whole (ADR 0089).
   const [editing, setEditing] = useState<string | null>(null);
-  const shownFor = chosen ?? (php.data?.default ? minor(php.data.default) : versions[0] ? minor(versions[0].version) : null);
+  // What a site without a version of its own runs on: the one chosen, or else the newest.
+  const serves = php.data?.serves ?? php.data?.default;
+  const shownFor = chosen ?? (serves ? minor(serves) : versions[0] ? minor(versions[0].version) : null);
   // Which version is being updated: its own row shows how far it is.
   const [updating, setUpdating] = useState<string | null>(null);
   const update = async (version: string) => {
@@ -163,7 +165,7 @@ export function PhpPage() {
         <ReadState as="li" read={php} what="which PHP versions there are" />
         {php.data && versions.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No PHP yet: "Install a version" above.</li>}
         {versions.map((v) => {
-          const isDefault = php.data?.default === v.version;
+          const isDefault = serves === v.version;
           const users = usedBy(v.version);
           return (
             <Row
@@ -364,7 +366,7 @@ export function NodePage() {
   const { run, ask } = useChanges();
   const [installing, setInstalling] = useState(false);
   const versions = node.data?.versions ?? [];
-  const usedBy = (version: string) => projectSites(sites.data?.sites ?? []).filter((s) => s.node.version === version).map((s) => s.host);
+  const usedBy = (version: string) => projectSites(sites.data?.sites ?? []).filter((s) => s.node.used !== false && s.node.version === version).map((s) => s.host);
   return (
     <Page title="Node" actions={<Button icon={<Add16Regular />} onClick={() => setInstalling(true)}>Install a version</Button>}>
       <Section title="Versions" meta="from nodejs.org, signatures checked; a project picks one with .nvmrc, .node-version or kiln.toml">

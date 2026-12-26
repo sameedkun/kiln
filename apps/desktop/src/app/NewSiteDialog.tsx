@@ -137,7 +137,7 @@ export function NewSiteDialog({ folders, onClose }: { folders: string[]; onClose
           label="In the folder"
           value={folder}
           onChange={(e) => setFolder(e.target.value)}
-          placeholder="D:\\Code"
+          placeholder="D:\Code"
           hint="A parked folder serves it as soon as it's made."
           addon={
             <Button

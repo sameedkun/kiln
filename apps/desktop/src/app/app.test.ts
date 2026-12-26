@@ -555,8 +555,10 @@ describe("Xdebug's modes (ADR 0088)", async () => {
 describe("config backups (ADR 0089)", async () => {
   const { backupTime } = await import("./ConfigEditor");
   it("reads a backup's name as its time", () => {
-    expect(backupTime("20261115-093000.bak")).toBe("2026-11-15 09:30:00 UTC");
-    expect(backupTime("20261115-093000-2.bak")).toBe("2026-11-15 09:30:00 UTC");
+    const there = new Date(Date.UTC(2026, 10, 15, 9, 30));
+    const local = `2026-11-${there.getDate()} ${String(there.getHours()).padStart(2, "0")}:${String(there.getMinutes()).padStart(2, "0")}:00`;
+    expect(backupTime("20261115-093000.bak")).toBe(local);
+    expect(backupTime("20261115-093000-2.bak")).toBe(local);
     expect(backupTime("odd.bak")).toBe("odd.bak");
   });
 });

@@ -35,10 +35,15 @@ pub const LIMITS: &str = "memory_limit = 512M\n\
                           upload_max_filesize = 64M\n\
                           post_max_size = 64M\n";
 
-/// Whether `ini` already enables `name` with an uncommented `extension=` line.
+/// `OPcache`, a `zend_extension`: a file of its own up to PHP 8.4, built in since 8.5. A Laravel
+/// page takes four times as long without it (I-155).
+const OPCACHE: &str = "opcache";
+
+/// Whether `ini` already enables `name` with an uncommented `extension=` or `zend_extension=` line.
 fn enables(ini: &str, name: &str) -> bool {
     ini.lines().any(|line| {
         let line = line.trim();
+        let line = line.strip_prefix("zend_").unwrap_or(line);
         let Some(value) = line.strip_prefix("extension") else {
             return false;
         };
@@ -68,6 +73,10 @@ pub fn render(
             enabled.push(name);
         }
     }
+    if shipped(OPCACHE) && !enables(development_ini, OPCACHE) {
+        let _ = writeln!(text, "zend_extension={OPCACHE}");
+        enabled.push(OPCACHE);
+    }
     (text, enabled)
 }
 
@@ -76,6 +85,16 @@ mod tests {
     use super::*;
 
     const DEV: &str = "[PHP]\r\n;extension=curl\r\n;extension_dir = \"ext\"\r\nextension=mbstring\r\nmemory_limit = 128M\r\n";
+
+    #[test]
+    fn opcache_is_on_where_it_is_a_file_of_its_own() {
+        let (ini, enabled) = render(";zend_extension=opcache\n", |_| true);
+        assert!(ini.ends_with("\nzend_extension=opcache\n") && enabled.contains(&"opcache"));
+        // Built in since 8.5, or on already.
+        assert!(!render("", |n| n != "opcache").0.contains("opcache"));
+        let (ini, _) = render("zend_extension=opcache\n", |_| true);
+        assert_eq!(ini.matches("opcache").count(), 1);
+    }
 
     #[test]
     fn appends_a_section_enabling_shipped_extensions_once() {

@@ -97,7 +97,9 @@ for (const { at, tabs, ready } of pages) {
       if (tab) await page.getByRole("tab", { name: tab, exact: true }).click();
       const over = await page.locator("main").evaluate((main) => {
         const right = main.getBoundingClientRect().right;
-        return [...main.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent?.trim().slice(0, 40));
+        // Past the page's side, or what a part of it scrolls sideways for (I-156).
+        const past = (el: Element) => el.getBoundingClientRect().right > right + 1 || (/auto|scroll/.test(getComputedStyle(el).overflowX) && el.scrollWidth > el.clientWidth + 1);
+        return [...main.querySelectorAll("*")].filter(past).map((el) => el.textContent?.trim().slice(0, 40));
       });
       expect(over, `${at} ${tab}`).toEqual([]);
     }
