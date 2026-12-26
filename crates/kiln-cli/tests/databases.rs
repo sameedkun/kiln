@@ -436,6 +436,58 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     let docker = std::net::TcpListener::bind(("0.0.0.0", server.kilns_port())).unwrap();
     server.kiln_ok(&["db", "list", "mysql-9.7"]);
     drop(docker);
+    // Another tool's server there, by its program's name, isn't what answers either.
+    let programs = server.root().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let theirs = programs.join("mysqld.exe");
+    let shell =
+        std::env::var("SystemRoot").unwrap() + r"\System32\WindowsPowerShell\v1.0\powershell.exe";
+    std::fs::copy(shell, &theirs).unwrap();
+    let listen = format!(
+        "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, {}); $l.Start(); 'ready'; Start-Sleep 120",
+        server.kilns_port()
+    );
+    let mut docker = std::process::Command::new(&theirs)
+        .args(["-NoProfile", "-Command", &listen])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0_u8; 5];
+    std::io::Read::read_exact(docker.stdout.as_mut().unwrap(), &mut ready).unwrap();
+    // Nor is what such a container has offered: its login would go to Kiln's. One on another port is.
+    let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let free = other.local_addr().unwrap().port();
+    let printed = server.root().join("listed.txt");
+    let line =
+        |name: &str, port: u16| format!("{name}\tmysql:8.4\trunning\t0.0.0.0:{port}->3306/tcp\n");
+    std::fs::write(
+        &printed,
+        line("hidden", server.kilns_port()) + &line("seen", free),
+    )
+    .unwrap();
+    std::fs::write(
+        programs.join("docker.cmd"),
+        format!("@type \"{}\"\r\n", printed.display()),
+    )
+    .unwrap();
+    let scan = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--json", "migrate", "scan"])
+        .env("APPDATA", server.root().join("Roaming"))
+        .env("LOCALAPPDATA", server.root().join("Local"))
+        .env("PATH", &programs)
+        .output()
+        .unwrap();
+    docker.kill().unwrap();
+    docker.wait().unwrap();
+    let scan = String::from_utf8_lossy(&scan.stdout).into_owned();
+    assert!(scan.contains(r#"the container \"seen\""#), "{scan}");
+    assert!(!scan.contains(r#"the container \"hidden\""#), "{scan}");
+    let scan: serde_json::Value = serde_json::from_str(&scan).unwrap();
+    let servers = scan["data"]["servers"].as_array().unwrap();
+    assert!(servers.iter().any(|s| s["port"] == free), "{scan}");
+    let on_kilns = |s: &serde_json::Value| s["port"] == server.kilns_port();
+    assert!(!servers.iter().any(on_kilns), "{scan}");
+    drop(other);
     let ours = |port: u16| {
         let state = server.root().join("Roaming").join("Kiln");
         let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
@@ -491,7 +543,14 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
          INSERT INTO big.t (v) SELECT v FROM big.t; INSERT INTO big.t (v) SELECT v FROM big.t;
          CREATE DATABASE later; CREATE TABLE later.t (id INT);",
     );
-    for step in ["reading", "loading", "checking"] {
+    // The last time, an app makes a table of its own there first: that isn't Kiln's to take away.
+    let steps = [
+        ("reading", false),
+        ("loading", false),
+        ("checking", false),
+        ("loading", true),
+    ];
+    for (step, used) in steps {
         let mut copy = Command::new(env!("CARGO_BIN_EXE_kiln"))
             .args([
                 "--json",
@@ -513,7 +572,21 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
         for line in BufReader::new(copy.stdout.take().unwrap()).lines() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
             let item = &event["item"];
+            if item["database"] == "a_small" && item["state"] == "reading" && step == "loading" {
+                // One the plan didn't have is in the dump, and in the copy: it is Kiln's.
+                server.sql("CREATE TABLE IF NOT EXISTS big.since (id INT)");
+            }
             if item["database"] == "big" && item["state"] == step {
+                if used {
+                    // Kiln has made the database by then.
+                    server.kilns_sql("CREATE TABLE big.own (id INT)");
+                } else if step == "loading" {
+                    // Stopped once the table the plan didn't have is in the copy.
+                    let began = std::time::Instant::now();
+                    while !server.kilns_sql("SHOW TABLES FROM big").contains("since") {
+                        assert!(began.elapsed().as_secs() < 30, "it never came");
+                    }
+                }
                 input.take().unwrap().write_all(b"\n").unwrap();
             }
             last = event;
@@ -538,13 +611,26 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
             if whole { "copied" } else { "failed" },
             "{last}"
         );
-        assert_eq!(there.contains("big"), whole, "{step}: {there}");
+        assert_eq!(there.contains("big"), whole || used, "{step}: {there}");
+        if used {
+            assert!(
+                last.to_string()
+                    .contains("Something else made tables in big"),
+                "{last}"
+            );
+            assert!(server.kilns_sql("SHOW TABLES FROM big").contains("own"));
+        }
         assert!(!there.contains("later"), "{step}: {there}");
         let left: Vec<_> = std::fs::read_dir(server.root().join(r"Local\Kiln\migrations"))
             .unwrap()
             .map(|f| f.unwrap().file_name())
             .collect();
-        assert_eq!(left.len(), usize::from(whole), "{step}: {left:?}");
+        // The dump of the one that wasn't compared stays, from that step on; the last leaves its note.
+        assert_eq!(
+            left.len(),
+            usize::from(whole) + 2 * usize::from(used),
+            "{step}: {left:?}"
+        );
         server.kilns_sql("DROP DATABASE a_small; DROP DATABASE IF EXISTS big;");
         assert_eq!(server.sql("SELECT COUNT(*) FROM big.t"), "128");
     }

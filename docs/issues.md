@@ -1984,3 +1984,34 @@ commits and PRs.
 
 - **Effect:** that views ran as another account, or that a collation was replaced, was only said in the terminal.
 - **Fix:** it is under each database in the result.
+
+### I-190: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
+
+- **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.
+- **Cause and effect:**
+  - `--as local` was taken for a free name in MongoDB. The copy went in beside MongoDB's own data, and one that
+    failed dropped all of it.
+  - A copy that failed dropped the database with what an app had written into it meanwhile.
+  - Once a field of a Redis hash had ended, any other difference in that hash counted as ended too: "verified",
+    with another value.
+  - A copy that stopped before it made anything left its note, so the next database of that name was taken for an
+    unfinished copy of Kiln's.
+  - An ended copy left a file with the source's password.
+  - A second review found more: jobs that moved from one Redis list to another during a copy were in it twice or
+    not at all, "verified"; Garnet's lists were left out without a word; and a time series of MongoDB 8 couldn't be
+    copied.
+  - The first fix for those jobs watched every key over one connection. With 40,000 keys the original served nobody
+    for 5.5 seconds at a time, and Stop did nothing meanwhile. Keys that ended by themselves could count as writes.
+  - What an app first wrote into a MongoDB copy that had broken off, between the look at it and its drop, was dropped.
+  - A copy between SQL servers that broke off stayed when the source had got a table since the plan: Kiln took that
+    one for somebody else's.
+- **Fix:** each has a test. Garnet itself wasn't run: its answers are made up in the test.
+
+### I-191: `kiln migrate scan` offered a container that has the port of Kiln's own server (fixed)
+
+- **Found:** 2026-12-26, while bringing [I-181](#i-181)'s check together with ADR 0113; then in a test.
+- **Cause:** Docker can publish a port on every address while Kiln's server has it on 127.0.0.1. The scan took the
+  port for the container's, but a login sent there reaches Kiln's.
+- **Effect:** in 0.1.7. The scan named the container, or another tool's server on that port, as one to attach, which
+  Kiln then refused.
+- **Fix:** such a container is listed as one that can't be reached, with what to do about it.

@@ -22,10 +22,15 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - If kilnd is started again meanwhile, the app can't say how the copy
   ended, and its result is forgotten.
 - DBngin's stopped servers are listed from a file DBngin doesn't document. Copying from servers run with
-  DBngin's own MySQL 8.4.2 and PostgreSQL 18.4 programs was tried; its MariaDB, Herd's servers and XAMPP's
+  DBngin's own MySQL 8.4.2, PostgreSQL 18.4 and Redis 7.4 and 8.8 programs was tried; its MariaDB, Herd's servers and XAMPP's
   weren't.
 - Herd's stopped servers can't be seen. A container is found by its image's name, or on
   the usual ports. Copying out of real ones is tried on Linux; with Docker Desktop on Windows it isn't.
+- Redis: a source that is written to all the time is copied and never called verified. Only into a number without keys, and only to the same version or a newer one. Vector sets, arrays and
+  the values of modules aren't copied, nor its functions. Of a stream's groups, only the numbers are compared.
+- MongoDB: Kiln can't tell whether something wrote to the source while it was copied, and says so. From 4.2 on, no sharded clusters, no accounts. Two collections that differ only in capitals can't be
+  copied. Loading shows no progress. DBngin's MongoDB wasn't tried.
+- An SQLite file isn't turned into another kind of database.
 - A MySQL 5.7 server or container needs Kiln's MySQL 8.4 installed: 9's programs can't log in to it.
 - A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
   copied to MySQL. It goes to a MariaDB service.

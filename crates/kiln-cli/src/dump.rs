@@ -42,18 +42,39 @@ pub(crate) fn strict_name(database: &str) -> Result<(), String> {
 /// `.env` points at each (ADR 0068 §1).
 pub fn list(name: &str) -> Result<(), String> {
     let (record, provider, dirs) = running(name)?;
+    if record.kind == "redis" {
+        return list_redis(&record, &dirs);
+    }
+    if record.kind == "mongodb" {
+        let found = crate::migrate_mongo::open(&record, &dirs)?.has.databases;
+        let found: Vec<_> = found.into_iter().map(|d| (d.name, d.bytes)).collect();
+        say_databases(&record, &found, &|db| {
+            crate::migrate::noted_unfinished(&record.name, db)
+        });
+        return Ok(());
+    }
     let databases = provider
         .list_databases(&dirs, &record.ports)
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
-    let users = crate::service::database_users(&record);
-    let unfinished = |db: &str| {
-        let server = Endpoint {
-            provider,
-            dirs: &dirs,
-            ports: &record.ports,
-        };
-        crate::migrate::unfinished(&record, &server, &dirs, db)
+    let server = Endpoint {
+        provider,
+        dirs: &dirs,
+        ports: &record.ports,
     };
+    say_databases(&record, &databases, &|db| {
+        crate::migrate::unfinished(&record, &server, &dirs, db)
+    });
+    Ok(())
+}
+
+/// Lists `databases`; `unfinished` says of one whether it is a copy of Kiln's that never finished.
+fn say_databases(
+    record: &kiln_state::ServiceRecord,
+    databases: &[(String, u64)],
+    unfinished: &dyn Fn(&str) -> bool,
+) {
+    let name = record.name.as_str();
+    let users = crate::service::database_users(record);
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "databases": databases.iter().map(|(db, bytes)| serde_json::json!({
@@ -64,16 +85,52 @@ pub fn list(name: &str) -> Result<(), String> {
                 "unfinished": unfinished(db),
             })).collect::<Vec<_>>(),
         }));
-        return Ok(());
+        return;
     }
     if databases.is_empty() {
         say!("{name} has no databases of its own yet.");
     }
-    for (db, bytes) in &databases {
+    for (db, bytes) in databases {
         let sites = users.get(db).map(|s| format!("  used by {}", s.join(", ")));
         say!(
             "{db}  {}{}",
             crate::uninstall::mb(*bytes),
+            sites.unwrap_or_default()
+        );
+    }
+}
+
+/// Redis's numbered databases, those with something in them (ADR 0113): the keys of each, as how
+/// much they take isn't kept anywhere.
+fn list_redis(
+    record: &kiln_state::ServiceRecord,
+    dirs: &kiln_services::InstanceDirs,
+) -> Result<(), String> {
+    let all = crate::migrate_redis::open(record, dirs)?.databases()?;
+    let users = crate::service::database_users(record);
+    if crate::out::json() {
+        crate::out::data(serde_json::json!({
+            "databases": all.iter().map(|(number, keys)| {
+                let number = number.to_string();
+                serde_json::json!({
+                    "bytes": 0,
+                    "keys": keys,
+                    "used_by": users.get(&number).cloned().unwrap_or_default(),
+                    "unfinished": crate::migrate::noted_unfinished(&record.name, &number),
+                    "name": number,
+                })
+            }).collect::<Vec<_>>(),
+        }));
+        return Ok(());
+    }
+    if all.is_empty() {
+        say!("{} has no keys yet.", record.name);
+    }
+    for (number, keys) in &all {
+        let sites = users.get(&number.to_string());
+        let sites = sites.map(|s| format!("  used by {}", s.join(", ")));
+        say!(
+            "database {number}  {keys} key(s){}",
             sites.unwrap_or_default()
         );
     }

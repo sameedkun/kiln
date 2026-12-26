@@ -313,6 +313,7 @@ fn gather(target: &str) -> Result<SiteFacts, String> {
                 let exists = p.is_file();
                 (p, exists)
             }),
+        sqlite_here: env.as_deref().and_then(|e| site::sqlite_unused(&folder, e)),
         dead_hot: dead_hot(&store, &folder),
         app: None,
         instances: instances(&store, db_port, &up),

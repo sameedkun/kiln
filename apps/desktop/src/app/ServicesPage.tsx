@@ -241,6 +241,8 @@ export function attachArgs(a: { kind: string; port: string; name: string; user: 
   ];
 }
 
+const usualPort: Record<string, string> = { mysql: "3306", mariadb: "3306", postgres: "5432", redis: "6379", mongodb: "27017" };
+
 // A server Kiln doesn't run, attached (ADR 0091): Herd's or XAMPP's database, a Windows service.
 export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: string; port: number }; onAttached?: (name: string) => void; onClose: () => void }) {
   const { run } = useChanges();
@@ -262,20 +264,22 @@ export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: s
         return ok;
       }}
     >
-      <p className="mb-4 mt-0">For a MySQL, MariaDB or PostgreSQL server Kiln doesn't run, such as Herd's or XAMPP's. Kiln wires sites to it, dumps and snapshots it when you ask, and never starts, stops or changes it.</p>
+      <p className="mb-4 mt-0">For a database server Kiln doesn't run, such as Herd's or XAMPP's. Kiln never starts, stops or changes it.</p>
       <div className="flex flex-col gap-3">
         <Select
           label="Kind"
           value={a.kind}
-          onChange={(e) => setA({ ...a, kind: e.target.value, port: e.target.value === "postgres" ? "5432" : "3306" })}
+          onChange={(e) => setA({ ...a, kind: e.target.value, port: usualPort[e.target.value] ?? "3306" })}
           options={[
             { value: "mysql", label: "MySQL" },
             { value: "mariadb", label: "MariaDB" },
             { value: "postgres", label: "PostgreSQL" },
+            { value: "redis", label: "Redis" },
+            { value: "mongodb", label: "MongoDB" },
           ]}
         />
         <TextField label="Port on 127.0.0.1" value={a.port} onChange={(e) => setA({ ...a, port: e.target.value })} error={a.port && !ready ? "A port, 1 to 65535." : undefined} />
-        <TextField label="User" placeholder={a.kind === "postgres" ? "postgres" : "root"} value={a.user} onChange={(e) => setA({ ...a, user: e.target.value })} />
+        <TextField label="User" placeholder={{ postgres: "postgres", redis: "none", mongodb: "none" }[a.kind] ?? "root"} value={a.user} onChange={(e) => setA({ ...a, user: e.target.value })} />
         <TextField label="Password" type="password" placeholder="none" value={password} onChange={(e) => setPassword(e.target.value)} />
         <TextField label="Name in Kiln (optional)" placeholder={`${a.kind}-${a.port}`} value={a.name} onChange={(e) => setA({ ...a, name: e.target.value })} />
       </div>
@@ -566,12 +570,13 @@ export function wireText(driver: string | undefined, kind: string): string {
   return `Kiln sets the keys in the site's .env${after}`;
 }
 
-export function WireDialog({ instance, sites, project: fixed, database: chosen = "", onClose }: { instance: Instance; sites?: SitesList; project?: string; database?: string; onClose: () => void }) {
+/** `moving`: from one server of a kind to another, so what the site uses it for stays as it is. */
+export function WireDialog({ instance, sites, project: fixed, database: chosen = "", moving = false, onClose }: { instance: Instance; sites?: SitesList; project?: string; database?: string; moving?: boolean; onClose: () => void }) {
   const { confirm } = useChanges();
   // From a site's own page the site is known (P4D-08).
   const [project, setProject] = useState(fixed ?? "");
   const [database, setDatabase] = useState(chosen);
-  const [redis, setRedis] = useState({ cache: true, session: false, queue: true });
+  const [redis, setRedis] = useState({ cache: !moving, session: false, queue: !moving });
   const list = (sites?.sites ?? []).filter((s) => s.source !== "alias" && !s.tool);
   const site = list.find((s) => s.project === project);
   const db = instance.databases && database ? databaseName(database) : null;
@@ -615,7 +620,7 @@ export function WireDialog({ instance, sites, project: fixed, database: chosen =
           error={database && !db ? "Letters, digits and underscores." : undefined}
         />
       )}
-      {instance.kind === "redis" && !wordpress && (
+      {instance.kind === "redis" && !wordpress && !moving && (
         <div className="mt-4 flex flex-col gap-3">
           <Switch checked={redis.cache} onChange={(v) => setRedis({ ...redis, cache: v })} label="Laravel's cache" />
           <Switch checked={redis.session} onChange={(v) => setRedis({ ...redis, session: v })} label="Sessions" />

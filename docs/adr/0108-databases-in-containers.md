@@ -17,7 +17,8 @@ about which project's they are, and a second project's database on 3307 wasn't s
    image, state and ports, as text with a format both know. It changes nothing, starts no engine, and is given
    up after six seconds.
 2. **By the image's own name:** `mysql`, `mariadb`, `postgres`, `percona`, `postgis`, `pgvector`,
-   `timescaledb`, from any registry and owner. `mysqld-exporter` isn't one.
+   `timescaledb`, from any registry and owner. Since [ADR 0113](0113-redis-mongodb-and-sqlite.md) also `redis`,
+   `valkey` and `mongo`. `mysqld-exporter` isn't one.
 3. **A container with a port here** is a server like any other, by its own name, and is copied the same way: its
    login, then its data through the port. Kiln runs nothing inside it.
 4. **One that is stopped, or without a port here,** is listed with what to do. Kiln doesn't start containers.

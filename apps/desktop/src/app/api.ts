@@ -159,7 +159,7 @@ export interface ServiceSnapshotsList {
 /** `services.databases` (ADR 0068 §1). */
 export interface ServiceDatabases {
   /** `unfinished`: a copy of Kiln's that was cut off; the next one of its name replaces it. */
-  databases: { name: string; bytes: number; used_by: string[]; unfinished?: boolean }[];
+  databases: { name: string; bytes: number; used_by: string[]; unfinished?: boolean; /** Redis (ADR 0113): how many keys; it doesn't say how much they take. */ keys?: number }[];
 }
 /** `migrate.scan` (ADR 0097 §1): the database servers other tools have on this PC. */
 export interface MigrateScan {
@@ -178,7 +178,7 @@ export interface CopyPlan {
   source: string;
   destination: string;
   notes: string[];
-  databases: { database: string; to: string; bytes: number; tables: number; state: "ready" | "replaces" | "blocked"; why: string[]; notes: string[] }[];
+  databases: { database: string; to: string; bytes: number; tables: number; /** Redis. */ keys?: number; /** MongoDB. */ collections?: number; state: "ready" | "replaces" | "blocked"; why: string[]; notes: string[] }[];
 }
 /** A database being copied: where it is, then how it ended. Only `verified` was compared and is the same. */
 export interface CopyItem {
@@ -188,6 +188,12 @@ export interface CopyItem {
   bytes?: number;
   tables?: number;
   rows?: number;
+  /** Redis: those that are the same, and those whose time was up meanwhile. */
+  keys?: number;
+  expired?: number;
+  /** MongoDB. */
+  collections?: number;
+  documents?: number;
   /** The sites that used the original when it was copied. */
   sites?: string[];
   differences?: string[];

@@ -62,7 +62,7 @@ goes wrong in practice:
 5. **What is never done:**
    - The source is never written to.
    - A database that is already there is never replaced: `--as`, or drop it yourself.
-   - A copy that fails is taken away again.
+   - A copy that fails is taken away again, unless something else has made tables in it meanwhile.
    - One exception: before Kiln makes a database it writes a note, and deletes it when the
      database is whole. A note without a running `kiln` behind it means a copy that was cut off,
      and the next try replaces that one. It keeps a snapshot first, as someone may have used the
@@ -83,8 +83,9 @@ goes wrong in practice:
 - The check doesn't compare the text of views and routines, which each server version writes
   its own way. MySQL to MariaDB, or back, may show a difference where a number is only written
   otherwise.
-- Not yet: the app's pages for this, Docker and Podman beyond their published ports, stopped Herd
-  servers, SQLite, Redis and MongoDB.
+- Not yet: stopped Herd servers. The app's pages are [ADR 0099](0099-moving-databases-in-the-app.md),
+  containers [0108](0108-databases-in-containers.md), Redis, MongoDB and SQLite
+  [0113](0113-redis-mongodb-and-sqlite.md).
 
 ## Alternatives considered
 

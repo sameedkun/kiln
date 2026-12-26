@@ -8,14 +8,17 @@
 //! ```
 //!
 //! `MySQL` and `MariaDB` go into servers Kiln itself downloads and runs. It has no `PostgreSQL` for
-//! Linux: there the machine's own one stands in for Kiln's, its programs and a server of it.
+//! Linux: there the machine's own one stands in for Kiln's, its programs and a server of it. Nor has it
+//! a Redis or a `MongoDB`: a second container stands in for those, behind a [`Door`], and `MongoDB`'s
+//! programs come out of its image.
 
 #![cfg(target_os = "linux")]
 
 mod postgres;
 
+use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use postgres::Postgres;
@@ -51,6 +54,17 @@ struct Container {
 impl Container {
     /// `image` with `env`, its port `inside` on a free one of 127.0.0.1.
     fn start(name: &str, image: &str, env: &str, inside: u16) -> Self {
+        Self::start_with(name, image, Some(env), inside, &[])
+    }
+
+    /// The same with a command of its own.
+    fn start_with(
+        name: &str,
+        image: &str,
+        env: Option<&str>,
+        inside: u16,
+        command: &[&str],
+    ) -> Self {
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
             .local_addr()
@@ -72,9 +86,17 @@ impl Container {
             })
             .unwrap_or_else(|| panic!("{said}"));
         let publish = format!("127.0.0.1:{port}:{inside}");
-        docker(&[
-            "run", "-d", "--name", &name, "-e", env, "-p", &publish, &image,
-        ]);
+        let mut run = vec!["run", "-d", "--name", &name, "-p", &publish];
+        if let Some(env) = env {
+            run.extend(["-e", env]);
+            // MongoDB's image makes a user only when it is given both.
+            if env.starts_with("MONGO_") {
+                run.extend(["-e", "MONGO_INITDB_ROOT_USERNAME=root"]);
+            }
+        }
+        run.push(&image);
+        run.extend(command);
+        docker(&run);
         Self { name, port }
     }
 
@@ -162,18 +184,26 @@ impl Kiln {
             from.port, from.name
         );
         assert!(scan.contains(&line), "{line} in:\n{scan}");
+        // Redis has one user, without a name; the others' images call theirs what Kiln does.
+        let user: &[&str] = if kind == "mongodb" {
+            &["--user", "root"]
+        } else {
+            &[]
+        };
+        let port = from.port.to_string();
         let attach = |password| {
-            self.run(&[
+            let args = [
                 "service",
                 "attach",
                 kind,
                 "--port",
-                &from.port.to_string(),
+                &port,
                 "--name",
                 "theirs",
                 "--password",
                 password,
-            ])
+            ];
+            self.run(&[&args[..], user].concat())
         };
         let (ok, text) = attach("wrong");
         assert!(!ok && text.contains("couldn't log in"), "{text}");
@@ -301,6 +331,223 @@ fn a_mariadb_container_is_copied_into_kilns_mariadb() {
         &[],
         "mariadb-11.8",
     );
+}
+
+impl Kiln {
+    /// Records a server that is there as the service `ours` this `kiln` runs itself.
+    fn takes(&self, kind: &str, port: u16) {
+        // It makes its folders and state by itself first.
+        self.ok(&["service", "list"]);
+        let state = self.dir.path().join("state/kiln");
+        let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
+        store
+            .put_service(&kiln_state::ServiceRecord {
+                name: "ours".to_owned(),
+                kind: kind.to_owned(),
+                version: "test".to_owned(),
+                ports: [(kind.to_owned(), port)].into(),
+                enabled: true,
+                project: None,
+                data_root: None,
+            })
+            .unwrap();
+    }
+}
+
+/// Says to this test's own program which port to listen on, and which to pass on to.
+const DOOR: &str = "KILN_TEST_DOOR";
+
+/// Kiln takes a server for its own only when it runs from Kiln's folder, which a container's doesn't.
+/// So this test's own program does, and passes on what it is sent.
+struct Door {
+    child: Child,
+    port: u16,
+}
+
+impl Door {
+    fn open(kiln: &Kiln, kind: &str, to: &Container) -> Self {
+        let bin = kiln.dir.path().join("data/kiln/services/bin");
+        let bin = bin.join(kind).join("test");
+        std::fs::create_dir_all(&bin).unwrap();
+        let program = bin.join("door");
+        std::fs::copy(std::env::current_exe().unwrap(), &program).unwrap();
+        let free = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let child = Command::new(program)
+            .args(["--ignored", "--exact", "the_door_to_a_container"])
+            .env(DOOR, format!("{port} {}", to.port))
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .spawn()
+            .unwrap();
+        let door = Self { child, port };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while TcpStream::connect(("127.0.0.1", port)).is_err() {
+            assert!(Instant::now() < deadline, "the door never opened");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        door
+    }
+}
+
+impl Drop for Door {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+#[test]
+#[ignore = "a part of other tests: see `Door`"]
+fn the_door_to_a_container() {
+    let Ok(ports) = std::env::var(DOOR) else {
+        return;
+    };
+    let ports: Vec<u16> = ports.split(' ').map(|p| p.parse().unwrap()).collect();
+    for from in TcpListener::bind(("127.0.0.1", ports[0]))
+        .unwrap()
+        .incoming()
+    {
+        let from = from.unwrap();
+        let Ok(to) = TcpStream::connect(("127.0.0.1", ports[1])) else {
+            continue;
+        };
+        for (mut a, mut b) in [
+            (from.try_clone().unwrap(), to.try_clone().unwrap()),
+            (to, from),
+        ] {
+            std::thread::spawn(move || {
+                let _ = std::io::copy(&mut a, &mut b);
+                let _ = b.shutdown(std::net::Shutdown::Write);
+            });
+        }
+    }
+}
+
+/// Until a server in a container takes a login, through its port on this machine.
+fn wait_for(theirs: &Container, command: &[&str]) {
+    theirs.fill(command, "");
+}
+
+#[test]
+#[ignore = "needs Docker: see the top of this file"]
+fn a_redis_container_is_copied_key_by_key() {
+    let theirs = Container::start_with(
+        "redis",
+        "redis:7.2",
+        None,
+        6379,
+        &["redis-server", "--requirepass", PASSWORD],
+    );
+    let ours = Container::start_with("redis-ours", "redis:8.8", None, 6379, &[]);
+    let cli = ["redis-cli", "-a", PASSWORD, "--no-auth-warning"];
+    wait_for(&theirs, &[&cli[..], &["ping"]].concat());
+    theirs.fill(&cli, "SET name café\nRPUSH queues:default a b\nSET session x EX 5000\nHSET user name shop\nSELECT 1\nSET cache:a 1\n");
+    wait_for(&ours, &["redis-cli", "ping"]);
+
+    let kiln = Kiln::new();
+    let door = Door::open(&kiln, "redis", &ours);
+    kiln.takes("redis", door.port);
+    kiln.attach("redis", &theirs);
+    let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
+    assert!(
+        out.contains("database 0: copied and verified: 4 key(s)"),
+        "{out}"
+    );
+    assert!(
+        out.contains("database 1: copied and verified: 1 key(s)"),
+        "{out}"
+    );
+    let there = ours.ask(
+        &["redis-cli", "--raw"],
+        "GET name\nLRANGE queues:default 0 -1\nTTL plain\n",
+    );
+    assert_eq!(there.trim(), "café\na\nb\n-2");
+    let (ok, again) = kiln.run(&["migrate", "databases", "theirs", "ours", "--yes"]);
+    assert!(!ok && again.contains("won't mix"), "{again}");
+}
+
+#[test]
+#[ignore = "needs Docker: see the top of this file"]
+fn a_mongodb_container_is_copied_with_mongodbs_own_tools() {
+    let theirs = Container::start_with(
+        "mongo",
+        "mongo:7",
+        Some(&format!("MONGO_INITDB_ROOT_PASSWORD={PASSWORD}")),
+        27017,
+        &[],
+    );
+    let ours = Container::start_with("mongo-ours", "mongo:8", None, 27017, &[]);
+    // Not localhost: while it sets itself up, it only answers there.
+    let login = [
+        "mongosh",
+        "--quiet",
+        "--username",
+        "root",
+        "--password",
+        PASSWORD,
+    ];
+    theirs.fill(
+        &[&login[..], &["--eval", "db.adminCommand({ ping: 1 })"]].concat(),
+        "",
+    );
+    std::thread::sleep(Duration::from_secs(3));
+    let fill = "const shop = db.getSiblingDB('shop'); shop.users.insertMany([{ _id: 1, name: 'café', n: Long(5) }, { _id: 2 }]); shop.users.createIndex({ name: 1 }); shop.createView('named', 'users', [{ $match: { name: 'café' } }]); shop.createCollection('heat', { timeseries: { timeField: 't' } }); shop.heat.insertOne({ t: new Date(1e12), v: 1 });";
+    theirs.fill(&[&login[..], &["--eval", fill]].concat(), "");
+    ours.fill(
+        &[
+            "mongosh",
+            "--quiet",
+            "--eval",
+            "db.adminCommand({ ping: 1 })",
+        ],
+        "",
+    );
+
+    let kiln = Kiln::new();
+    // Kiln's folders for MongoDB's programs, with those of the image.
+    let bin = kiln.dir.path().join("data/kiln/services/bin");
+    for (program, folder) in [
+        ("mongosh", "mongodb/test/mongosh-2.14.1-win32-x64/bin"),
+        (
+            "mongodump",
+            "mongodb-tools/mongodb-database-tools-windows-x86_64-100.20.1/bin",
+        ),
+        (
+            "mongorestore",
+            "mongodb-tools/mongodb-database-tools-windows-x86_64-100.20.1/bin",
+        ),
+    ] {
+        let folder = bin.join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        // The shell's file ends in .exe wherever it is looked for: Kiln has it for Windows only.
+        let name = if program == "mongosh" {
+            "mongosh.exe"
+        } else {
+            program
+        };
+        let from = format!("{}:/usr/bin/{program}", ours.name);
+        docker(&["cp", "-L", &from, folder.join(name).to_str().unwrap()]);
+    }
+    std::fs::create_dir_all(bin.join("mongodb/test/bin")).unwrap();
+    std::fs::write(bin.join("mongodb/test/bin/kiln-mongod"), "").unwrap();
+    let door = Door::open(&kiln, "mongodb", &ours);
+    kiln.takes("mongodb", door.port);
+    kiln.attach("mongodb", &theirs);
+    let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
+    assert!(
+        out.contains("shop: copied and verified: 3 collection(s), 3 document(s)"),
+        "{out}"
+    );
+    let read = "const shop = db.getSiblingDB('shop'); print(shop.users.getIndexes().length, EJSON.stringify(shop.named.findOne(), { relaxed: false }))";
+    let there = ours.ask(&["mongosh", "--quiet", "--eval", read], "");
+    assert!(
+        there.contains("2 ") && there.contains("\"$numberLong\":\"5\""),
+        "{there}"
+    );
+    let (ok, again) = kiln.run(&["migrate", "databases", "theirs", "ours", "--yes"]);
+    assert!(!ok && again.contains("won't replace"), "{again}");
 }
 
 /// The newest `PostgreSQL` this machine has, whole, and its major version.

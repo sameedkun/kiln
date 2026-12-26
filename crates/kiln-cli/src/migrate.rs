@@ -92,21 +92,29 @@ fn mark_of(
 }
 
 /// Refuses a copy from a server to itself under two names (I-181): Kiln would write into the
-/// one it promised to leave alone, and find it "the same".
-fn apart(source: &Side, dest: &Side) -> Result<(), String> {
-    let identity = |side: &Side| {
-        side.endpoint().identity().map_err(|e| {
-            format!(
-                "Kiln can't tell which server {} is, so nothing is copied: {e}",
-                side.name()
-            )
-        })
+/// one it promised to leave alone, and find it "the same". Each comes with its name and what it
+/// answered when asked which server it is.
+fn apart(
+    source: (&str, Result<String, String>),
+    dest: (&str, Result<String, String>),
+) -> Result<(), String> {
+    let identity = |(name, answer): (&str, Result<String, String>)| {
+        answer
+            .and_then(|a| {
+                if a.is_empty() {
+                    Err("it didn't say which server it is".to_owned())
+                } else {
+                    Ok(a)
+                }
+            })
+            .map_err(|e| {
+                format!("Kiln can't tell which server {name} is, so nothing is copied: {e}")
+            })
     };
+    let (from, to) = (source.0, dest.0);
     if identity(source)? == identity(dest)? {
         return Err(format!(
-            "{} and {} are the same server under two names: nothing to copy",
-            source.name(),
-            dest.name()
+            "{from} and {to} are the same server under two names: nothing to copy"
         ));
     }
     Ok(())
@@ -115,7 +123,8 @@ fn apart(source: &Side, dest: &Side) -> Result<(), String> {
 /// The file that says Kiln started making a database as a copy and hasn't finished. It is
 /// locked for as long as that `kiln` runs, so another one can tell "being copied" from "left
 /// behind". It holds the database's mark: one of that name made since is someone else's (I-184).
-struct Note {
+/// Redis's and `MongoDB`'s have none, and are told by what is in them (ADR 0113).
+pub(crate) struct Note {
     path: PathBuf,
     /// Held for its lock, which also keeps it from being read by its path meanwhile.
     file: File,
@@ -124,13 +133,13 @@ struct Note {
 }
 
 impl Note {
-    fn path(dir: &Path, to: &str, database: &str) -> PathBuf {
+    pub(crate) fn path(dir: &Path, to: &str, database: &str) -> PathBuf {
         dir.join(format!("{to}--{}.unfinished", database.to_lowercase()))
     }
 
     /// # Errors
     /// Another `kiln` is copying into this database now.
-    fn take(dir: &Path, to: &str, database: &str) -> Result<Self, String> {
+    pub(crate) fn take(dir: &Path, to: &str, database: &str) -> Result<Self, String> {
         let path = Self::path(dir, to, database);
         let mut file = File::options()
             .read(true)
@@ -183,8 +192,21 @@ impl Note {
         }
     }
 
+    /// Whether a copy into `database` was begun and not finished, for the kinds whose databases have
+    /// no mark: what is in it then says whether it still is Kiln's.
+    ///
+    /// # Errors
+    /// Another `kiln` is copying into it now.
+    pub(crate) fn begun(dir: &Path, to: &str, database: &str) -> Result<bool, String> {
+        match Self::read(&Self::path(dir, to, database)) {
+            Noted::Nothing => Ok(false),
+            Noted::Of(_) | Noted::Unclear => Ok(true),
+            Noted::Running => Err(format!("another copy into {database} on {to} is running")),
+        }
+    }
+
     /// The database is whole, or gone: nothing is left unfinished.
-    fn done(self) {
+    pub(crate) fn done(self) {
         let _ = self.file.unlock();
         drop(self.file);
         let _ = std::fs::remove_file(&self.path);
@@ -247,6 +269,12 @@ pub(crate) fn unfinished(
     }
 }
 
+/// [`unfinished`], for the kinds whose databases have no mark: there is a note, and the copy looks at
+/// what is there before it goes on.
+pub(crate) fn noted_unfinished(to: &str, database: &str) -> bool {
+    folder().is_ok_and(|dir| Note::read(&Note::path(&dir, to, database)) != Noted::Nothing)
+}
+
 /// The names `--as` gives the copies: `--as <name>` for the one database named, or
 /// `--as <database>=<name>`, as often as needed.
 fn renames(names: &[String], given: &[String]) -> Result<BTreeMap<String, String>, String> {
@@ -274,17 +302,46 @@ fn renames(names: &[String], given: &[String]) -> Result<BTreeMap<String, String
     Ok(all)
 }
 
+/// How much is in a database, in what its kind of server keeps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum What {
+    Tables(usize),
+    /// Redis.
+    Keys(u64),
+    /// `MongoDB`.
+    Collections(usize),
+}
+
+impl What {
+    fn words(self) -> String {
+        match self {
+            Self::Tables(n) => format!("{n} table(s)"),
+            Self::Keys(n) => format!("{n} key(s)"),
+            Self::Collections(n) => format!("{n} collection(s)"),
+        }
+    }
+}
+
 /// One database to copy, and what was found out about it.
-struct Item {
-    database: Database,
-    defaults: Defaults,
+pub(crate) struct Item {
+    pub database: Database,
+    pub defaults: Defaults,
+    pub what: What,
     /// Its name on the destination.
-    to: String,
-    target: Target,
-    fit: Fit,
+    pub to: String,
+    pub target: Target,
+    pub fit: Fit,
 }
 
 impl Item {
+    /// Its name as people read it: a number alone says too little.
+    fn called(&self) -> String {
+        match self.what {
+            What::Tables(_) | What::Collections(_) => self.database.name.clone(),
+            What::Keys(_) => format!("database {}", self.database.name),
+        }
+    }
+
     /// Where its copy is, for the app: `waiting`, `reading`, `loading`, `checking`, then what
     /// [`say_outcome`] reports.
     fn reached(&self, state: &str) {
@@ -297,7 +354,7 @@ impl Item {
     }
 
     /// A step of its copy begins: the state for the app's row, the words for its log.
-    fn begins(&self, state: &str, words: &str) {
+    pub(crate) fn begins(&self, state: &str, words: &str) {
         self.reached(state);
         crate::out::step(words);
     }
@@ -311,7 +368,7 @@ impl Item {
         } else {
             "ready"
         };
-        json!({
+        let mut plan = json!({
             "database": self.database.name,
             "to": self.to,
             "bytes": self.database.bytes,
@@ -319,7 +376,16 @@ impl Item {
             "state": state,
             "why": self.fit.blockers,
             "notes": self.fit.notes,
-        })
+        });
+        match self.what {
+            What::Tables(_) => {}
+            What::Keys(n) => plan["keys"] = n.into(),
+            What::Collections(n) => {
+                plan["tables"] = 0.into();
+                plan["collections"] = n.into();
+            }
+        }
+        plan
     }
 
     /// The report of one that can't be copied.
@@ -334,11 +400,146 @@ impl Item {
 }
 
 /// How a copy ended.
-enum Outcome {
-    Verified(Contents),
-    /// Loaded without an error, but not the same when compared.
-    Different(Vec<String>, PathBuf),
+pub(crate) enum Outcome {
+    /// What is the same on both sides, and how many of each: tables and rows.
+    Verified(Vec<(&'static str, u64)>),
+    /// Loaded without an error, but not the same when compared; the file it came from, if there
+    /// was one.
+    Different(Vec<String>, Option<PathBuf>),
     Failed(String),
+}
+
+/// The two servers of a copy, and how it is done between them.
+enum Pair {
+    /// Through a dump that the source's own tool writes.
+    Sql(Box<(Side, Side)>, Server),
+    /// Key by key.
+    Redis(Box<(crate::migrate_redis::Server, crate::migrate_redis::Server)>),
+    /// Through a dump in a folder, by `MongoDB`'s own tools.
+    Mongo(Box<(crate::migrate_mongo::Server, crate::migrate_mongo::Server)>),
+}
+
+/// The two servers as people read them, and what is known of the pair.
+struct Between {
+    source: String,
+    destination: String,
+    fit: Fit,
+}
+
+impl Pair {
+    /// # Errors
+    /// One doesn't answer, or nothing can go from one to the other.
+    fn open(from: &str, to: &str) -> Result<(Self, Between), String> {
+        let (mut source, dest) = (Side::open(from)?, Side::open(to)?);
+        let kinds = (source.record.kind.as_str(), dest.record.kind.as_str());
+        if kinds == ("redis", "redis") {
+            use crate::migrate_redis::{name_of, open};
+            let mut theirs = open(&source.record, &source.dirs)?;
+            let ours = open(&dest.record, &dest.dirs)?;
+            apart((from, Ok(theirs.run.clone())), (to, Ok(ours.run.clone())))?;
+            let mut fit = Fit::default();
+            let functions = theirs.functions();
+            if functions > 0 {
+                fit.notes.push(format!(
+                    "its {functions} function librar(ies) belong to the server and aren't copied"
+                ));
+            }
+            let between = Between {
+                source: name_of(&theirs),
+                destination: name_of(&ours),
+                fit,
+            };
+            return Ok((Self::Redis(Box::new((theirs, ours))), between));
+        }
+        if kinds == ("mongodb", "mongodb") {
+            use crate::migrate_mongo::{fit, open};
+            let theirs = open(&source.record, &source.dirs)?;
+            let ours = open(&dest.record, &dest.dirs)?;
+            apart(
+                (from, Ok(theirs.has.run.clone())),
+                (to, Ok(ours.has.run.clone())),
+            )?;
+            let between = Between {
+                source: theirs.is(),
+                destination: ours.is(),
+                fit: fit(&theirs, &ours)?,
+            };
+            return Ok((Self::Mongo(Box::new((theirs, ours))), between));
+        }
+        let not_sql = |kind| matches!(kind, "redis" | "mongodb");
+        if not_sql(kinds.0) || not_sql(kinds.1) {
+            return Err(format!(
+                "{} and {} don't read each other's databases",
+                source.provider.display_name(),
+                dest.provider.display_name()
+            ));
+        }
+        let (source_is, dest_is) = (source.server()?, dest.server()?);
+        apart(
+            (from, source.endpoint().identity()),
+            (to, dest.endpoint().identity()),
+        )?;
+        let fit = plan::servers(&source_is, &dest_is);
+        if let Some(why) = fit.blockers.first() {
+            return Err(why.clone());
+        }
+        if source.record.kind == "postgres" {
+            // pg_dump reads its own version and older ones, and its file loads into its own
+            // version: the destination's fits both.
+            source.dirs.bin.clone_from(&dest.dirs.bin);
+        }
+        let between = Between {
+            source: source_is.name(),
+            destination: dest_is.name(),
+            fit,
+        };
+        Ok((Self::Sql(Box::new((source, dest)), dest_is), between))
+    }
+
+    fn plan(
+        &mut self,
+        servers: (&str, &str),
+        names: &[String],
+        rename: &BTreeMap<String, String>,
+        dir: &Path,
+    ) -> Result<Vec<Item>, String> {
+        match self {
+            Self::Sql(sides, dest_is) => {
+                plan_items(&sides.0, &sides.1, dest_is, names, rename, dir)
+            }
+            Self::Redis(all) => {
+                let (source, dest) = &mut **all;
+                crate::migrate_redis::plan((source, dest), servers, names, rename, dir)
+            }
+            Self::Mongo(two) => crate::migrate_mongo::plan((&two.0, &two.1), names, rename, dir),
+        }
+    }
+
+    /// Copies one database: how it ended, and what is worth knowing of the copy. Redis changes
+    /// nothing on the way that would have to be said.
+    fn copy(
+        &mut self,
+        item: &Item,
+        (dir, to): (&Path, &str),
+        keep_dump: bool,
+    ) -> (Outcome, Vec<String>) {
+        let mut notes = Vec::new();
+        let ended = match self {
+            Self::Sql(sides, _) => return copy(&sides.0, &sides.1, item, dir, keep_dump),
+            Self::Redis(all) => {
+                let (source, dest) = &mut **all;
+                crate::migrate_redis::copy((source, dest), item, (to, dir))
+            }
+            Self::Mongo(two) => {
+                let ended = crate::migrate_mongo::copy(&two.0, &two.1, item, dir, keep_dump);
+                if ended.is_ok() {
+                    notes.push(crate::migrate_mongo::unwatched(&two.0));
+                }
+                ended
+            }
+        };
+        (ended.unwrap_or_else(Outcome::Failed), notes)
+    }
 }
 
 /// `kiln migrate databases <from> <to> [database…] [--as [database=]<name>]`.
@@ -355,33 +556,22 @@ pub fn databases(
     }
     crate::external::refuse(to, "copy databases into")?;
     let rename = renames(names, rename)?;
-    let (mut source, dest) = (Side::open(from)?, Side::open(to)?);
-    let (source_is, dest_is) = (source.server()?, dest.server()?);
-    apart(&source, &dest)?;
-    let pair = plan::servers(&source_is, &dest_is);
-    if let Some(why) = pair.blockers.first() {
-        return Err(why.clone());
-    }
-    if source.record.kind == "postgres" {
-        // pg_dump reads its own version and older ones, and its file loads into its own version:
-        // the destination's fits both.
-        source.dirs.bin.clone_from(&dest.dirs.bin);
-    }
+    let (mut pair, between) = Pair::open(from, to)?;
 
     let dir = folder()?;
-    let items = plan_items(&source, &dest, &dest_is, names, &rename, &dir)?;
+    let items = pair.plan((from, to), names, &rename, &dir)?;
     if items.is_empty() {
         say!("{from} has no databases to copy.");
         return Ok(());
     }
-    show_plan(&source, &source_is, &dest, &dest_is, &items, &pair);
+    show_plan(from, to, &between, &items);
     // The plan is the answer when it stops here: at the question, or with nothing to copy.
     crate::out::data(json!({
         "from": from,
         "to": to,
-        "source": source_is.name(),
-        "destination": dest_is.name(),
-        "notes": pair.notes,
+        "source": between.source,
+        "destination": between.destination,
+        "notes": between.fit.notes,
         "databases": items.iter().map(Item::plan).collect::<Vec<_>>(),
     }));
     let (ready, blocked): (Vec<Item>, Vec<Item>) =
@@ -390,7 +580,7 @@ pub fn databases(
         return Err("none of them can be copied as it is".into());
     }
     let question = match ready.as_slice() {
-        [one] => format!("Copy {} into {to}?", one.database.name),
+        [one] => format!("Copy {} into {to}?", one.called()),
         many => format!("Copy these {} databases into {to}?", many.len()),
     };
     if !yes && !crate::apply::confirm(&question) {
@@ -399,7 +589,9 @@ pub fn databases(
     }
 
     crate::stop::listen();
-    let users = crate::service::database_users(&source.record);
+    let users = crate::service::record_of(&crate::web::open_store()?, from)
+        .map(|record| crate::service::database_users(&record))
+        .unwrap_or_default();
     let mut report = Vec::new();
     let mut unwell = 0;
     for item in &ready {
@@ -416,12 +608,12 @@ pub fn databases(
             report.push(left);
             continue;
         }
-        let (outcome, notes) = copy(&source, &dest, item, &dir, keep_dumps);
+        let (outcome, notes) = pair.copy(item, (&dir, to), keep_dumps);
         if !matches!(outcome, Outcome::Verified(_)) {
             unwell += 1;
         }
         let sites = users.get(&item.database.name).cloned().unwrap_or_default();
-        let mut ended = say_outcome(item, to, &outcome, &sites);
+        let mut ended = say_outcome(item, (from, to), &outcome, &sites);
         for note in &notes {
             say!("  Note: {note}.");
         }
@@ -448,6 +640,19 @@ pub fn databases(
     }
     say!("{from} is as it was: Kiln only read from it.");
     Ok(())
+}
+
+/// Why a copy can't have a name that `dest` has a database of, by the note there is of one.
+fn why_taken(noted: &Noted, dest: &str, to: &str) -> String {
+    match noted {
+        Noted::Running => format!("another copy into {to} on {dest} is running"),
+        Noted::Nothing => format!(
+            "{dest} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first"
+        ),
+        Noted::Of(_) | Noted::Unclear => format!(
+            "{dest} already has a database called {to}. A copy of that name was once cut off, but Kiln can't tell that this is it, so it won't replace it: copy it under another name (--as), or `kiln db drop {dest} {to}` if you don't need it"
+        ),
+    }
 }
 
 /// What is known of each database before anything is made.
@@ -496,6 +701,7 @@ fn plan_items(
                         ..Database::default()
                     },
                     defaults: Defaults::default(),
+                    what: What::Tables(0),
                     to,
                     target: Target::Free,
                     fit: Fit {
@@ -532,26 +738,14 @@ fn plan_items(
             fit.blockers
                 .push(format!("{e}, and copy it under another name (--as)"));
         } else if target == Target::Taken {
-            fit.blockers.push(if noted == Noted::Running {
-                format!("another copy into {to} on {} is running", dest.name())
-            } else if noted != Noted::Nothing {
-                format!(
-                    "{} already has a database called {to}. A copy of that name was once cut off, but Kiln can't tell that this is it, so it won't replace it: copy it under another name (--as), or `kiln db drop {} {to}` if you don't need it",
-                    dest.name(),
-                    dest.name()
-                )
-            } else {
-                format!(
-                    "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",
-                    dest.name()
-                )
-            });
+            fit.blockers.push(why_taken(&noted, dest.name(), &to));
         } else if fit.blockers.is_empty() && !given.insert(to.to_lowercase()) {
             fit.blockers.push(format!(
                 "another of these databases is to be called {to} too: copy it under another name (--as)"
             ));
         }
         items.push(Item {
+            what: What::Tables(database.tables.len()),
             database,
             defaults,
             to,
@@ -562,27 +756,16 @@ fn plan_items(
     Ok(items)
 }
 
-fn show_plan(
-    source: &Side,
-    source_is: &Server,
-    dest: &Side,
-    dest_is: &Server,
-    items: &[Item],
-    pair: &Fit,
-) {
+fn show_plan(from: &str, to: &str, between: &Between, items: &[Item]) {
     let after = |i: &Item| {
         if let Some(why) = i.fit.blockers.first() {
             return format!("not copied: {why}");
         }
-        let mut text = format!(
-            "{}, {} table(s)",
-            mb(i.database.bytes),
-            i.database.tables.len()
-        );
+        let mut text = format!("{}, {}", mb(i.database.bytes), i.what.words());
         if i.to != i.database.name {
             text = format!("{text}, as {}", i.to);
         }
-        if i.target == Target::Unfinished {
+        if i.target == Target::Unfinished && !matches!(i.what, What::Keys(_)) {
             text.push_str("; replaces Kiln's own copy that never finished");
         }
         for note in &i.fit.notes {
@@ -591,11 +774,8 @@ fn show_plan(
         text
     };
     let summary = format!(
-        "Copy databases from {} ({}, left as it is) into {} ({}):",
-        source.name(),
-        source_is.name(),
-        dest.name(),
-        dest_is.name()
+        "Copy databases from {from} ({}, left as it is) into {to} ({}):",
+        between.source, between.destination
     );
     if crate::out::json() {
         crate::out::preview(&kiln_ops::Preview {
@@ -612,10 +792,10 @@ fn show_plan(
     } else {
         say!("{summary}");
         for i in items {
-            say!("  {}: {}", i.database.name, after(i));
+            say!("  {}: {}", i.called(), after(i));
         }
     }
-    for note in &pair.notes {
+    for note in &between.fit.notes {
         say!("Note: {note}.");
     }
 }
@@ -707,6 +887,8 @@ fn copy_through(
     // Again now: one written since the plan is in the dump too.
     let rounding = said_rounded(&item.database.rounded, from.rounded(name));
 
+    // Those of the dump: the source can have got another one since the plan.
+    let known = tables_of(loaded.tables.keys());
     let mut note = Note::take(dir, dest.name(), &item.to)?;
     if item.target == Target::Unfinished {
         note = clear_unfinished(dest, &item.to, note)?;
@@ -716,7 +898,7 @@ fn copy_through(
         Ok(true) => {
             let begun = note.made(dest.mark(&item.to));
             if let Err(e) = begun.and_then(|()| to.set_defaults(&item.to, &item.defaults)) {
-                return Err(undo(dest, &item.to, note, &e));
+                return Err(undo(dest, (&item.to, &known), note, &e));
             }
         }
         Ok(false) => {
@@ -763,9 +945,9 @@ fn copy_through(
         Ok(changes) => changes,
         // What broke off is the stop's doing, whichever program said it first.
         Err(_) if crate::stop::asked() => {
-            return Err(undo(dest, &item.to, note, crate::stop::WHY));
+            return Err(undo(dest, (&item.to, &known), note, crate::stop::WHY));
         }
-        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+        Err(e) => return Err(undo(dest, (&item.to, &known), note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
@@ -855,9 +1037,12 @@ fn compare(
                 differences.insert(0, format!("{what}{rest}"));
             }
             if differences.is_empty() {
-                Outcome::Verified(copied)
+                Outcome::Verified(vec![
+                    ("tables", copied.tables.len() as u64),
+                    ("rows", copied.rows()),
+                ])
             } else {
-                Outcome::Different(differences, file.to_owned())
+                Outcome::Different(differences, Some(file.to_owned()))
             }
         }
         Err(_) if crate::stop::asked() => Outcome::Different(
@@ -865,11 +1050,11 @@ fn compare(
                 "it wasn't compared with the original: {}",
                 crate::stop::WHY
             )],
-            file.to_owned(),
+            Some(file.to_owned()),
         ),
         Err(e) => Outcome::Different(
             vec![format!("Kiln couldn't read the copy back: {e}")],
-            file.to_owned(),
+            Some(file.to_owned()),
         ),
     }
 }
@@ -880,9 +1065,36 @@ fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", dest.provider.display_name()))?
 }
 
+/// Tables' names to compare: a dump of `PostgreSQL`'s has them in quotes where they need some, its
+/// list doesn't, and servers here change capitals.
+fn tables_of<'a>(names: impl IntoIterator<Item = &'a String>) -> BTreeSet<String> {
+    let bare = |n: &String| n.replace(['"', '`'], "").to_lowercase();
+    names.into_iter().map(bare).collect()
+}
+
+/// Why a copy that failed isn't taken away, by whether it has tables the original doesn't: only when
+/// it is known to have none may it go.
+fn why_kept(others: Result<bool, String>, dest: &str, database: &str) -> Option<String> {
+    match others {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
+            "Something else made tables in {database} on {dest} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a snapshot of it, and makes it anew."
+        )),
+        Err(e) => Some(format!(
+            "An unfinished {database} is left on {dest}: Kiln couldn't tell what is in it now, so it removed nothing: {e}. Copying it again replaces it."
+        )),
+    }
+}
+
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
-/// can't, the note stays, and the next try replaces it.
-fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
+/// can't, the note stays, and the next try replaces it. So does one that isn't what Kiln made any
+/// more, that has a table the original doesn't have, or of which neither can be told.
+fn undo(
+    dest: &Side,
+    (database, known): (&str, &BTreeSet<String>),
+    note: Note,
+    error: &str,
+) -> String {
     let now = dest.mark(database);
     if note.mark.is_some() && note.mark != now {
         return if now.is_some() {
@@ -899,6 +1111,13 @@ fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
             )
         };
     }
+    let others = dest
+        .endpoint()
+        .database(database)
+        .map(|(found, _)| !tables_of(&found.tables).is_subset(known));
+    if let Some(why) = why_kept(others, dest.name(), database) {
+        return format!("{error}\n{why}");
+    }
     match drop_copy(dest, database) {
         Ok(()) => {
             note.done();
@@ -911,28 +1130,60 @@ fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
     }
 }
 
+/// The command that points a site at the copy.
+fn switch(item: &Item, to: &str) -> String {
+    let same = item.to == item.database.name;
+    match item.what {
+        _ if same => format!("`kiln env use {to}`"),
+        What::Tables(_) => format!("`kiln env use {to} --database {}`", item.to),
+        What::Collections(_) => format!(
+            "`kiln env use {to}`, and {} for its database's name,",
+            item.to
+        ),
+        What::Keys(_) => format!(
+            "`kiln env use {to}`, and {} instead of {} for its REDIS_DB or REDIS_CACHE_DB,",
+            item.to, item.database.name
+        ),
+    }
+}
+
 /// Says how a database's copy ended, and returns it for the report.
-fn say_outcome(item: &Item, to: &str, outcome: &Outcome, sites: &[String]) -> Value {
-    let name = &item.database.name;
-    let mut report = json!({"database": name, "to": item.to, "sites": sites});
+fn say_outcome(
+    item: &Item,
+    (from, to): (&str, &str),
+    outcome: &Outcome,
+    sites: &[String],
+) -> Value {
+    let name = item.called();
+    let mut report = json!({"database": item.database.name, "to": item.to, "sites": sites});
     match outcome {
         Outcome::Verified(found) => {
+            // Keys whose time was up are no part of what is the same.
+            let same: Vec<String> = found
+                .iter()
+                .filter(|(what, _)| *what != "expired")
+                .map(|(what, n)| format!("{n} {}(s)", what.trim_end_matches('s')))
+                .collect();
             say!(
-                "{name}: copied and verified: {} table(s), {} row(s), the same on both sides.",
-                found.tables.len(),
-                found.rows()
+                "{name}: copied and verified: {}, the same on both sides.",
+                same.join(", ")
             );
             report["state"] = "verified".into();
-            report["tables"] = found.tables.len().into();
-            report["rows"] = found.rows().into();
+            for (what, n) in found {
+                report[*what] = (*n).into();
+                if *what == "expired" && *n > 0 {
+                    say!("  {n} more expired meanwhile, as they would have in {from}.");
+                }
+            }
             for site in sites {
-                let database = if item.to == item.database.name {
-                    String::new()
-                } else {
-                    format!(" with --database {}", item.to)
+                // Its .env has one address for every number it uses: this one alone isn't enough.
+                let when = match item.what {
+                    What::Keys(_) => "once every database it uses there is copied, ",
+                    _ => "",
                 };
                 say!(
-                    "  {site} still uses the original: `kiln env use {to}`{database} in its folder switches it."
+                    "  {site} still uses the original: {when}{} in its folder switches it.",
+                    switch(item, to)
                 );
             }
         }
@@ -944,11 +1195,14 @@ fn say_outcome(item: &Item, to: &str, outcome: &Outcome, sites: &[String]) -> Va
             if differences.len() > 10 {
                 say!("  … and {} more", differences.len() - 10);
             }
-            say!(
-                "  The copy is kept as {} on {to}, and what was loaded into it as {}.",
-                item.to,
-                dump.display()
-            );
+            match dump {
+                Some(dump) => say!(
+                    "  The copy is kept as {} on {to}, and what was loaded into it as {}.",
+                    item.to,
+                    dump.display()
+                ),
+                None => say!("  The copy is kept as {} on {to}.", item.to),
+            }
             report["state"] = "copied".into();
             report["differences"] = json!(differences);
             report["dump"] = json!(dump);
@@ -962,7 +1216,7 @@ fn say_outcome(item: &Item, to: &str, outcome: &Outcome, sites: &[String]) -> Va
     report
 }
 
-fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
+pub(crate) fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> {
     let mut command = Command::new(&launch.program);
     command
         .args(&launch.args)
@@ -982,7 +1236,7 @@ fn start(launch: &Launch, stdin: Stdio, stdout: Stdio) -> Result<Child, String> 
 }
 
 /// Reads a program's errors as it runs, so that a full pipe never stops it.
-fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
+pub(crate) fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
     let stderr = child.stderr.take();
     std::thread::spawn(move || {
         let mut bytes = Vec::new();
@@ -994,7 +1248,7 @@ fn errors_of(child: &mut Child) -> std::thread::JoinHandle<String> {
 }
 
 /// Waits for the program to end well; its last errors otherwise.
-fn ended(
+pub(crate) fn ended(
     mut child: Child,
     launch: &Launch,
     errors: std::thread::JoinHandle<String>,
@@ -1137,7 +1391,7 @@ struct Found {
     attached: Option<String>,
 }
 
-/// Which kind of database server a program is, from its file name.
+/// Which kind of database server a program is, from its file name. Kiln's own have other names.
 fn kind_of_program(image: &Path) -> Option<&'static str> {
     match image
         .file_stem()?
@@ -1148,6 +1402,9 @@ fn kind_of_program(image: &Path) -> Option<&'static str> {
         "mysqld" => Some("mysql"),
         "mariadbd" => Some("mariadb"),
         "postgres" => Some("postgres"),
+        // Memurai is Redis for Windows by another name.
+        "redis-server" | "valkey-server" | "memurai" => Some("redis"),
+        "mongod" => Some("mongodb"),
         _ => None,
     }
 }
@@ -1161,6 +1418,18 @@ fn greeting(bytes: &[u8]) -> Option<String> {
     version
         .starts_with(|c: char| c.is_ascii_digit())
         .then(|| version.strip_prefix("5.5.5-").unwrap_or(version).to_owned())
+}
+
+/// Which version a server says it is before anyone logs in.
+fn version_on(kind: Option<&str>, port: u16) -> Option<String> {
+    match kind {
+        Some("postgres" | "mongodb") => None,
+        // It answers this to anyone too, unless it wants a password.
+        Some("redis") => kiln_services::redis_copy::Server::open(port, "", "")
+            .ok()
+            .map(|s| s.version),
+        _ => greeting_on(port),
+    }
 }
 
 fn greeting_on(port: u16) -> Option<String> {
@@ -1233,14 +1502,28 @@ fn list_containers(exe: &Path) -> Option<String> {
     text.join().ok()
 }
 
-/// The ports something on this PC listens on, for programs on it.
-fn listening() -> BTreeSet<u16> {
-    crate::coexist::Listeners::now()
+/// The ports programs on this PC reach something at that isn't one of Kiln's servers: Docker can
+/// publish one that Kiln's has on 127.0.0.1, and Kiln's is reached (I-181).
+fn listening() -> Result<BTreeSet<u16>, String> {
+    let listeners = crate::coexist::Listeners::now();
+    let mut all: BTreeSet<u16> = listeners
         .all()
         .iter()
         .filter(|(addr, _)| addr.ip().is_loopback() || addr.ip().is_unspecified())
         .map(|(addr, _)| addr.port())
-        .collect()
+        .collect();
+    let services = crate::web::open_store()?.services();
+    for record in services.map_err(|e| e.to_string())? {
+        let is_there = || {
+            let provider = crate::service::provider_of(&record.kind).ok()?;
+            let dirs = crate::service::dirs_of(&record).ok()?;
+            crate::dump::on_its_port(&record, provider, &dirs).ok()
+        };
+        if record.enabled && is_there().is_some() {
+            all.retain(|port| !record.ports.values().any(|p| p == port));
+        }
+    }
+    Ok(all)
 }
 
 /// `docker` may talk to an engine on another PC, whose ports aren't this one's: a login sent there
@@ -1268,30 +1551,20 @@ fn name_containers(
             // A server of its own on the port isn't the container's.
             if there.image.as_deref().and_then(kind_of_program).is_none() {
                 there.program = program;
-                there.kind = there.kind.or(Some(kind_of(c.engine)));
+                there.kind = there.kind.or(Some(c.engine.kind()));
             }
             continue;
         }
         found.push(Found {
-            kind: Some(kind_of(c.engine)),
+            kind: Some(c.engine.kind()),
             port,
-            version: (c.engine != Engine::Postgres)
-                .then(|| greeting_on(port))
-                .flatten(),
+            version: version_on(Some(c.engine.kind()), port),
             program,
             image: None,
             attached: attached_as(port),
         });
     }
     found.sort_by_key(|f| f.port);
-}
-
-fn kind_of(engine: Engine) -> &'static str {
-    match engine {
-        Engine::Mysql => "mysql",
-        Engine::Mariadb => "mariadb",
-        Engine::Postgres => "postgres",
-    }
 }
 
 /// The database servers listening on this PC, other than Kiln's.
@@ -1315,32 +1588,44 @@ fn servers(
         {
             continue;
         }
-        let holder = crate::coexist::holder(*pid);
+        // Another program may have the port on another address: what Kiln would read is what it
+        // reaches (I-181), and its own servers have names that aren't in the list.
+        let holder = listeners
+            .holder(port)
+            .unwrap_or_else(|| crate::coexist::holder(*pid));
         let kind = holder.image.as_deref().and_then(kind_of_program);
         // Docker and WSL answer for what runs inside them: only the usual ports say what that is.
-        let relayed = kiln_coexist::service_port(port)
-            .filter(|p| p.port == 3306 || p.port == 5432)
-            .is_some_and(|_| {
-                holder.image.as_deref().is_some_and(|i| {
-                    let name = i.to_string_lossy().to_ascii_lowercase();
-                    name.contains("docker") || name.contains("wslrelay")
-                })
+        let usual = match port {
+            3306 => Some("mysql"),
+            5432 => Some("postgres"),
+            6379 => Some("redis"),
+            27017 => Some("mongodb"),
+            _ => None,
+        };
+        let relayed = usual.is_some()
+            && holder.image.as_deref().is_some_and(|i| {
+                let name = i.to_string_lossy().to_ascii_lowercase();
+                name.contains("docker") || name.contains("wslrelay")
             });
         if kind.is_none() && !relayed {
             continue;
         }
-        let version = (kind != Some("postgres"))
-            .then(|| greeting_on(port))
-            .flatten();
+        let version = version_on(kind.or(usual), port);
         // MySQL's other ports (its X protocol, its admin port) don't greet that way.
         if matches!(kind, Some("mysql" | "mariadb")) && version.is_none() && port != 3306 {
             continue;
         }
-        let kind = match &version {
-            Some(v) if v.to_ascii_lowercase().contains("mariadb") => Some("mariadb"),
-            Some(_) => Some("mysql"),
-            None if port == 5432 => Some("postgres"),
-            None => kind,
+        let kind = match (kind.or(usual), &version) {
+            (Some("mysql" | "mariadb"), Some(v)) => {
+                if v.to_ascii_lowercase().contains("mariadb") {
+                    Some("mariadb")
+                } else {
+                    Some("mysql")
+                }
+            }
+            // Docker on MySQL's port, which didn't greet: which of the two it is isn't known.
+            (Some("mysql"), None) => kind,
+            (kind, _) => kind,
         };
         found.push(Found {
             kind,
@@ -1377,7 +1662,7 @@ fn containers_json(
             json!({
                 "name": c.name,
                 "in": whose,
-                "kind": kind_of(c.engine),
+                "kind": c.engine.kind(),
                 "image": c.image,
                 "running": c.running,
                 "paused": c.paused,
@@ -1403,7 +1688,9 @@ fn say_unreachable(containers: &[(&'static str, kiln_migrate::containers::Contai
                 c.name
             );
         } else if c.port.is_none() {
-            say!("  {what} can't be reached from this PC: publish its port here to copy from it");
+            say!(
+                "  {what} can't be reached from this PC: publish it here, on a port nothing else has, to copy from it"
+            );
         }
     }
 }
@@ -1422,15 +1709,28 @@ fn say_installed(tools: &[(kiln_coexist::Tool, PathBuf)]) {
     }
 }
 
+/// The PC's own services of a kind Kiln copies from that aren't running.
+fn stopped_services() -> Vec<kiln_coexist::SystemService> {
+    let kinds = [
+        "MySQL",
+        "MariaDB",
+        "PostgreSQL",
+        "Redis",
+        "Memurai",
+        "MongoDB",
+    ];
+    crate::coexist::system_services()
+        .into_iter()
+        .filter(|s| !s.running && kinds.contains(&s.kind))
+        .collect()
+}
+
 /// `kiln migrate scan`: what other tools run here, read-only.
 pub fn scan() -> Result<(), String> {
     let mut containers = containers();
-    only_here(&mut containers, &listening());
+    only_here(&mut containers, &listening()?);
     let servers = servers(&containers)?;
-    let stopped: Vec<_> = crate::coexist::system_services()
-        .into_iter()
-        .filter(|s| !s.running && matches!(s.kind, "MySQL" | "MariaDB" | "PostgreSQL"))
-        .collect();
+    let stopped = stopped_services();
     let tools = kiln_coexist::installed_here();
     let (dbngins, dbngin_error) = dbngin(&tools);
     // By its programs too: another tool's server may have taken the port of a stopped one.
@@ -1525,6 +1825,39 @@ pub fn scan() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_is_the_same_in_a_dump_and_in_the_servers_list() {
+        let names =
+            |all: &[&str]| tables_of(&all.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>());
+        let dumped = names(&["public.\"My Table\"", "public.users", "Shop"]);
+        assert!(names(&["public.My Table", "shop"]).is_subset(&dumped));
+        assert!(!names(&["public.own"]).is_subset(&dumped));
+    }
+
+    #[test]
+    fn a_failed_copy_only_goes_when_nothing_else_is_known_to_be_in_it() {
+        let why = |others| why_kept(others, "mysql-9.7", "shop");
+        assert_eq!(why(Ok(false)), None);
+        assert!(
+            why(Ok(true))
+                .unwrap()
+                .contains("Something else made tables")
+        );
+        let unknown = why(Err("gone".into())).unwrap();
+        assert!(unknown.contains("removed nothing: gone"), "{unknown}");
+    }
+
+    /// The same answer twice is one server, and no answer is none to go on with (I-181).
+    #[test]
+    fn two_servers_are_only_apart_when_both_say_who_they_are() {
+        let is = |answer: &str| Ok(answer.to_owned());
+        assert_eq!(apart(("old", is("a")), ("new", is("b"))), Ok(()));
+        let why = |a, b| apart(("old", a), ("new", b)).unwrap_err();
+        assert!(why(is("a"), is("a")).contains("old and new are the same server"));
+        assert!(why(is("a"), is("")).contains("can't tell which server new is"));
+        assert!(why(Err("gone".into()), is("b")).contains("can't tell which server old is"));
+    }
 
     /// One written between the plan and the dump counts too (I-180).
     #[test]
@@ -1664,7 +1997,12 @@ mod tests {
         // Its kiln was killed: the lock goes with it, the note stays.
         drop(note);
         assert!(path.exists());
-        Note::take(dir.path(), "mysql-9.7", "shop").unwrap().done();
+        assert_eq!(Note::begun(dir.path(), "mysql-9.7", "shop"), Ok(true));
+        let note = Note::take(dir.path(), "mysql-9.7", "shop").unwrap();
+        let running = Note::begun(dir.path(), "mysql-9.7", "shop").unwrap_err();
+        assert!(running.contains("is running"), "{running}");
+        note.done();
         assert!(!path.exists());
+        assert_eq!(Note::begun(dir.path(), "mysql-9.7", "shop"), Ok(false));
     }
 }

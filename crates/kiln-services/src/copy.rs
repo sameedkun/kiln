@@ -60,12 +60,14 @@ fn is_word(name: &str) -> bool {
 
 impl Endpoint<'_> {
     fn engine(&self) -> Result<Engine, String> {
-        Engine::of_kind(self.provider.kind()).ok_or_else(|| {
-            format!(
-                "Kiln copies MySQL, MariaDB and PostgreSQL databases, not {}'s",
-                self.provider.display_name()
-            )
-        })
+        Engine::of_kind(self.provider.kind())
+            .filter(|e| e.is_sql())
+            .ok_or_else(|| {
+                format!(
+                    "Kiln asks this of MySQL, MariaDB and PostgreSQL, not of {}",
+                    self.provider.display_name()
+                )
+            })
     }
 
     /// Runs `sql` through the client, from its standard input: a long statement doesn't fit

@@ -78,7 +78,8 @@ describe("a copy's words and figures", () => {
 
   it("offers only servers that read each other's databases", () => {
     expect([fits("mysql", "mariadb"), fits("mariadb", "mysql"), fits("postgres", "postgres")]).toEqual([true, true, true]);
-    expect([fits("mysql", "postgres"), fits("postgres", "mysql"), fits("mysql", "redis")]).toEqual([false, false, false]);
+    expect([fits("mysql", "postgres"), fits("postgres", "mysql"), fits("mysql", "redis"), fits("redis", "mariadb")]).toEqual([false, false, false, false]);
+    expect(fits("redis", "redis")).toBe(true);
   });
 
   it("moves on with the size of what is done, and a line seen twice changes nothing", () => {
@@ -108,7 +109,7 @@ describe("the Migrate page", () => {
     answers["jobs.stop"] = () => ({ stopped: true });
     shell(<MigratePage go={() => {}} />);
     await userEvent.click(await screen.findByRole("button", { name: "Stop…" }));
-    expect(screen.getByText(/^What is copied stays\. What there is of blog is taken away again\. The databases that wait aren't begun\. .* is as it was\.$/)).toBeTruthy();
+    expect(screen.getByText(/^What is copied stays\. What this copy has put into blog is taken away again\. The databases that wait aren't begun\. .* is as it was\.$/)).toBeTruthy();
     expect(asked.some((a) => a.key === "jobs.stop")).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.stop")?.args).toEqual({ job: 5 }));
@@ -316,6 +317,70 @@ describe("the Migrate page", () => {
     await userEvent.click(screen.getByRole("button", { name: "Back to the databases" }));
     await userEvent.click(await screen.findByRole("button", { name: "Back to mysql-8.4" }));
     expect(go).toHaveBeenLastCalledWith("service:mysql-8.4");
+  });
+
+  it("copies Redis's databases by number, only into free ones, and moves a site with all it uses", async () => {
+    const cache = instance("cache", { kind: "redis", ports: { redis: 6380 }, main_port: 6380, external: true, databases: false });
+    const redis = instance("redis-8.10", { kind: "redis", ports: { redis: 6379 }, main_port: 6379, databases: false });
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, cache, redis] });
+    const site = (host: string) => ({ host, project: `D:/Code/${host}`, driver: "laravel", source: "link" });
+    answers["sites.list"] = () => ({ parked: [], sites: [site("shop.test"), site("blog.test")], proxies: [], skipped: [], warnings: [] });
+    const numbered = (name: string, keys: number, used_by: string[] = []) => ({ name, keys, bytes: 0, used_by });
+    answers["services.databases"] = ({ name }) => ({ databases: name === "cache" ? [numbered("0", 1204, ["shop.test", "blog.test"]), numbered("1", 1, ["blog.test"])] : [numbered("1", 3)] });
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: true, events: [] });
+    shell(<MigratePage go={() => {}} from="cache" />);
+    const into = (await screen.findByRole("combobox", { name: "Into" })) as HTMLSelectElement;
+    expect([...into.options].map((o) => o.value)).toEqual(["redis-8.10"]);
+    expect(await screen.findByText("1,204 keys")).toBeTruthy();
+    // Number 1 has keys there: left out, and then only another number will do.
+    const one = screen.getByRole("checkbox", { name: "Database 1" }) as HTMLInputElement;
+    expect(one.checked).toBe(false);
+    await userEvent.click(one);
+    const number = screen.getByRole("textbox", { name: /copy it into number/ }) as HTMLInputElement;
+    expect(number.value).toBe("2");
+    await userEvent.clear(number);
+    await userEvent.type(number, "16");
+    expect(screen.getByText("A number, 0 to 15.")).toBeTruthy();
+    await userEvent.click(one);
+    await userEvent.click(screen.getByRole("button", { name: "Show what will happen" }));
+    expect(commands()[0]).toEqual({ args: ["migrate", "databases", "cache", "redis-8.10", "--", "0"], mode: "preview" });
+    cleanup();
+
+    const databases = [{ database: "0", to: "0", state: "verified", keys: 1200, expired: 4, sites: ["shop.test", "blog.test"] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: true, exit: 0, needs_confirmation: false, last: { type: "result", data: { from: "cache", to: "redis-8.10", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByRole("heading", { name: "Database 0 is copied and verified" })).toBeTruthy();
+    expect(screen.getByText("1,200 keys; 4 more expired meanwhile")).toBeTruthy();
+    const sites = await screen.findByRole("region", { name: "Sites that used them" });
+    expect(await within(sites).findByRole("button", { name: "Point shop.test at the copy" })).toBeTruthy();
+    expect(within(sites).queryByRole("button", { name: "Point blog.test at the copy" })).toBeNull();
+    expect(within(sites).getByText("also uses database 1 on cache, which isn't copied")).toBeTruthy();
+  });
+
+  it("says what a MongoDB's databases hold in its own words", async () => {
+    const databases = [{ database: "shop", to: "shop_2", state: "verified", collections: 7, documents: 1, sites: ["shop.test"] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: true, exit: 0, needs_confirmation: false, last: { type: "result", data: { from: "old", to: "mongodb-9", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("7 collections, 1 document")).toBeTruthy();
+    expect(screen.getByText("as shop_2")).toBeTruthy();
+    expect(screen.getByText(/every collection has the same documents and indexes\./)).toBeTruthy();
+    // Its .env names the database apart from the address: pointing it there would lead to another `shop`.
+    expect(await screen.findByText(/its \.env has to say shop_2 instead of shop/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Point shop.test at the copy" })).toBeNull();
+  });
+
+  it("says once what is worth knowing of every copy alike", async () => {
+    const note = "Kiln can't tell whether something wrote to old meanwhile";
+    const one = (database: string, notes: string[]) => ({ database, to: database, state: "verified", collections: 1, documents: 1, sites: [], notes });
+    const databases = [one("shop", [note, "only here"]), one("blog", [note]), { database: "crm", to: "crm", state: "failed", why: "mongodump failed", sites: [], notes: [] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: false, exit: 1, needs_confirmation: false, last: { type: "error", message: "1 of 3", data: { from: "old", to: "mongodb-9", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("Only here.")).toBeTruthy();
+    expect(screen.getAllByText(`${note}.`)).toHaveLength(1);
   });
 
   it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {

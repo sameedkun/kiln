@@ -4,7 +4,7 @@
 //! [ADR 0035]: ../../../docs/adr/0035-services.md
 //! [ADR 0036]: ../../../docs/adr/0036-service-framework.md
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -1500,6 +1500,27 @@ fn used_by(record: &ServiceRecord, projects: &[(String, String)]) -> Vec<String>
         return Vec::new();
     };
     let ports: Vec<String> = record.ports.values().map(ToString::to_string).collect();
+    if record.kind == "mongodb" {
+        // Its address can have a login and a database in it.
+        let at: Vec<String> = ports
+            .iter()
+            .flat_map(|p| [format!("127.0.0.1:{p}"), format!("localhost:{p}")])
+            .collect();
+        return projects
+            .iter()
+            .filter(|(_, text)| {
+                kiln_platform::env_file::value_of(text, "MONGODB_URI").is_some_and(|uri| {
+                    let after = uri.rsplit_once('@').map_or(uri.as_str(), |(_, host)| host);
+                    let host = after
+                        .trim_start_matches("mongodb://")
+                        .split(['/', '?'])
+                        .next();
+                    host.is_some_and(|h| at.iter().any(|a| a == h))
+                })
+            })
+            .map(|(host, _)| host.clone())
+            .collect();
+    }
     let keys: Vec<(&str, String)> = provider
         .env_keys(&record.ports)
         .into_iter()
@@ -1517,10 +1538,34 @@ pub(crate) fn database_users(record: &ServiceRecord) -> BTreeMap<String, Vec<Str
     let projects = site_projects(&store);
     let mut users: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for host in used_by(record, &projects) {
-        let database = projects
-            .iter()
-            .find(|(h, _)| *h == host)
-            .and_then(|(_, text)| kiln_platform::env_file::value_of(text, "DB_DATABASE"));
+        let text = projects.iter().find(|(h, _)| *h == host).map(|(_, t)| t);
+        let value = |key: &str| kiln_platform::env_file::value_of(text?, key);
+        if record.kind == "redis" {
+            // The numbers Laravel uses where the .env names none, and a cache that is in Redis.
+            let number = |key: &str, usual: &str| value(key).unwrap_or_else(|| usual.to_owned());
+            let mut numbers = BTreeSet::from([number("REDIS_DB", "0")]);
+            if value("CACHE_STORE")
+                .or_else(|| value("CACHE_DRIVER"))
+                .as_deref()
+                == Some("redis")
+            {
+                numbers.insert(number("REDIS_CACHE_DB", "1"));
+            }
+            for number in numbers {
+                users.entry(number).or_default().push(host.clone());
+            }
+            continue;
+        }
+        let database = if record.kind == "mongodb" {
+            value("MONGODB_DATABASE").or_else(|| {
+                // The site's other database has this name, unless MongoDB is its only one.
+                (value("DB_CONNECTION").as_deref() == Some("mongodb"))
+                    .then(|| value("DB_DATABASE"))
+                    .flatten()
+            })
+        } else {
+            value("DB_DATABASE")
+        };
         if let Some(database) = database {
             users.entry(database).or_default().push(host);
         }
@@ -1688,7 +1733,8 @@ pub fn list() -> Result<(), String> {
                     "shared_url": null,
                     "env": kiln_services::provider(&e.kind).map(|p| p.env_keys(&r.ports)).unwrap_or_default(),
                     "web": null,
-                    "databases": true,
+                    "databases": kiln_services::provider(&e.kind)
+                        .is_some_and(kiln_services::ServiceProvider::has_databases),
                     "main_port": e.port,
                     "enabled": true,
                     // Not Kiln's (ADR 0091): running when its port answers.

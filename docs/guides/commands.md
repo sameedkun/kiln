@@ -716,16 +716,16 @@ kiln service updates [OPTIONS]
 
 #### `kiln service attach`
 
-Use a MySQL, MariaDB or PostgreSQL server Kiln doesn't run (Herd's, XAMPP's, a Windows service) for wiring, dumps and snapshots; Kiln never starts or changes it.
+Use a MySQL, MariaDB, PostgreSQL, Redis or MongoDB server Kiln doesn't run (Herd's, XAMPP's, a container) for wiring and copying, and the first three for dumps and snapshots; Kiln never starts or changes it.
 
 ```text
 kiln service attach [OPTIONS] --port <PORT> <KIND>
 ```
 
-- `<KIND>`: mysql, mariadb or postgres
+- `<KIND>`: mysql, mariadb, postgres, redis or mongodb
 - `--port <PORT>`: Its port on 127.0.0.1
 - `--name <NAME>`: The name it gets in Kiln (default: \<kind>-\<port>)
-- `--user <USER>`: Its login (default: root, or postgres)
+- `--user <USER>`: Its login (default: root, or postgres; none for redis and mongodb)
 - `--password <PASSWORD>`: Its password (default: none)
 - `--password-staged <PASSWORD_STAGED>`: Its password, staged by the app (`config.stage`), so it never shows in a job
 - `--bin <BIN>`: Its install folder (the one with bin\ in it), for its own client and dump tools (default: found from its running program, else Kiln's own)
@@ -1102,7 +1102,7 @@ kiln migrate scan [OPTIONS]
 
 #### `kiln migrate databases`
 
-Copy databases from one server into one of Kiln's, after showing what will happen, and check each copy against what was read. A database that is already there is never replaced.
+Copy databases from one server into one of Kiln's, after showing what will happen, and check each copy against what was read. A database that is already there is never replaced. Redis's databases are numbers: 0, 1….
 
 ```text
 kiln migrate databases [OPTIONS] <FROM> <TO> [NAMES]...
@@ -1112,7 +1112,7 @@ kiln migrate databases [OPTIONS] <FROM> <TO> [NAMES]...
 - `<TO>`: Where they go: one of Kiln's, e.g. mysql-9.7 (see `kiln service list`)
 - `[NAMES]...`: The databases (default: every one)
 - `--as <[DATABASE=]NAME>`: Another name for the copy: --as shop2 for the one database named, or --as shop=shop2, once for each
-- `--keep-dumps`: Keep the .sql files the copies were made from
+- `--keep-dumps`: Keep the dumps the copies were made from (Redis has none)
 - `-y, --yes`: Do not ask for confirmation
 
 #### `kiln migrate sites`

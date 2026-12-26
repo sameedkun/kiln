@@ -50,6 +50,8 @@ struct Found {
     /// The SQLite file the `.env` (or, without one, `.env.example`) names, if it uses SQLite
     /// and the file isn't there.
     sqlite_missing: Option<PathBuf>,
+    /// The project's own SQLite file, when it has data and that name leads elsewhere.
+    sqlite_here: Option<PathBuf>,
     /// `kiln.toml` lists services, and whether one is a database.
     services: bool,
     services_database: bool,
@@ -130,6 +132,13 @@ fn plan(found: &Found, options: &Options) -> (Vec<Step>, Vec<String>) {
     if let Some(db) = &options.db {
         steps.push(Step::UseDb(db.clone()));
         wired = true;
+    } else if let (Some(path), Some(own)) = (&found.sqlite_missing, &found.sqlite_here) {
+        // An empty database there would look as if the project's data were gone.
+        notes.push(format!(
+            "Its .env names the SQLite file {}, which doesn't exist, while the project has one with data: {}. Set DB_DATABASE to that one.",
+            path.display(),
+            own.display()
+        ));
     } else if let Some(path) = found.sqlite_missing.as_ref().filter(|_| laravel) {
         steps.push(Step::MakeSqlite(path.clone()));
         wired = true;
@@ -292,6 +301,7 @@ fn find(dir: &Path, served: bool) -> Result<Found, String> {
         env_example,
         app_key: env_value(&env_text, "APP_KEY").is_some_and(|v| !v.is_empty()),
         sqlite_missing: sqlite_file(dir, &source).filter(|p| !p.exists()),
+        sqlite_here: kiln_doctor::site::sqlite_unused(dir, &source),
         services: !wants.is_empty(),
         services_database: wants.iter().any(|w| {
             matches!(
@@ -672,6 +682,19 @@ mod tests {
             },
         );
         assert!(steps.contains(&Step::Migrate { seed: true }));
+        // The project was moved, and has its data with it: no empty file where the .env says.
+        let found = Found {
+            sqlite_missing: Some(PathBuf::from("/old/database/database.sqlite")),
+            sqlite_here: Some(PathBuf::from("/p/database/database.sqlite")),
+            ..laravel()
+        };
+        let (steps, notes) = plan(&found, &Options::default());
+        assert!(
+            !steps
+                .iter()
+                .any(|s| matches!(s, Step::MakeSqlite(_) | Step::Migrate { .. }))
+        );
+        assert!(notes.iter().any(|n| n.contains("Set DB_DATABASE to")));
         // kiln.toml's services include a database.
         let found = Found {
             services: true,

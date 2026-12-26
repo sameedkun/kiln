@@ -136,6 +136,9 @@ pub struct SiteFacts {
     pub js_manager: Option<String>,
     /// The SQLite file the `.env` names, and whether it exists.
     pub sqlite: Option<(PathBuf, bool)>,
+    /// The project's own SQLite file, when it has data and the `.env` names another
+    /// ([`sqlite_unused`]).
+    pub sqlite_here: Option<PathBuf>,
     pub instances: Vec<InstanceFacts>,
     /// Ports on 127.0.0.1 that answered (of those [`ports_to_probe`] asked for).
     pub listening: Vec<u16>,
@@ -320,6 +323,36 @@ pub fn sqlite_path(folder: &Path, env: &str) -> Option<PathBuf> {
         Some(_) => None,
         None => Some(folder.join("database").join("database.sqlite")),
     }
+}
+
+/// Whether `path` is in `folder`; Windows doesn't tell `C:\Code` from `c:\code`.
+fn is_in(path: &Path, folder: &Path) -> bool {
+    let small = |p: &Path| PathBuf::from(p.to_string_lossy().to_lowercase());
+    path.starts_with(folder) || cfg!(windows) && small(path).starts_with(small(folder))
+}
+
+/// The project's own SQLite file when it holds something and the `.env` names one outside the
+/// project: the project was copied or moved, and its `.env` still says where it was. The file of the
+/// same name, where the old one was in its project, comes before Laravel's usual one.
+#[must_use]
+pub fn sqlite_unused(folder: &Path, env: &str) -> Option<PathBuf> {
+    let named = sqlite_path(folder, env)?;
+    if is_in(&named, folder) {
+        return None;
+    }
+    let parts: Vec<_> = named
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .collect();
+    // `database\app.sqlite` before `app.sqlite`: the longest end of its path that is there.
+    (1..=parts.len().min(4))
+        .rev()
+        .map(|n| folder.join(parts[parts.len() - n..].iter().collect::<PathBuf>()))
+        .chain([
+            folder.join("database").join(named.file_name()?),
+            folder.join("database").join("database.sqlite"),
+        ])
+        .find(|own| std::fs::metadata(own).is_ok_and(|m| m.is_file() && m.len() > 0))
 }
 
 fn minor(version: &str) -> String {
@@ -768,10 +801,46 @@ fn database(f: &SiteFacts, out: &mut Vec<Finding>) {
             "DB_CONNECTION isn't set: config/database.php decides; not checked",
         )),
         Some("sqlite") => match &f.sqlite {
+            Some((path, there)) if f.sqlite_here.is_some() => {
+                let own = f.sqlite_here.as_deref().unwrap_or(path);
+                out.push(if *there {
+                    // Which of the two is meant can't be told from here.
+                    finding(
+                        Area::Database,
+                        Status::Warn,
+                        format!(
+                            "its .env names the SQLite file {}, outside the project, which the site uses; the project has one too, which it doesn't: {}",
+                            path.display(),
+                            own.display()
+                        ),
+                    )
+                } else {
+                    // Not `kiln init`, which would make an empty database where the .env says.
+                    with_fix(
+                        finding(
+                            Area::Database,
+                            Status::Fail,
+                            format!(
+                                "its .env names the SQLite file {}, which doesn't exist, and not the project's own, which has data: {}",
+                                path.display(),
+                                own.display()
+                            ),
+                        ),
+                        format!("DB_DATABASE={} in .env", own.display()),
+                    )
+                });
+            }
             Some((path, true)) => out.push(finding(
                 Area::Database,
                 Status::Ok,
-                format!("SQLite: {}", path.display()),
+                if is_in(path, &f.folder) {
+                    format!("SQLite: {}", path.display())
+                } else {
+                    format!(
+                        "SQLite: {}, outside the project, so it doesn't come along with its folder",
+                        path.display()
+                    )
+                },
             )),
             Some((path, false)) => out.push(init(
                 finding(
@@ -1197,6 +1266,51 @@ mod tests {
         let text = diagnose(&facts).render();
         assert!(text.contains("APP_KEY is empty"));
         assert!(text.contains("APP_URL is http://localhost, but the site is at https://shop.test"));
+    }
+
+    #[test]
+    fn a_moved_projects_own_sqlite_file_is_found_and_no_empty_one_is_offered() {
+        let (dir, old) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let env = |path: &Path| format!("DB_CONNECTION=sqlite\nDB_DATABASE={}\n", path.display());
+        let usual = dir.path().join("database").join("database.sqlite");
+        let app = dir.path().join("database").join("app.sqlite");
+        std::fs::create_dir_all(usual.parent().unwrap()).unwrap();
+        let named = old.path().join("shop").join("database").join("app.sqlite");
+        let own = |env: &str| sqlite_unused(dir.path(), env);
+        assert_eq!(own(&env(&named)), None, "it has none");
+        std::fs::write(&usual, "").unwrap();
+        assert_eq!(own(&env(&named)), None, "an empty one");
+        std::fs::write(&usual, "SQLite format 3").unwrap();
+        assert_eq!(own(&env(&named)), Some(usual.clone()));
+        // The one of the same name is the one that was moved.
+        std::fs::write(&app, "SQLite format 3").unwrap();
+        assert_eq!(own(&env(&named)), Some(app.clone()));
+        // Any file inside the project is the project's choice, there or not, in any capitals.
+        for inside in [&app, &usual, &dir.path().join("storage").join("x.sqlite")] {
+            assert_eq!(own(&env(inside)), None);
+        }
+        if cfg!(windows) {
+            let capitals = PathBuf::from(app.to_string_lossy().to_uppercase());
+            assert_eq!(own(&env(&capitals)), None);
+        }
+        assert_eq!(own("DB_CONNECTION=sqlite\n"), None);
+        assert_eq!(own("DB_CONNECTION=mysql\n"), None);
+
+        let mut facts = laravel();
+        facts.sqlite_here = Some(app.clone());
+        let mut found = |there| {
+            facts.sqlite = Some((named.clone(), there));
+            let all = diagnose(&facts).findings;
+            all.into_iter().find(|f| f.area == Area::Database).unwrap()
+        };
+        let gone = found(false);
+        assert_eq!(gone.status, Status::Fail);
+        assert!(gone.message.contains("the project's own"), "{gone:?}");
+        assert_eq!(gone.run, None, "kiln init would make an empty one");
+        assert!(gone.fix.unwrap().contains("app.sqlite"));
+        // Both are there: said, without telling anyone to switch to the other.
+        let both = found(true);
+        assert_eq!((both.status, both.fix), (Status::Warn, None));
     }
 
     #[test]
