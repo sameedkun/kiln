@@ -1685,7 +1685,8 @@ pub fn list() -> Result<(), String> {
                     "shared_url": null,
                     "env": kiln_services::provider(&e.kind).map(|p| p.env_keys(&r.ports)).unwrap_or_default(),
                     "web": null,
-                    "databases": true,
+                    "databases": kiln_services::provider(&e.kind)
+                        .is_some_and(kiln_services::ServiceProvider::has_databases),
                     "main_port": e.port,
                     "enabled": true,
                     // Not Kiln's (ADR 0091): running when its port answers.

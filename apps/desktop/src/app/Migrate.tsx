@@ -23,7 +23,7 @@ import { AddDialog, AttachDialog, databaseName, isCopy, WireDialog } from "./Ser
 // job kilnd keeps: leaving this page, or closing the window, doesn't stop it, and coming back
 // finds it by asking kilnd.
 
-const kindNames: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL" };
+const kindNames: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL", redis: "Redis" };
 const databaseKinds = Object.keys(kindNames);
 const kindName = (kind: string | null) => (kind && kindNames[kind]) || "A database server";
 
@@ -41,7 +41,17 @@ export function copyArgs(from: string, to: string, databases: { database: string
 }
 
 /** Whether databases of one kind can go into a server of another (ADR 0097 §2). */
-export const fits = (from: string, to: string) => (from === "postgres" ? to === "postgres" : to === "mysql" || to === "mariadb");
+export const fits = (from: string, to: string) => (from === "mysql" || from === "mariadb" ? to === "mysql" || to === "mariadb" : from === to);
+/** The services a database of that kind can go into, when there is none. */
+const homes = (kind: string) => (kind === "mysql" || kind === "mariadb" ? "MySQL or MariaDB" : kindName(kind));
+
+/** A database's name as people read it: Redis only has numbers (ADR 0113). */
+export const called = (name: string) => (/^\d+$/.test(name) ? `database ${name}` : name);
+const count = (n: number, what: string) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"}`;
+
+/** The first of Redis's sixteen databases that isn't taken, or none. */
+export const freeNumber = (taken: string[]) => Array.from({ length: 16 }, (_, n) => String(n)).find((n) => !taken.includes(n)) ?? "";
+const isNumber = (name: string) => /^(\d|1[0-5])$/.test(name);
 
 /** Kiln's own servers whose databases could go into another of its own, such as MySQL 8.4's into 9.7's. */
 export const ownSources = (all: Instance[]) => {
@@ -103,13 +113,15 @@ const looks: Record<CopyItem["state"], [StatusState, string]> = {
   skipped: ["failed", "Not copied"],
 };
 
+const sentence = (words: string) => (words.startsWith("database ") ? `D${words.slice(1)}` : words);
+
 /** The result in one line. Only what was compared and is the same counts as verified. */
 export function copyVerdict(items: CopyItem[]): string {
   const count = (...states: CopyItem["state"][]) => items.filter((i) => states.includes(i.state)).length;
   const verified = count("verified");
   const different = count("copied");
   const not = count("failed", "skipped");
-  if (verified === items.length && verified > 0) return verified === 1 ? `${items[0].database} is copied and verified` : `All ${verified} databases are copied and verified`;
+  if (verified === items.length && verified > 0) return verified === 1 ? `${sentence(called(items[0].database))} is copied and verified` : `All ${verified} databases are copied and verified`;
   return [verified && `${verified} copied and verified`, different && `${different} copied, not verified`, not && `${not} not copied`].filter(Boolean).join(" · ") || "Nothing was copied";
 }
 
@@ -118,7 +130,7 @@ export function stopWords(items: CopyItem[], from: string): string {
   const at = items.find((i) => begun[i.state] !== undefined && i.state !== "waiting");
   return [
     items.some((i) => begun[i.state] === undefined && i.state !== "skipped") && "What is copied stays.",
-    at && (at.state === "checking" ? `${at.to} is loaded and stays, but won't have been compared with the original.` : `What there is of ${at.to} is taken away again.`),
+    at && (at.state === "checking" ? `${sentence(called(at.to))} is loaded and stays, but won't have been compared with the original.` : `What there is of ${called(at.to)} is taken away again.`),
     items.some((i) => i.state === "waiting") && "The databases that wait aren't begun.",
     `${from} is as it was.`,
   ]
@@ -369,7 +381,7 @@ function Choose({ from, choice, setChoice, onPreview, go }: { from: string; choi
         <>
           <p className={lead}>
             Kiln has no {!source.external && "other "}
-            {source.kind === "postgres" ? "PostgreSQL" : "MySQL or MariaDB"} {source.external && "of its own "}yet. Add one, and the databases go into it. Both servers can run side by side.
+            {homes(source.kind)} {source.external && "of its own "}yet. Add one, and the databases go into it. Both servers can run side by side.
           </p>
           <Button variant="ink" onClick={() => setOpen("add")}>
             Add a service
@@ -407,17 +419,25 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
   // Kiln's own copy that was cut off is made again under its name, so it isn't in the way.
   const taken = ours.data.databases.filter((d) => !d.unfinished).map((d) => d.name);
   const isTaken = (name: string) => taken.some((t) => t.toLowerCase() === name.toLowerCase());
+  const redis = from.kind === "redis";
+  const good = (name: string) => (redis ? isNumber(name) : databaseName(name) === name);
+  const free = (name: string) => {
+    const all = [...taken, ...theirs.data!.databases.map((o) => o.name)];
+    return redis ? freeNumber(all) : freeName(name, all);
+  };
   const rows = theirs.data.databases.map((d) => {
-    const why = isTaken(d.name) ? `${to.name} has a ${d.name}` : databaseName(d.name) !== d.name ? "Kiln can't use that name" : null;
+    const why = isTaken(d.name) ? (redis ? `${to.name} has keys in its ${called(d.name)}` : `${to.name} has a ${d.name}`) : !good(d.name) ? "Kiln can't use that name" : null;
     // One that is there already is left out until the user wants it a second time.
     const ticked = choice.ticked[d.name] ?? !isTaken(d.name);
-    const typed = choice.names[d.name] ?? (why ? freeName(d.name, [...taken, ...theirs.data!.databases.map((o) => o.name)]) : d.name);
+    const typed = choice.names[d.name] ?? (why ? free(d.name) : d.name);
     return { ...d, why, ticked, to: why ? typed : d.name };
   });
   const chosen = rows.filter((r) => r.ticked);
   const nameError = (r: (typeof rows)[number]) =>
-    !databaseName(r.to) || databaseName(r.to) !== r.to
-      ? "Letters, digits, _ $ and -."
+    !good(r.to)
+      ? redis
+        ? "A number, 0 to 15."
+        : "Letters, digits, _ $ and -."
       : isTaken(r.to)
         ? `${to.name} has that one too.`
         : chosen.some((o) => o.name !== r.name && o.to.toLowerCase() === r.to.toLowerCase())
@@ -429,7 +449,7 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
     <>
       <Section
         title="Databases"
-        meta={rows.length ? `${chosen.length} of ${rows.length} · ${size(chosen.reduce((n, r) => n + r.bytes, 0))}` : undefined}
+        meta={rows.length ? `${chosen.length} of ${rows.length} · ${redis ? count(chosen.reduce((n, r) => n + (r.keys ?? 0), 0), "key") : size(chosen.reduce((n, r) => n + r.bytes, 0))}` : undefined}
         action={
           rows.length > 1 && (
             <span className="text-[12.5px] text-text-2">
@@ -440,19 +460,19 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
           )
         }
       >
-        {rows.length === 0 && <li className={empty}>{from.name} has no databases besides the server's own.</li>}
+        {rows.length === 0 && <li className={empty}>{redis ? `${from.name} has no keys.` : `${from.name} has no databases besides the server's own.`}</li>}
         {rows.map((r) => (
           <Row key={r.name} columns="minmax(130px,1.2fr) 80px minmax(110px,1fr) minmax(180px,260px)">
             <span className="flex min-w-0 text-sm font-semibold">
               <Checkbox checked={r.ticked} onChange={(on) => setChoice({ ...choice, ticked: { ...choice.ticked, [r.name]: on } })}>
-                {r.name}
+                {sentence(called(r.name))}
               </Checkbox>
             </span>
-            <Detail mono>{size(r.bytes)}</Detail>
+            <Detail mono>{r.keys === undefined ? size(r.bytes) : count(r.keys, "key")}</Detail>
             <Detail title={r.used_by.join(", ")}>{r.used_by.length ? `used by ${fewNames(r.used_by)}` : "no site in Kiln"}</Detail>
             {r.why && r.ticked ? (
               <TextField
-                label={`${r.why}: copy it as`}
+                label={redis ? `${r.why}: copy it into number` : `${r.why}: copy it as`}
                 value={r.to}
                 onChange={(e) => setChoice({ ...choice, names: { ...choice.names, [r.name]: e.target.value } })}
                 error={nameError(r)}
@@ -528,10 +548,10 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
             <Section title="Copied and checked" meta={`${ready.length} · ${size(ready.reduce((n, d) => n + d.bytes, 0))}`}>
               {ready.map((d) => (
                 <Row key={d.database} columns="minmax(180px,1fr) 90px 100px minmax(200px,1.6fr)">
-                  <RowName sub={d.to !== d.database ? `as ${d.to}` : undefined}>{d.database}</RowName>
+                  <RowName sub={d.to !== d.database ? `as ${called(d.to)}` : undefined}>{sentence(called(d.database))}</RowName>
                   <Detail mono>{size(d.bytes)}</Detail>
-                  <Detail>{`${d.tables} table${d.tables === 1 ? "" : "s"}`}</Detail>
-                  <Notes lines={[...(d.state === "replaces" ? [`replaces Kiln's own copy that never finished, after a snapshot of it`] : []), ...d.notes]} />
+                  <Detail>{d.keys === undefined ? count(d.tables, "table") : count(d.keys, "key")}</Detail>
+                  <Notes lines={[...(d.state === "replaces" && d.keys === undefined ? [`replaces Kiln's own copy that never finished, after a snapshot of it`] : []), ...d.notes]} />
                 </Row>
               ))}
             </Section>
@@ -540,7 +560,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
             <Section title="Can't be copied" meta={String(blocked.length)}>
               {blocked.map((d) => (
                 <Row key={d.database} columns="minmax(180px,1fr) minmax(200px,2.4fr)">
-                  <RowName>{d.database}</RowName>
+                  <RowName>{sentence(called(d.database))}</RowName>
                   <Notes lines={d.why} />
                 </Row>
               ))}
@@ -551,7 +571,7 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
       <div className="flex gap-2">
         {ready.length > 0 && (
           <Button variant="ink" disabled={starting} onClick={start}>
-            {starting ? "Starting…" : ready.length === 1 ? `Copy ${ready[0].database}` : `Copy ${ready.length} databases`}
+            {starting ? "Starting…" : ready.length === 1 ? `Copy ${called(ready[0].database)}` : `Copy ${ready.length} databases`}
           </Button>
         )}
         {(plan || error) && (
@@ -626,7 +646,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
     return (
       <>
         <div className="mb-3 max-w-[560px]">
-          <Meter label={at ? `${verb} ${at.database}` : all ? `${verb}…` : "Asking both servers…"} value={copyShare(state)} max={1} display={all ? `${over} of ${all}` : ""} />
+          <Meter label={at ? `${verb} ${called(at.database)}` : all ? `${verb}…` : "Asking both servers…"} value={copyShare(state)} max={1} display={all ? `${over} of ${all}` : ""} />
         </div>
         <p className={lead}>You can leave this page: Kiln goes on, and Services leads back here.{from && ` Leave ${from} and ${to} running, and stop what writes to the databases meanwhile.`}</p>
         {items.length > 0 && <Outcomes items={items} to={to} />}
@@ -668,7 +688,10 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
       </div>
       <p className={lead}>
         {from} is as it was: Kiln only read from it.
-        {verified.length > 0 && " Verified means Kiln read the copy back, and every table has the same rows with the same values."}
+        {verified.length > 0 &&
+          (verified[0].keys === undefined
+            ? " Verified means Kiln read the copy back, and every table has the same rows with the same values."
+            : " Verified means Kiln read the copy back, and every key has the same value and goes at the same time.")}
       </p>
       <Outcomes items={items} to={to} />
       <Rewire items={verified} from={from} to={to} go={go} />
@@ -691,16 +714,20 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
         const [dot, words]: [StatusState, string] = over && begun[i.state] !== undefined ? ["stopped", "Not known"] : looks[i.state];
         return (
           <Row key={i.database} columns="minmax(180px,1fr) 170px minmax(220px,2fr)">
-            <RowName sub={i.to !== i.database ? `as ${i.to}` : undefined}>{i.database}</RowName>
+            <RowName sub={i.to !== i.database ? `as ${called(i.to)}` : undefined}>{sentence(called(i.database))}</RowName>
             <Status state={dot} label={words} />
             <span className="min-w-0 text-[12.5px] text-text-2">
-              {i.state === "verified" && <span className="figures">{`${i.tables} table${i.tables === 1 ? "" : "s"}, ${(i.rows ?? 0).toLocaleString("en")} row${i.rows === 1 ? "" : "s"}`}</span>}
+              {i.state === "verified" && (
+                <span className="figures">
+                  {i.keys === undefined ? `${count(i.tables ?? 0, "table")}, ${count(i.rows ?? 0, "row")}` : `${count(i.keys, "key")}${i.expired ? `; ${count(i.expired, "more")} expired meanwhile`.replace("mores", "more") : ""}`}
+                </span>
+              )}
               {(i.state === "failed" || i.state === "skipped") && <Lines lines={why.flatMap((w) => w.split("\n"))} />}
               {i.state === "copied" && (
                 <>
                   <Lines lines={differences} />
                   <span className="mt-1 block break-words">
-                    The copy is kept as {i.to} on {to}
+                    The copy is kept as {called(i.to)} on {to}
                     {i.sites?.length ? `; ${fewNames(i.sites)} stay${i.sites.length === 1 ? "s" : ""} on the original.` : "."}
                     {i.dump && (
                       <>
@@ -747,7 +774,12 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
   const there = useRead<ServiceDatabases>(to ? "services.databases" : null, { name: to });
   const [wire, setWire] = useState<{ site: Site; database: string } | null>(null);
   const instance = services.data?.instances.find((i) => i.name === to);
-  const rows = items.flatMap((i) => (i.sites ?? []).map((host) => ({ host, item: i, site: sites.data?.sites.find((s) => s.host === host) })));
+  // A site has one address for all of Redis's databases, and it can't be told which of them it uses:
+  // it moves once, and only as a whole.
+  const redis = items.some((i) => i.keys !== undefined);
+  const once = new Set<string>();
+  const offered = items.flatMap((i) => (i.sites ?? []).map((host) => ({ host, item: i, site: sites.data?.sites.find((s) => s.host === host) })));
+  const rows = redis ? offered.filter((r) => !once.has(r.host) && once.add(r.host)) : offered;
   if (rows.length === 0) return null;
   const moved = (host: string, database: string) => there.data?.databases.some((d) => d.name.toLowerCase() === database.toLowerCase() && d.used_by.includes(host)) ?? false;
   return (
@@ -762,7 +794,7 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
                   {host}
                 </button>
               </RowName>
-              <Detail>{done ? `uses ${item.to} on ${to}` : `still uses ${item.database} on ${from}`}</Detail>
+              <Detail>{done ? `uses ${called(item.to)} on ${to}` : `still uses ${called(item.database)} on ${from}`}</Detail>
               <span className="flex justify-end">
                 {done ? (
                   <Status state="running" label="Moved" />
