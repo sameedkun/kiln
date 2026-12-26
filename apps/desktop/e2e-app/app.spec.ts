@@ -56,6 +56,26 @@ test("the built app starts kilnd and shows Kiln's own answers", async ({}, info)
   await page.getByRole("button", { name: /^Sites/ }).click();
   await expect(page.getByRole("heading", { name: "Sites", level: 1 })).toBeVisible();
 
+  // A program of the user's own (ADR 0115): the form, kiln's own question, kept, and forgotten. Never run.
+  await page.getByRole("button", { name: "Services", exact: true }).click();
+  await page.getByRole("button", { name: "Add a service" }).click();
+  await page.getByRole("menuitem", { name: "A program of your own…" }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Where Is");
+  await page.getByLabel("Program", { exact: true }).fill("C:\\Windows\\System32\\where.exe");
+  await page.getByLabel("Arguments", { exact: true }).fill('--port {port} "two words"');
+  await page.getByLabel("Port 1", { exact: true }).fill("24300");
+  await page.getByRole("button", { name: "Show what it runs" }).click();
+  await expect(page.getByText('C:\\Windows\\System32\\where.exe --port {port} "two words"')).toBeVisible({ timeout: 60_000 });
+  await expect(page.getByText(/^It runs as you/)).toBeVisible();
+  await page.screenshot({ path: info.outputPath("own-service.png") });
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("button", { name: "Add Where Is" })).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Forget Where Is…" }).click();
+  await expect(page.getByText("Forget the service where-is")).toBeVisible({ timeout: 60_000 });
+  await page.getByRole("button", { name: "Confirm" }).click();
+  await expect(page.getByRole("radio", { name: /^Where Is/ })).toHaveCount(0, { timeout: 60_000 });
+  await page.getByRole("button", { name: "Cancel" }).click();
+
   // Settings, from settings.get: kiln --json settings through kilnd.
   await page.getByRole("button", { name: "Settings" }).click();
   await page.getByRole("tab", { name: "Sites" }).click();

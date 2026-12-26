@@ -287,7 +287,10 @@ fn read_definition(path: &std::path::Path) -> Result<DefinitionFile, String> {
         .read_to_string(&mut text)
         .map_err(cannot)?;
     if text.len() as u64 > DEFINITION_MOST {
-        return Err(format!("{} is too big for a service's file", path.display()));
+        return Err(format!(
+            "{} is too big for a service's file",
+            path.display()
+        ));
     }
     Ok(DefinitionFile {
         kind: kind.to_owned(),
