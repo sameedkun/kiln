@@ -219,6 +219,82 @@ async fn pick_sql(title: String, app: AppHandle) -> Option<String> {
     chosen.into_path().ok().map(|p| p.display().to_string())
 }
 
+/// Windows' open dialog for a program, to run as a service (ADR 0115): only its path.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
+async fn pick_program(title: String, app: AppHandle) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    let chosen = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .file()
+            .set_title(title)
+            .add_filter("Program", &["exe"])
+            .blocking_pick_file()
+    })
+    .await
+    .ok()
+    .flatten()?;
+    chosen.into_path().ok().map(|p| p.display().to_string())
+}
+
+/// What a service's `.toml` file is called and says.
+#[derive(Debug, PartialEq, Eq, serde::Serialize)]
+struct DefinitionFile {
+    kind: String,
+    text: String,
+}
+
+/// Windows' open dialog for a service's `.toml` file (ADR 0115). The page gets the one the user
+/// chose, never one it names: there is no command that reads a path.
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
+async fn pick_definition(title: String, app: AppHandle) -> Result<Option<DefinitionFile>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    tauri::async_runtime::spawn_blocking(move || {
+        let chosen = app
+            .dialog()
+            .file()
+            .set_title(title)
+            .add_filter("A service's file", &["toml"])
+            .blocking_pick_file();
+        chosen
+            .and_then(|file| file.into_path().ok())
+            .map(|path| read_definition(&path))
+            .transpose()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// The most a definition's file may have, as for `kiln service define`.
+const DEFINITION_MOST: u64 = 64 * 1024;
+
+fn read_definition(path: &std::path::Path) -> Result<DefinitionFile, String> {
+    use std::io::Read;
+    let toml = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("toml"));
+    let kind = path
+        .file_stem()
+        .and_then(|n| n.to_str())
+        .filter(|_| toml)
+        .ok_or("a service's file is a .toml file called after it, such as nats.toml")?;
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .map_err(cannot)?
+        .take(DEFINITION_MOST + 1)
+        .read_to_string(&mut text)
+        .map_err(cannot)?;
+    if text.len() as u64 > DEFINITION_MOST {
+        return Err(format!("{} is too big for a service's file", path.display()));
+    }
+    Ok(DefinitionFile {
+        kind: kind.to_owned(),
+        text,
+    })
+}
+
 /// Windows' save dialog, for where a dump goes (ADR 0056 §3).
 #[tauri::command]
 #[allow(clippy::needless_pass_by_value)] // Tauri hands commands their arguments by value
@@ -679,6 +755,8 @@ fn main() {
             open_releases,
             pick_folder,
             pick_sql,
+            pick_program,
+            pick_definition,
             pick_save,
             window_action,
             close_notice_read,
@@ -770,6 +848,27 @@ fn main() {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn only_a_services_own_file_is_read_and_no_big_one() {
+        let dir = std::env::temp_dir().join(format!("kiln-definition-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let write = |name: &str, text: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        };
+        let read = read_definition(&write("nats.toml", "name = \"NATS\"\n")).unwrap();
+        assert_eq!(
+            (read.kind.as_str(), read.text.as_str()),
+            ("nats", "name = \"NATS\"\n")
+        );
+        assert!(read_definition(&write("id_rsa", "secret")).is_err());
+        assert!(read_definition(&write("secret.txt", "secret")).is_err());
+        assert!(read_definition(&write("big.toml", &"#".repeat(70_000))).is_err());
+        assert!(read_definition(&dir.join("none.toml")).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn the_login_item_is_named_for_what_it_starts() {

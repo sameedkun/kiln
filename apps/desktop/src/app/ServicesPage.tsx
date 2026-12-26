@@ -1,5 +1,6 @@
 import {
   Add16Regular,
+  Apps16Regular,
   ArrowDownload16Regular,
   ArrowImport16Regular,
   ArrowUpload16Regular,
@@ -11,7 +12,7 @@ import {
   Stop16Filled,
   Table16Regular,
 } from "@fluentui/react-icons";
-import { useState, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Notice } from "../components/Notice";
 import { Dialog } from "../components/Dialog";
@@ -25,6 +26,7 @@ import { TextField } from "../components/TextField";
 import { radioKeys } from "../components/radio";
 import { call, isDevProcess, pickFolder, pickSave, pickSql, type Instance, type JobRecord, type KilnSettings, type ServiceKind, type ServiceLogs, type ServicesCatalog, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
+import { DefineDialog, link } from "./DefineDialog";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { fewNames, useRead } from "./hooks";
 import { ReadState } from "./ReadState";
@@ -55,7 +57,8 @@ const cols = "minmax(136px,1.2fr) 56px minmax(96px,1.3fr) 112px 96px";
 const ONE_LIST = 8;
 
 type Open =
-  | { kind: "add" }
+  | { kind: "add"; chosen?: string }
+  | { kind: "define"; of?: string }
   | { kind: "attach" }
   | { kind: "logs"; instance: Instance }
   | { kind: "ports"; instance: Instance }
@@ -177,6 +180,7 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
             )}
             items={[
               { label: "Add a service…", icon: <Add16Regular />, onSelect: () => setOpen({ kind: "add" }) },
+              { label: "A program of your own…", icon: <Apps16Regular />, onSelect: () => setOpen({ kind: "define" }) },
               { label: "Connect to a server…", icon: <PlugConnected16Regular />, groupStart: true, onSelect: () => setOpen({ kind: "attach" }) },
               { label: "Move databases in…", icon: <ArrowImport16Regular />, onSelect: () => go("migrate") },
             ]}
@@ -209,7 +213,9 @@ export function ServicesPage({ go }: { go: (page: string) => void }) {
             </ul>
           )}
 
-      {open?.kind === "add" && <AddDialog sites={sites.data} onClose={() => setOpen(null)} />}
+      {open?.kind === "add" && <AddDialog sites={sites.data} chosen={open.chosen} onDefine={(of) => setOpen({ kind: "define", of })} onClose={() => setOpen(null)} />}
+      {/* Kept, it is there to be added: that is what it was written for. */}
+      {open?.kind === "define" && <DefineDialog of={open.of} onKept={(kind) => setOpen({ kind: "add", chosen: kind })} onClose={() => setOpen((o) => (o?.kind === "define" ? null : o))} />}
       {open?.kind === "attach" && <AttachDialog onClose={() => setOpen(null)} />}
       {open?.kind === "logs" && <LogsDialog instance={open.instance} onClose={() => setOpen(null)} />}
       {open?.kind === "ports" && <PortsDialog instance={open.instance} onClose={() => setOpen(null)} />}
@@ -330,9 +336,21 @@ export function JobDialog({
   );
 }
 
-export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () => void }) {
+export function AddDialog({
+  sites,
+  chosen,
+  onDefine,
+  onClose,
+}: {
+  sites?: SitesList;
+  /** The kind it opens with. */
+  chosen?: string;
+  /** Opens the form for a program of the user's own: a new one, or the one named. */
+  onDefine?: (of?: string) => void;
+  onClose: () => void;
+}) {
   const catalog = useRead<ServicesCatalog>("services.catalog");
-  const { run } = useChanges();
+  const { run, confirm } = useChanges();
   const { progress, onLine } = useProgress();
   const [kind, setKind] = useState<ServiceKind | null>(null);
   const [version, setVersion] = useState("");
@@ -346,6 +364,19 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
   const ready = kind !== null && (kind.runs_in_project ? project !== "" : version !== "");
   const offered = (catalog.data?.kinds ?? []).filter((k) => !isDevProcess(k));
   const canAdd = (k: ServiceKind) => k.runs_in_project || k.versions.length > 0;
+  const choose = (k: ServiceKind) => {
+    setKind(k);
+    setVersion(k.versions[0] ?? "");
+  };
+  useEffect(() => {
+    if (!catalog.data) return;
+    // One of the user's own may have been changed or forgotten meanwhile.
+    const now = catalog.data.kinds.find((k) => k.kind === (kind?.kind ?? chosen));
+    if (now && (!kind || now.defined)) choose(now);
+    else if (!now && kind) setKind(null);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalog.data]);
+  const forget = (k: { kind: string; name?: string }) => confirm(`Forget ${k.name ?? k.kind}?`, ["service", "undefine", k.kind], `Kiln forgot ${k.name ?? k.kind}. The program itself is as it was.`);
   return (
     <JobDialog
       title="Add a service"
@@ -363,9 +394,9 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
         )
       }
     >
-      <p className="mt-0">
+      <p className="mb-3 mt-0">
         {kind?.defined
-          ? "Kiln runs it as the file you gave it says, and knows nothing more of it."
+          ? "Kiln runs it as you said, and knows nothing more of it."
           : "Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1)."}
       </p>
       <ReadState read={catalog} what="what Kiln can add" />
@@ -378,10 +409,7 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
             aria-checked={kind?.kind === k.kind}
             tabIndex={(kind ?? offered.find(canAdd))?.kind === k.kind ? 0 : -1}
             disabled={!canAdd(k)}
-            onClick={() => {
-              setKind(k);
-              setVersion(k.versions[0] ?? "");
-            }}
+            onClick={() => choose(k)}
             className={`rounded-lg border px-3 py-2 text-left disabled:opacity-40 ${kind?.kind === k.kind ? "border-ember bg-ember-soft" : "border-line hover:bg-hover"}`}
           >
             <div className="text-sm font-medium text-text">{k.name}</div>
@@ -392,10 +420,38 @@ export function AddDialog({ sites, onClose }: { sites?: SitesList; onClose: () =
         ))}
       </div>
       {catalog.data?.wrong?.map((w) => (
-        <p key={w.kind} className="mb-0 text-[13px] text-text-2">
-          Your own {w.kind} isn't offered, as its file can't be read: {w.why}
+        <p key={w.kind} className="mb-0 mt-3 text-[13px] text-text-2">
+          Your own {w.kind} isn't offered, as its file can't be read: {w.why}{" "}
+          {onDefine && (
+            <>
+              <button type="button" className={link} aria-label={`Write ${w.kind} anew`} onClick={() => onDefine(w.kind)}>
+                Write it anew…
+              </button>{" "}
+              <button type="button" className={link} aria-label={`Forget ${w.kind}`} onClick={() => forget(w)}>
+                Forget it…
+              </button>
+            </>
+          )}
         </p>
       ))}
+      {onDefine && (kind?.defined || !kind) && (
+        <p className="mb-0 mt-3 flex gap-4 text-[13px] text-text-2">
+          {kind ? (
+            <>
+              <button type="button" className={link} onClick={() => onDefine(kind.kind)}>
+                Change how {kind.name} runs…
+              </button>
+              <button type="button" className={link} onClick={() => forget(kind)}>
+                Forget {kind.name}…
+              </button>
+            </>
+          ) : (
+            <button type="button" className={link} onClick={() => onDefine()}>
+              Not here? Run a program of your own…
+            </button>
+          )}
+        </p>
+      )}
       {kind && !kind.runs_in_project && !kind.defined && (
         // The licence level with the select box, not with its label (the third run's point 10).
         <div className="mt-4 flex items-end gap-4">

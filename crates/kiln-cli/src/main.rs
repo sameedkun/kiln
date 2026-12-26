@@ -880,10 +880,25 @@ enum ServiceAction {
     /// first, and kept in Kiln's folder (ADR 0110).
     Define {
         /// The file, called after the service: nats.toml.
-        file: PathBuf,
+        #[arg(required_unless_present = "staged", conflicts_with = "staged")]
+        file: Option<PathBuf>,
+        /// The app's text instead of a file (`config.stage`).
+        #[arg(long, hide = true, requires = "kind")]
+        staged: Option<String>,
+        /// With --staged: what the service is called.
+        #[arg(long, hide = true, requires = "staged")]
+        kind: Option<String>,
+        /// With --confirmed: what the preview showed, as its question gave it.
+        #[arg(long, hide = true)]
+        shown: Option<String>,
         /// Do not ask for confirmation.
         #[arg(long, short)]
         yes: bool,
+    },
+    /// Show what Kiln keeps of a service of your own.
+    Definition {
+        /// Its name, e.g. nats.
+        kind: String,
     },
     /// Forget a service of your own, once none of it is left.
     Undefine {
@@ -1851,7 +1866,22 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             bin,
         ),
         ServiceAction::Detach { name } => external::detach(&name),
-        ServiceAction::Define { file, yes } => own_service::define(&file, yes),
+        ServiceAction::Define {
+            file,
+            staged,
+            kind,
+            shown,
+            yes,
+        } => own_service::define(
+            match (&file, &staged, &kind) {
+                (_, Some(token), Some(kind)) => own_service::From::Staged { token, kind },
+                (Some(file), ..) => own_service::From::File(file),
+                _ => return Err("name the file, such as nats.toml".into()),
+            },
+            yes,
+            shown.as_deref(),
+        ),
+        ServiceAction::Definition { kind } => own_service::show(&kind),
         ServiceAction::Undefine { kind, yes } => own_service::undefine(&kind, yes),
         ServiceAction::DataFolder { folder, default } => {
             service::set_data_folder(folder.as_deref(), default)

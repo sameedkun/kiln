@@ -51,14 +51,15 @@ export function Dialog({
         wide ? "w-[min(640px,calc(100%-48px))]" : "w-[min(460px,calc(100%-48px))]"
       }`}
     >
-      <form noValidate onSubmit={(e) => e.preventDefault()}>
-      <div className="px-6 pb-5 pt-[22px]">
+      {/* What is long scrolls; the buttons stay in view. */}
+      <form noValidate onSubmit={(e) => e.preventDefault()} className="flex max-h-[calc(100vh-50px)] flex-col">
+      <div className="min-h-0 overflow-auto px-6 pb-5 pt-[22px] [scrollbar-width:thin]">
         <h2 id={titleId} className="m-0 mb-2.5 text-lg leading-7 font-semibold tracking-[-.015em]">
           {title}
         </h2>
         <div className="text-sm text-text-2">{children}</div>
       </div>
-      {footer && <div className="flex justify-end gap-2 px-6 pb-[22px]">{footer}</div>}
+      {footer && <div className="flex shrink-0 justify-end gap-2 px-6 pb-[22px] pt-1">{footer}</div>}
       </form>
     </dialog>
   );

@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useRef, useState, type ReactNode } from "react";
+import { createContext, Fragment, useCallback, useContext, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Dialog } from "../components/Dialog";
 import { useDismissToast, useToast } from "../components/Toast";
@@ -15,7 +15,8 @@ type Preview = NonNullable<JobEvent["changes"]>[number];
 interface Ask {
   title: string;
   args: string[];
-  done: string;
+  /** `null`: whoever asked shows the outcome. */
+  done: string | null;
   events: JobEvent[];
   phase: "previewing" | "ready" | "applying";
   error?: string;
@@ -36,8 +37,8 @@ interface Changes {
   run: (args: string[], done: string | null, onLine?: (event: JobEvent) => void) => Promise<boolean>;
   /** Shows a command's preview, and runs it if the user confirms. Answers whether it was made
    * (or there was nothing to change), once its dialog has closed: false after a Cancel, so a
-   * dialog that asked for it can stay open with what was typed. */
-  confirm: (title: string, args: string[], done: string) => Promise<boolean>;
+   * dialog that asked for it can stay open with what was typed. `done` null: as for `run`. */
+  confirm: (title: string, args: string[], done: string | null) => Promise<boolean>;
   /** Opens a site in the browser; if its name doesn't resolve yet, offers a way. */
   open: (host: string) => void;
   /** For a change without a preview of its own (unlink, remove): asks in words first. */
@@ -97,20 +98,48 @@ export function listChange(c: Preview): { added: string[]; removed: string[]; mo
   return { added, removed, moved, after };
 }
 
+/** Whether all of it is new, or all of it goes: one value for each, and nothing to compare. */
+export const oneSided = (changes: Preview[]): boolean => changes.length > 1 && changes.every((c) => listOf(c) === null) && (changes.every((c) => c.before === null && c.after !== null) || changes.every((c) => c.after === null && c.before !== null));
+
+/** Breaks where a word ends, and inside one only when it has to. */
+const wraps = "[overflow-wrap:anywhere]";
+
+function OneSided({ changes }: { changes: Preview[] }) {
+  return (
+    <dl className="m-0 grid grid-cols-[minmax(90px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-line p-3 text-xs">
+      {changes.map((c) => (
+        <Fragment key={c.target}>
+          <dt className={`text-text-2 ${wraps}`}>{c.target}</dt>
+          <dd className={`m-0 font-mono text-text ${wraps}`}>{c.after ?? c.before}</dd>
+        </Fragment>
+      ))}
+    </dl>
+  );
+}
+
 function ChangeView({ c }: { c: Preview }) {
   const list = listChange(c);
   if (!list) {
     return (
       <div className="mb-2 rounded-lg border border-line p-2.5 font-mono text-xs">
-        <div className="mb-1 break-all text-text-2">{c.target}</div>
-        <div className="break-all">
-          <span className="text-text-3">before </span>
-          {c.before ?? "(none)"}
-        </div>
-        <div className="break-all">
-          <span className="text-text-3">after </span>
-          {c.after ?? "(none)"}
-        </div>
+        <div className={`mb-1 text-text-2 ${wraps}`}>{c.target}</div>
+        {c.before === c.after ? (
+          <div className={wraps}>
+            <span className="text-text-3">as before </span>
+            {c.after ?? "(none)"}
+          </div>
+        ) : (
+          <>
+            <div className={wraps}>
+              <span className="text-text-3">before </span>
+              {c.before ?? "(none)"}
+            </div>
+            <div className={wraps}>
+              <span className="text-text-3">after </span>
+              {c.after ?? "(none)"}
+            </div>
+          </>
+        )}
       </div>
     );
   }
@@ -261,7 +290,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     [execute, toast, dismiss],
   );
 
-  const confirm = useCallback((title: string, args: string[], done: string) => {
+  const confirm = useCallback((title: string, args: string[], done: string | null) => {
     const events: JobEvent[] = [];
     // One question at a time: an earlier one still open is answered by this one taking its place.
     answer(false);
@@ -299,7 +328,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
     if (!end.ok) return setAsk({ ...ask, phase: "ready", error: end.error, failed: true });
     setAsk(null);
     answer(true);
-    toast({ message: ask.done });
+    if (ask.done) toast({ message: ask.done });
   };
   const cancel = () => {
     setAsk(null);
@@ -369,7 +398,7 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
         {!stopped && previews.map((p, i) => (
           <div key={i} className="mt-3">
             <p className="m-0 mb-2 font-medium text-text">{p.summary}</p>
-            {p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
+            {p.changes && oneSided(p.changes) ? <OneSided changes={p.changes} /> : p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
           </div>
         ))}
         {question && !stopped && <p className="m-0 mt-3 text-text">{question}</p>}

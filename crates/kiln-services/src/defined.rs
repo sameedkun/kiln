@@ -50,7 +50,7 @@ struct File {
     download: Option<Download>,
 }
 
-#[derive(Debug, Clone, serde::Deserialize)]
+#[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 struct Download {
     url: String,
@@ -64,6 +64,81 @@ pub struct Definition {
     kind: String,
     file: File,
     ports: Vec<(String, u16)>,
+}
+
+/// All a definition says, for the app's form ([ADR 0115]). The ports are a list: their order counts.
+///
+/// [ADR 0115]: ../../../docs/adr/0115-defining-a-service-in-the-app.md
+#[derive(Debug, serde::Serialize)]
+pub struct Said<'a> {
+    name: &'a str,
+    version: Option<&'a str>,
+    program: &'a str,
+    args: &'a [String],
+    ports: &'a [(String, u16)],
+    dotenv: &'a BTreeMap<String, String>,
+    variables: &'a BTreeMap<String, String>,
+    stop: Option<&'a [String]>,
+    web: Option<&'a str>,
+    license: Option<&'a str>,
+    download: Option<&'a Download>,
+}
+
+/// A character that can't be seen, or changes how the ones around it look.
+fn is_odd(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
+            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e0fff}')
+}
+
+/// `text` with each of those written out.
+fn plain(text: &str) -> String {
+    text.chars()
+        .flat_map(|c| {
+            if is_odd(c) {
+                c.escape_unicode().collect::<Vec<char>>()
+            } else {
+                vec![c]
+            }
+        })
+        .collect()
+}
+
+/// A command as Windows would take it: a word with a space in it, or without a letter, is in quotes,
+/// so that two words never look like one.
+fn command_line<'a>(words: impl IntoIterator<Item = &'a String>) -> String {
+    let words = words.into_iter().map(|w| {
+        if w.is_empty() || w.contains([' ', '"']) {
+            quoted(w)
+        } else {
+            w.clone()
+        }
+    });
+    words.collect::<Vec<_>>().join(" ")
+}
+
+/// `text` in quotes, by Windows' own rule: a backslash counts only before a quote.
+fn quoted(text: &str) -> String {
+    let mut out = String::from('"');
+    let mut slashes = 0;
+    for c in text.chars() {
+        match c {
+            '\\' => slashes += 1,
+            '"' => {
+                out.push_str(&"\\".repeat(slashes + 1));
+                slashes = 0;
+            }
+            _ => slashes = 0,
+        }
+        out.push(c);
+    }
+    out.push_str(&"\\".repeat(slashes));
+    out.push('"');
+    out
 }
 
 fn is_name(text: &str) -> bool {
@@ -90,6 +165,11 @@ impl Definition {
     /// # Errors
     /// What is wrong with it, for whoever wrote it.
     pub fn read(kind: &str, text: &str) -> Result<Self, String> {
+        // The reason may repeat what the file says.
+        Self::check(kind, text).map_err(|e| plain(&e))
+    }
+
+    fn check(kind: &str, text: &str) -> Result<Self, String> {
         if !is_name(kind) || matches!(kind, "bin" | "supervisor" | "external") {
             return Err(format!(
                 "{kind:?} can't be a service's name: the file is called after it, in small letters, digits and '-', such as nats.toml"
@@ -97,7 +177,7 @@ impl Definition {
         }
         if crate::providers().iter().any(|p| p.kind() == kind) {
             return Err(format!(
-                "Kiln has a service called {kind} of its own: call the file something else"
+                "Kiln has a service called {kind} of its own: call yours something else"
             ));
         }
         let file: File = toml::from_str(text).map_err(|e| {
@@ -107,6 +187,10 @@ impl Definition {
         })?;
         if file.name.trim().is_empty() || file.name.len() > 40 {
             return Err("`name` is what the service is called, in up to 40 letters".into());
+        }
+        // It stands in the question itself.
+        if file.name.contains(is_odd) {
+            return Err("`name` has characters in it that can't be seen".into());
         }
         let ports = ports_of(&file.ports)?;
         let this = Self {
@@ -217,6 +301,33 @@ impl Definition {
         self.file.version.as_deref().unwrap_or(LOCAL)
     }
 
+    #[must_use]
+    pub fn said(&self) -> Said<'_> {
+        Said {
+            name: &self.file.name,
+            version: self.file.version.as_deref(),
+            program: &self.file.program,
+            args: &self.file.args,
+            ports: &self.ports,
+            dotenv: &self.file.dotenv,
+            variables: &self.file.variables,
+            stop: self.file.stop.as_deref(),
+            web: self.file.web.as_deref(),
+            license: self.file.license.as_deref(),
+            download: self.file.download.as_ref(),
+        }
+    }
+
+    /// The program, if it is one of this PC's and isn't there. One in the network isn't looked for:
+    /// Windows would sign in to that computer, and the file may be a stranger's.
+    #[must_use]
+    pub fn missing(&self) -> Option<String> {
+        let program = self.file.program.as_str();
+        let network = program.chars().take(2).all(|c| matches!(c, '\\' | '/'));
+        let here = self.file.download.is_none() && !network;
+        (here && !Path::new(program).is_file()).then(|| plain(program))
+    }
+
     /// The archive's file name, from its address.
     fn archive(&self) -> Option<&str> {
         let url = &self.file.download.as_ref()?.url;
@@ -258,31 +369,15 @@ impl Definition {
     /// the rest is shown.
     #[must_use]
     pub fn describe(&self) -> Vec<(String, String)> {
-        let plain = |text: String| -> String {
-            text.chars()
-                .flat_map(|c| {
-                    // Also what turns the direction of the text round.
-                    let odd = c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}');
-                    if odd {
-                        c.escape_unicode().collect::<Vec<char>>()
-                    } else {
-                        vec![c]
-                    }
-                })
-                .collect()
-        };
         self.lines()
             .into_iter()
-            .map(|(what, text)| (what, plain(text)))
+            .map(|(what, text)| (what, plain(&text)))
             .collect()
     }
 
     fn lines(&self) -> Vec<(String, String)> {
-        let mut all = vec![("Runs".to_owned(), {
-            let mut words = vec![self.file.program.clone()];
-            words.extend(self.file.args.iter().cloned());
-            words.join(" ")
-        })];
+        let run = std::iter::once(&self.file.program).chain(&self.file.args);
+        let mut all = vec![("Runs".to_owned(), command_line(run))];
         if let Some(d) = &self.file.download {
             all.push(("Downloaded from".to_owned(), d.url.clone()));
             all.push(("Its SHA-256".to_owned(), d.sha256.to_ascii_lowercase()));
@@ -292,7 +387,13 @@ impl Definition {
         }
         let list = |of: &BTreeMap<String, String>| {
             of.iter()
-                .map(|(k, v)| format!("{k}={v}"))
+                .map(|(k, v)| {
+                    if v.contains([' ', '"', ';']) {
+                        format!("{k}={}", quoted(v))
+                    } else {
+                        format!("{k}={v}")
+                    }
+                })
                 .collect::<Vec<_>>()
                 .join("; ")
         };
@@ -302,7 +403,7 @@ impl Definition {
             all.push(("With".to_owned(), list(&self.file.variables)));
         }
         if let Some(stop) = &self.file.stop {
-            all.push(("Stopped by".to_owned(), stop.join(" ")));
+            all.push(("Stopped by".to_owned(), command_line(stop)));
         }
         if !self.file.dotenv.is_empty() {
             all.push((".env of a project".to_owned(), list(&self.file.dotenv)));
@@ -317,6 +418,7 @@ impl Definition {
         if let Some(license) = &self.file.license {
             all.push(("Licence".to_owned(), license.clone()));
         }
+        all.push(("Called".to_owned(), self.file.name.clone()));
         all
     }
 
@@ -817,6 +919,77 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
         assert_eq!(of("Its page"), "nats.test, from its port http");
         assert_eq!(of("Licence"), "MIT");
         assert!(of("Stopped by").contains("quit") && of("With").contains("NATS_LOG"));
+    }
+
+    #[test]
+    fn two_words_never_look_like_one() {
+        let shown = |words: &[&str]| {
+            command_line(&words.iter().map(|w| (*w).to_owned()).collect::<Vec<_>>())
+        };
+        assert_eq!(
+            shown(&[r"C:\Program Files\x.exe", "-a", "b c", "", r"D:\y\"]),
+            r#""C:\Program Files\x.exe" -a "b c" "" D:\y\"#
+        );
+        assert_eq!(
+            shown(&[r"C:\Program", r"Files\x.exe"]),
+            r"C:\Program Files\x.exe"
+        );
+        assert_eq!(shown(&[r#"say "hi""#, r"a b\"]), r#""say \"hi\"" "a b\\""#);
+        assert_eq!(shown(&[r#"a\"b"#]), r#""a\\\"b""#);
+        // Nor one setting like two.
+        let text = nats().replace("{data}/log", "x; PATH=y");
+        let said = Definition::read("nats", &text).unwrap().describe();
+        assert!(
+            said.contains(&("With".into(), "NATS_LOG=\"x; PATH=y\"".into())),
+            "{said:?}"
+        );
+        // A letter that can't be seen isn't left out, and none is in the name.
+        let text = nats().replace("--store_dir", "--store\u{a0}dir\u{e0041}");
+        let said = Definition::read("nats", &text).unwrap().describe();
+        assert!(said[0].1.contains(r"--store\u{a0}dir\u{e0041}"), "{said:?}");
+        let text = nats().replace("name = \"NATS\"", "name = \"NA\\u001b[2KTS\"");
+        assert!(Definition::read("nats", &text).is_err());
+        // Nor does a reason carry one to the terminal.
+        for odd in ["\"\\u001b[2K\" = 1", "stop = [\"{\\u001b[2K}\"]"] {
+            let why = Definition::read("nats", &format!("{odd}\n{}", nats().replace("stop", "#")));
+            let why = why.unwrap_err();
+            assert!(!why.contains('\u{1b}') && why.contains("[2K"), "{why:?}");
+        }
+    }
+
+    /// The app writes the file from its form (`definition.ts`), and its test has it write this one.
+    #[test]
+    fn what_the_apps_form_writes_is_read_as_it_was_typed() {
+        let text = include_str!("../../../apps/desktop/src/app/definition.toml");
+        let read = Definition::read("odd-words", text).unwrap();
+        assert_eq!(
+            serde_json::to_value(read.said()).unwrap(),
+            serde_json::json!({
+                "name": "Odd \"words\"",
+                "version": null,
+                "program": r"C:\Program Files\Odd\new\tool.exe",
+                "args": ["--port", "{port}", "a b", "", r"C:\x\", "say \"hi\"", "{{as it is}}", "tab\there", "é \u{1f600}", "\u{7f}"],
+                "ports": [["main", 4222], ["http", 8222]],
+                "dotenv": { "ODD_URL": "x://127.0.0.1:{port}/?a=b#c" },
+                "variables": { "ODD_LOG": r"{data}\log" },
+                "stop": ["{program}", "stop"],
+                "web": "http",
+                "license": null,
+                "download": null,
+            })
+        );
+    }
+
+    #[test]
+    fn a_program_that_isnt_there_is_said_and_none_is_looked_for_in_the_network() {
+        let read = |program: &str| {
+            Definition::read("nats", &nats().replace(HERE, program)).map(|d| d.missing().is_some())
+        };
+        if cfg!(windows) {
+            assert_eq!(read(HERE), Ok(true));
+            assert_eq!(read(r"\\server\share\x.exe"), Ok(false));
+            assert_eq!(read("//server/share/x.exe"), Ok(false));
+        }
     }
 
     #[test]

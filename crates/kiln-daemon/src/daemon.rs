@@ -312,6 +312,7 @@ impl Daemon {
         "node.available",
         "services.list",
         "services.catalog",
+        "services.definition",
         "history.list",
         "doctor.report",
         "jobs.start",
@@ -1335,6 +1336,7 @@ impl Handler for Daemon {
             "site.commands" => self.site_commands(params),
             "config.show" => self.read(&["config", "show", config_target(params)?]),
             "config.stage" => self.stage(params),
+            "services.definition" => self.read(&["service", "definition", own_kind(params)?]),
             "notifications.list" => Ok(self.notices.list()),
             "notifications.clear" => {
                 self.notices.clear();
@@ -1415,6 +1417,24 @@ fn stage_token() -> String {
         nanos,
         count ^ u64::from(std::process::id()) << 32
     )
+}
+
+/// `params.kind`, a service of the user's own (ADR 0115): a name, with nothing in it that could be an
+/// option or a path.
+fn own_kind(params: &Value) -> Result<&str, RpcError> {
+    let kind = params["kind"]
+        .as_str()
+        .ok_or_else(|| RpcError::kiln("params.kind is missing"))?;
+    let plain = !kind.is_empty()
+        && !kind.starts_with('-')
+        && kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if plain {
+        Ok(kind)
+    } else {
+        Err(RpcError::kiln(format!(
+            "{kind:?} isn't the name of a service of your own"
+        )))
+    }
 }
 
 /// `params.target` as `php:<version>`, `env:<site>` or `service:<instance>` (ADR 0089 §1),

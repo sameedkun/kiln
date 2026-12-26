@@ -1785,3 +1785,16 @@ commits and PRs.
 - **Fix:** where the `.env` was just made and still has the example's address, it gets the site's.
 - In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
   has an `echo`, and a run without output says so.
+
+### I-154: what a service of your own would run could be shown wrongly (fixed)
+
+- **Found:** 2026-12-26, while the question was brought into the app. In 0.1.6, only in the terminal.
+- **Cause and effect:** `kiln service define` shows what a file would run, and asks.
+  - It put the program and its arguments together with spaces, so `C:\Program Files\x.exe` and `C:\Program` with
+    the argument `Files\x.exe` looked the same.
+  - The service's name, and a reason that repeats the file's words, were printed as they are. A stranger's file could
+    hold characters there that move a terminal's cursor, and draw over the lines above.
+  - Some characters that can't be seen were left as they are in the rest.
+- **Fix:** the command is written as Windows takes it, with quotes. Such characters are written out everywhere, and a name
+  with one is refused.
+- In passing: `--json`, which the app uses, left out that the program runs as you.

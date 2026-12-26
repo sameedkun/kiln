@@ -1,6 +1,8 @@
-//! `kiln service define|undefine` ([ADR 0110]): a program of the user's own as a kind of service.
+//! `kiln service define|definition|undefine` ([ADR 0110]): a program of the user's own as a kind of
+//! service, from a file or from the app's form ([ADR 0115]).
 //!
 //! [ADR 0110]: ../../../docs/adr/0110-a-service-of-your-own.md
+//! [ADR 0115]: ../../../docs/adr/0115-defining-a-service-in-the-app.md
 
 use std::path::{Path, PathBuf};
 
@@ -35,59 +37,52 @@ fn instances(kind: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
-fn read(file: &Path) -> Result<(Definition, String), String> {
+/// Where a definition comes from.
+#[derive(Debug, Clone, Copy)]
+pub enum From<'a> {
+    /// A file, called after its service.
+    File(&'a Path),
+    /// The app's text, staged with kilnd, and what the service is called.
+    Staged { token: &'a str, kind: &'a str },
+}
+
+fn read(from: From) -> Result<(Definition, String), String> {
+    let (file, kind, said) = match from {
+        From::File(file) => {
+            let kind = file
+                .file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_suffix(".toml"))
+                .ok_or(
+                    "a definition is a .toml file called after its service, such as nats.toml",
+                )?;
+            (file.to_path_buf(), kind, format!("{}: ", file.display()))
+        }
+        From::Staged { token, kind } => (crate::config::staged_path(token)?, kind, String::new()),
+    };
     let cannot = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
-    if std::fs::metadata(file).map_err(cannot)?.len() > MOST {
-        return Err(format!("{} is too big for a definition", file.display()));
+    if std::fs::metadata(&file).map_err(cannot)?.len() > MOST {
+        return Err(format!("{said}too big for a definition"));
     }
-    let text = std::fs::read_to_string(file).map_err(cannot)?;
-    let kind = file
-        .file_name()
-        .and_then(|n| n.to_str())
-        .and_then(|n| n.strip_suffix(".toml"))
-        .ok_or("a definition is a .toml file called after its service, such as nats.toml")?;
+    let text = std::fs::read_to_string(&file).map_err(cannot)?;
     // Windows' own habit: a byte order mark in front.
     let text = text.strip_prefix('\u{feff}').unwrap_or(&text).to_owned();
-    let read = Definition::read(kind, &text).map_err(|e| format!("{}: {e}", file.display()))?;
+    let read = Definition::read(kind, &text).map_err(|e| format!("{said}{e}"))?;
     Ok((read, text))
 }
 
-/// `kiln service define <file>`: keeps the definition, once the user has seen what it runs.
-pub fn define(file: &Path, yes: bool) -> Result<(), String> {
-    let (new, text) = read(file)?;
-    let kind = new.kind().to_owned();
-    // `kiln.toml` means one of Kiln's by it.
-    let meant = crate::services_up::kind_of(&kind);
-    if meant != kind {
-        return Err(format!(
-            "{kind} is another name for Kiln's {meant}: call the file something else"
-        ));
+/// What a yes to `text` as `kind` is a yes to, where `old` is what Kiln has now.
+fn digest(kind: &str, old: Option<&str>, text: &str) -> String {
+    let all = serde_json::json!([kind, old, text]);
+    kiln_pki::sha256_fingerprint(all.to_string().as_bytes()).replace(':', "")
+}
+
+/// What the file says now, beside what it said `before`: all of it, also what stays.
+fn show_change(summary: &str, before: &[(String, String)], mut said: Vec<(String, String)>) {
+    if said == before {
+        // Only its comments, or how it is written: still a change to the file, and shown as one.
+        said.push(("Its file".into(), "the same, written differently".into()));
     }
-    let to = kept(&kind)?;
-    let old = std::fs::read_to_string(&to).ok();
-    if old.as_deref() == Some(text.as_str()) {
-        say!("Kiln has {kind} as this file says: `kiln service add {kind}` runs one.");
-        return Ok(());
-    }
-    let before = old.and_then(|old| Definition::read(&kind, &old).ok());
-    let there = instances(&kind)?;
-    if let Some(before) = &before
-        && new.clashes_with(before)
-        && !there.is_empty()
-    {
-        return Err(format!(
-            "{} runs version {} with another program: give this one another `version`",
-            there.join(", "),
-            new.version()
-        ));
-    }
-    let before = before.map(|d| d.describe()).unwrap_or_default();
-    let summary = if before.is_empty() {
-        format!("{} ({kind}), a service of your own", new.name())
-    } else {
-        format!("{} ({kind}), changed", new.name())
-    };
-    let said = new.describe();
     let was = |what: &str| {
         before
             .iter()
@@ -100,7 +95,7 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
         .collect();
     if crate::out::json() {
         crate::out::preview(&kiln_ops::Preview {
-            summary: summary.clone(),
+            summary: summary.to_owned(),
             changes: said
                 .iter()
                 .map(|(what, now)| kiln_ops::Change {
@@ -127,16 +122,12 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
             say!("  {what}: nothing any more");
             say!("    was: {was}");
         }
-        say!("It runs as you, with all you may do. Kiln knows of it only what the file says.");
     }
-    if !yes && !crate::apply::confirm("Keep this service?") {
-        say!("Nothing was changed.");
-        return Ok(());
-    }
-    std::fs::create_dir_all(folder()?)
-        .and_then(|()| std::fs::write(&to, &text))
-        .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
-    say!("Kept as {}.", to.display());
+}
+
+/// What to do with it, once it is kept.
+fn say_next(new: &Definition, there: Vec<String>) {
+    let kind = new.kind();
     if there.is_empty() {
         say!("`kiln service add {kind}` runs one.");
     } else {
@@ -152,19 +143,141 @@ pub fn define(file: &Path, yes: bool) -> Result<(), String> {
             );
         }
     }
+}
+
+/// `kiln service define <file>`: keeps the definition, once the user has seen what it runs. `shown`:
+/// what the question of a preview gave, without which `--confirmed` keeps nothing.
+pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> {
+    let used = || {
+        // Read once more after the question, then not needed.
+        if let From::Staged { token, .. } = from
+            && let Ok(file) = crate::config::staged_path(token)
+        {
+            let _ = std::fs::remove_file(file);
+        }
+    };
+    let (new, text) = read(from)?;
+    let kind = new.kind().to_owned();
+    // `kiln.toml` means one of Kiln's by it.
+    let meant = crate::services_up::kind_of(&kind);
+    if meant != kind {
+        return Err(format!(
+            "{kind} is another name for Kiln's {meant}: call yours something else"
+        ));
+    }
+    let to = kept(&kind)?;
+    let old = std::fs::read_to_string(&to).ok();
+    if old.as_deref() == Some(text.as_str()) {
+        say!("Kiln has {kind} as this file says: `kiln service add {kind}` runs one.");
+        used();
+        return Ok(());
+    }
+    let digest = digest(&kind, old.as_deref(), &text);
+    let answered = crate::out::json() && crate::out::confirmed();
+    if answered && shown != Some(digest.as_str()) {
+        return Err(format!(
+            "what {kind} would run isn't what was shown: look at it again, then keep it"
+        ));
+    }
+    let before = old
+        .as_deref()
+        .and_then(|old| Definition::read(&kind, old).ok());
+    let there = instances(&kind)?;
+    if let Some(before) = &before
+        && new.clashes_with(before)
+        && !there.is_empty()
+    {
+        return Err(format!(
+            "{} runs version {} with another program: give this one another `version`",
+            there.join(", "),
+            new.version()
+        ));
+    }
+    let before = before.map(|d| d.describe()).unwrap_or_default();
+    let what_for = match (&old, before.is_empty()) {
+        (None, _) => "a service of your own",
+        (Some(_), true) => "in place of a file that can't be read",
+        (Some(_), false) => "changed",
+    };
+    show_change(
+        &format!("{} ({kind}), {what_for}", new.name()),
+        &before,
+        new.describe(),
+    );
+    if let Some(program) = new.missing() {
+        say!("There is no {program} now: it can't be added before there is.");
+    }
+    say!("It runs as you, with all you may do. Kiln knows of it only what this says.");
+    let question = "Keep this service?";
+    let agrees = || {
+        if crate::out::json() {
+            crate::out::confirm_with(question, &["--shown", &digest])
+        } else {
+            crate::apply::confirm(question)
+        }
+    };
+    if !yes && !agrees() {
+        say!("Nothing was changed.");
+        return Ok(());
+    }
+    // Something else may have changed it while the question was open.
+    if std::fs::read_to_string(&to).ok() != old {
+        return Err(format!(
+            "Kiln's {kind} was changed while you were asked: look at it again"
+        ));
+    }
+    std::fs::create_dir_all(folder()?)
+        .and_then(|()| std::fs::write(&to, &text))
+        .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    used();
+    say!("Kept as {}.", to.display());
+    say_next(&new, there);
+    Ok(())
+}
+
+/// The file Kiln keeps for `kind`.
+fn found(kind: &str) -> Result<PathBuf, String> {
+    // Only a name, as it becomes a file's.
+    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return Err(format!("{kind:?} isn't a service's name"));
+    }
+    let file = kept(kind)?;
+    if file.is_file() {
+        Ok(file)
+    } else {
+        Err(format!("you have no service of your own called {kind}"))
+    }
+}
+
+/// `kiln service definition <kind>`: the file as it is, and for the app what it says, or what is wrong
+/// with it.
+pub fn show(kind: &str) -> Result<(), String> {
+    let file = found(kind)?;
+    let cannot = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
+    if std::fs::metadata(&file).map_err(cannot)?.len() > MOST {
+        return Err(format!("{} is too big for a definition", file.display()));
+    }
+    let text = std::fs::read_to_string(&file).map_err(cannot)?;
+    if !crate::out::json() {
+        say!("# {}", file.display());
+        say!("{}", text.trim_end());
+        return Ok(());
+    }
+    let read = Definition::read(kind, &text);
+    crate::out::data(serde_json::json!({
+        "kind": kind,
+        "path": file,
+        "text": text,
+        "said": read.as_ref().ok().map(Definition::said),
+        "wrong": read.as_ref().err(),
+        "instances": instances(kind)?,
+    }));
     Ok(())
 }
 
 /// `kiln service undefine <kind>`: refused while one is there.
 pub fn undefine(kind: &str, yes: bool) -> Result<(), String> {
-    // Only a name, as it becomes a file's.
-    if !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!("{kind:?} isn't a service's name"));
-    }
-    let file = kept(kind)?;
-    if !file.is_file() {
-        return Err(format!("you have no service of your own called {kind}"));
-    }
+    let file = found(kind)?;
     let there = instances(kind)?;
     if !there.is_empty() {
         return Err(format!(
@@ -172,15 +285,27 @@ pub fn undefine(kind: &str, yes: bool) -> Result<(), String> {
             there.join(", ")
         ));
     }
+    // What it said, as it can't be brought back: a file that can't be read has only its place.
+    let said = std::fs::read_to_string(&file)
+        .ok()
+        .and_then(|text| Some(Definition::read(kind, &text).ok()?.describe()))
+        .unwrap_or_else(|| vec![(file.display().to_string(), "its file".into())]);
     if crate::out::json() {
         crate::out::preview(&kiln_ops::Preview {
             summary: format!("Forget the service {kind}"),
-            changes: vec![kiln_ops::Change {
-                target: file.display().to_string(),
-                before: Some("its definition".into()),
-                after: None,
-            }],
+            changes: said
+                .into_iter()
+                .map(|(target, was)| kiln_ops::Change {
+                    target,
+                    before: Some(was),
+                    after: None,
+                })
+                .collect(),
         });
+    } else {
+        for (what, was) in said {
+            say!("  {what}: {was}");
+        }
     }
     if !yes && !crate::apply::confirm(&format!("Delete {}?", file.display())) {
         say!("Nothing was changed.");

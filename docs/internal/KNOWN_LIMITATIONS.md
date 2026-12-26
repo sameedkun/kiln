@@ -95,5 +95,9 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   commands or queue workers. Other sites show a request's time and status.
 - Unlinking a site, unparking a folder and removing a proxy can't be undone from History: they are Kiln's own
   records, not changes to the PC. Linking the folder again brings a site back without its HTTPS and other names.
+- Defining a service of your own that Kiln downloads takes a file. The form changes the rest of one, not its
+  address or checksum.
+- A page of the app that ran somebody else's script could say yes for the user, to a program of its own as to
+  `kiln tinker` ([ADR 0115](../adr/0115-defining-a-service-in-the-app.md)). It loads nothing from elsewhere.
 - The design gallery shows the app's components and its tray popup, not its pages. Those are looked at and
   checked in the dev harness, with a made-up Kiln behind them.
