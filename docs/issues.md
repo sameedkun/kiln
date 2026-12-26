@@ -1785,3 +1785,11 @@ commits and PRs.
 - **Fix:** where the `.env` was just made and still has the example's address, it gets the site's.
 - In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
   has an `echo`, and a run without output says so.
+
+### I-154: a database with a trigger from MySQL 5.7 or MariaDB couldn't be copied to MySQL 8 (fixed)
+
+- **Found:** 2026-12-26, by copying out of a real MySQL 5.7 container.
+- **Cause:** 5.7 and MariaDB write the mode `NO_AUTO_CREATE_USER` before every trigger and routine. MySQL 8
+  has it no more and refuses the whole line.
+- **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
+- **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.

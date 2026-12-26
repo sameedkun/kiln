@@ -12,9 +12,13 @@
 
 #![cfg(target_os = "linux")]
 
-use std::path::{Path, PathBuf};
+mod postgres;
+
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
+
+use postgres::Postgres;
 
 /// Public, without Docker Hub's limit on how often a machine may ask. The last part of the name,
 /// which Kiln goes by, is the same.
@@ -227,7 +231,8 @@ fn mysql_like(kind: &str, image: &str, client: &str, versions: &[&str], to: &str
     drop(theirs);
     let file = kiln.dir.path().join("copy.sql");
     kiln.ok(&["db", "dump", to, "shop", "--output", file.to_str().unwrap()]);
-    let dump = std::fs::read_to_string(&file).unwrap();
+    // Its bytes are in it as they are.
+    let dump = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
     assert!(dump.contains("日本 🔥") && dump.contains("noted"), "{dump}");
 }
 
@@ -268,84 +273,6 @@ fn machines_postgres() -> (PathBuf, u32) {
         .expect("this machine has no PostgreSQL server")
 }
 
-struct Postgres {
-    bin: PathBuf,
-    data: PathBuf,
-}
-
-impl Postgres {
-    /// A server of the machine's `PostgreSQL`, recorded as Kiln's own service `ours`.
-    fn as_kilns(kiln: &Kiln, programs: &Path) -> Self {
-        let services = kiln.dir.path().join("data/kiln/services");
-        let kilns_bin = services.join("bin/postgres/test/bin");
-        std::fs::create_dir_all(&kilns_bin).unwrap();
-        std::fs::create_dir_all(services.join("ours")).unwrap();
-        let (bin, data) = (programs.join("bin"), services.join("ours/data"));
-        for (program, name) in [
-            ("postgres", "kiln-postgres"),
-            ("psql", "psql"),
-            ("pg_dump", "pg_dump"),
-        ] {
-            std::os::unix::fs::symlink(bin.join(program), kilns_bin.join(name)).unwrap();
-        }
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port();
-        let run = |program: &str, args: &[&str]| {
-            let (ok, text) = output(
-                Command::new(bin.join(program))
-                    .arg("-D")
-                    .arg(&data)
-                    .args(args),
-            );
-            assert!(ok, "{program}: {text}");
-        };
-        run(
-            "initdb",
-            &[
-                "--username=postgres",
-                "--auth=trust",
-                "--encoding=UTF8",
-                "--locale=C",
-            ],
-        );
-        let options =
-            format!("-p {port} -c listen_addresses=127.0.0.1 -c unix_socket_directories=");
-        let log = services.join("ours/ours.log");
-        run(
-            "pg_ctl",
-            &["-w", "-l", log.to_str().unwrap(), "-o", &options, "start"],
-        );
-        let (mut store, _) =
-            kiln_state::StateStore::open_dir(&kiln.dir.path().join("state/kiln")).unwrap();
-        store
-            .put_service(&kiln_state::ServiceRecord {
-                name: "ours".to_owned(),
-                kind: "postgres".to_owned(),
-                version: "test".to_owned(),
-                ports: [("postgres".to_owned(), port)].into(),
-                enabled: true,
-                project: None,
-                data_root: None,
-            })
-            .unwrap();
-        Self { bin, data }
-    }
-}
-
-impl Drop for Postgres {
-    fn drop(&mut self) {
-        let _ = output(
-            Command::new(self.bin.join("pg_ctl"))
-                .arg("-D")
-                .arg(&self.data)
-                .args(["-m", "immediate", "stop"]),
-        );
-    }
-}
-
 #[test]
 #[ignore = "needs Docker and PostgreSQL: see the top of this file"]
 fn a_postgres_container_is_copied_into_a_postgres_of_kilns() {
@@ -383,7 +310,13 @@ fn a_postgres_container_is_copied_into_a_postgres_of_kilns() {
     let kiln = Kiln::new();
     // `kiln` makes its folders and state by itself first.
     kiln.ok(&["service", "list"]);
-    let _ours = Postgres::as_kilns(&kiln, &programs);
+    let services = kiln.dir.path().join("data/kiln/services");
+    let _ours = Postgres::serve(
+        &programs,
+        &services.join("ours/data"),
+        &["--encoding=UTF8", "--locale=C"],
+    )
+    .as_kilns(&kiln.dir.path().join("state/kiln"), &services, "ours");
     kiln.attach("postgres", &theirs);
     let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(

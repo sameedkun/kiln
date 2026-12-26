@@ -58,7 +58,9 @@ people it is for come from DBngin, Herd or XAMPP, and use an app. What the app n
   makes that database again.
 - A finished copy's result is there until the user moves on, 20 more jobs have run, or kilnd stops.
 - Whoever reads `--json` may see `item` lines and must pass over kinds it doesn't know.
-- Copying between two of Kiln's own servers, such as MySQL 8.4 to 9.7, stays in the terminal.
+- Copying between two of Kiln's own servers, such as MySQL 8.4 to 9.7, is on the same page since 2026-12-26:
+  reached from the server's Databases tab, or from "Kiln's own" in the list, which is there once two of them
+  could take each other's databases.
 - A running copy can be stopped since [ADR 0109](0109-stopping-a-copy.md).
 
 ## Alternatives considered
