@@ -12,7 +12,7 @@ import {
   Stop16Filled,
   Table16Regular,
 } from "@fluentui/react-icons";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Button } from "../components/Button";
 import { Notice } from "../components/Notice";
 import { Dialog } from "../components/Dialog";
@@ -376,6 +376,11 @@ export function AddDialog({
     else if (!now && kind) setKind(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [catalog.data]);
+  // The one it opened with may be below what the list shows.
+  const list = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (chosen && kind?.kind === chosen) list.current?.querySelector('[aria-checked="true"]')?.scrollIntoView?.({ block: "nearest" });
+  }, [chosen, kind?.kind]);
   const forget = (k: { kind: string; name?: string }) => confirm(`Forget ${k.name ?? k.kind}?`, ["service", "undefine", k.kind], `Kiln forgot ${k.name ?? k.kind}. The program itself is as it was.`);
   return (
     <JobDialog
@@ -400,7 +405,7 @@ export function AddDialog({
           : "Kiln downloads it once, checks it against a pinned hash, and runs it on this PC only (127.0.0.1)."}
       </p>
       <ReadState read={catalog} what="what Kiln can add" />
-      <div role="radiogroup" aria-label="Service" onKeyDown={radioKeys} className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
+      <div ref={list} role="radiogroup" aria-label="Service" onKeyDown={radioKeys} className="grid max-h-[300px] grid-cols-2 gap-2 overflow-auto">
         {offered.map((k) => (
           <button
             key={k.kind}

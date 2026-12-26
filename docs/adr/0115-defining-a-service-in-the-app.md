@@ -25,12 +25,14 @@ knows, and never hands over a program to run. The one file it names is a `.sql` 
    - Kiln writes the file, never the page. The staged text is deleted once it was kept. One that wasn't goes a day
      later, when something else is staged.
 2. **A yes is to what was shown.** The question carries a digest of the service's name, the text, and what Kiln
-   has now. Without it, or with another one, nothing is kept.
+   has now. Without it, or with another one, nothing is kept, and the app offers to look again.
 3. **Through the API only staged text.** `service define` takes `--staged`, `--kind` and `--shown` there, and refuses
    anything else. A path would let the page read any file through the command's error messages.
 4. **The question can't mislead,** in the terminal either ([I-156](../issues.md#i-156)):
    - the command is written as Windows takes it, a word with a space in quotes;
    - characters that can't be seen are written out, also in reasons, and a name with one is refused;
+   - the app shows each value letter after letter, so Hebrew or Arabic ones in it don't turn a path round;
+   - it says when a site already has the name the service's page would get;
    - the app says too that it runs as you, with all you may do;
    - every line is shown, also those that stay as they are, and dialogs keep their buttons in view.
 5. **Files come only from the user's hand.** "Choose…" gives the page a program's path. "Have a file for it?" gives it the

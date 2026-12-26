@@ -89,10 +89,12 @@ fn is_odd(c: char) -> bool {
     c.is_control()
         || (c.is_whitespace() && c != ' ')
         || matches!(c,
-            '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
+            '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{17b4}' | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
             | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
-            | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
+            | '\u{fff0}'..='\u{fffb}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}')
 }
 
@@ -151,13 +153,28 @@ fn is_name(text: &str) -> bool {
         && !text.ends_with('-')
 }
 
-/// A path that stays inside the folder it is taken from.
+/// A name that Windows gives to a device, whatever stands behind a dot in it: no folder or file can
+/// be made with it.
+fn is_device(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name).trim_end();
+    let stem = stem.to_ascii_lowercase();
+    matches!(
+        stem.as_str(),
+        "con" | "prn" | "aux" | "nul" | "conin$" | "conout$"
+    ) || ["com", "lpt"].iter().any(|port| {
+        stem.strip_prefix(port)
+            .is_some_and(|n| n.len() == 1 && n.starts_with(|c: char| c.is_ascii_digit()))
+    })
+}
+
+/// A path that stays inside the folder it is taken from. Windows leaves out a dot or a space at the end
+/// of a name, so `.. ` would be `..`.
 fn is_inside(path: &str) -> bool {
     !path.is_empty()
         && !path.contains([':', '\\'])
         && path
             .split('/')
-            .all(|part| !part.is_empty() && part != "." && part != "..")
+            .all(|part| !part.is_empty() && !part.ends_with(['.', ' ']) && !is_device(part))
 }
 
 impl Definition {
@@ -174,6 +191,11 @@ impl Definition {
         if !is_name(kind) || matches!(kind, "bin" | "supervisor" | "external") {
             return Err(format!(
                 "{kind:?} can't be a service's name: the file is called after it, in small letters, digits and '-', such as nats.toml"
+            ));
+        }
+        if is_device(kind) {
+            return Err(format!(
+                "Windows keeps the name {kind} for a device: call yours something else"
             ));
         }
         if crate::providers().iter().any(|p| p.kind() == kind) {
@@ -211,6 +233,9 @@ impl Definition {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || ".-_+".contains(c))
             || version.starts_with('.')
+            // A folder is called after it.
+            || version.ends_with('.')
+            || is_device(version)
         {
             return Err(format!("{version:?} isn't a `version` such as \"2.12.0\""));
         }
@@ -329,6 +354,51 @@ impl Definition {
         (here && !Path::new(program).is_file()).then(|| plain(program))
     }
 
+    /// Whether Kiln downloads its program.
+    #[must_use]
+    pub fn is_download(&self) -> bool {
+        self.file.download.is_some()
+    }
+
+    /// Whether one of its ports has a web page.
+    #[must_use]
+    pub fn has_page(&self) -> bool {
+        self.file.web.is_some()
+    }
+
+    /// Whether `bin` has this very program, and not another under the same version.
+    #[must_use]
+    pub fn installed(&self, bin: &Path) -> bool {
+        if !self.is_download() {
+            return Path::new(&self.file.program).is_file();
+        }
+        let link = format!("{}{EXE_SUFFIX}", self.link());
+        bin.join(link).is_file() && self.launched(bin).is_file()
+    }
+
+    /// What a new or changed one is held to, and one that was kept earlier isn't, as it runs: a stop
+    /// command that is found. By its name alone it mostly isn't, and then the program is ended hard.
+    ///
+    /// # Errors
+    /// What its first word has to be.
+    pub fn check_stop(&self) -> Result<(), String> {
+        let Some(first) = self.file.stop.as_ref().and_then(|stop| stop.first()) else {
+            return Ok(());
+        };
+        if first == "{program}" || Path::new(first).is_absolute() {
+            return Ok(());
+        }
+        Err(format!(
+            "`stop` begins with {{program}} or the whole path of a program, not {}",
+            plain(&quoted(first))
+        ))
+    }
+
+    /// The program's name in Kiln's folder, without its ending.
+    fn link(&self) -> String {
+        format!("kiln-{}{}", self.kind, self.mark())
+    }
+
     /// The archive's file name, from its address.
     fn archive(&self) -> Option<&str> {
         let url = &self.file.download.as_ref()?.url;
@@ -367,16 +437,16 @@ impl Definition {
     }
 
     /// What it means, for the user to agree to: all the file says, and nothing in it can change how
-    /// the rest is shown.
+    /// the rest is shown. `tld` is what sites' names end with.
     #[must_use]
-    pub fn describe(&self) -> Vec<(String, String)> {
-        self.lines()
+    pub fn describe(&self, tld: &str) -> Vec<(String, String)> {
+        self.lines(tld)
             .into_iter()
             .map(|(what, text)| (what, plain(&text)))
             .collect()
     }
 
-    fn lines(&self) -> Vec<(String, String)> {
+    fn lines(&self, tld: &str) -> Vec<(String, String)> {
         let run = std::iter::once(&self.file.program).chain(&self.file.args);
         let mut all = vec![("Runs".to_owned(), command_line(run))];
         if let Some(d) = &self.file.download {
@@ -410,7 +480,7 @@ impl Definition {
             all.push((".env of a project".to_owned(), list(&self.file.dotenv)));
         }
         if let Some(web) = &self.file.web {
-            let site = format!("{}.test, from its port {web}", self.kind);
+            let site = format!("{}.{tld}, from its port {web}", self.kind);
             all.push(("Its page".to_owned(), site));
         }
         if let Some(version) = &self.file.version {
@@ -452,7 +522,7 @@ impl Definition {
         match &self.file.download {
             None => PathBuf::from(&self.file.program),
             Some(d) if d.folder.is_some() => bin.join(&self.file.program),
-            Some(_) => bin.join(format!("kiln-{}{}{EXE_SUFFIX}", self.kind, self.mark())),
+            Some(_) => bin.join(format!("{}{EXE_SUFFIX}", self.link())),
         }
     }
 }
@@ -564,7 +634,7 @@ impl Defined {
             license: forever(of.file.license.as_deref().unwrap_or("not said")),
             ports: Vec::leak(ports),
             releases: Vec::leak(vec![release]),
-            link: forever(&format!("kiln-{kind}{}", of.mark())),
+            link: forever(&of.link()),
             web: of.file.web.as_deref().map(|role| (kind, forever(role))),
             dotenv: of
                 .file
@@ -607,10 +677,7 @@ impl ServiceProvider for Defined {
     }
 
     fn installed(&self, bin: &Path) -> bool {
-        match self.of.file.download {
-            None => Path::new(&self.of.file.program).is_file(),
-            Some(_) => self.executable(bin).is_file() && self.of.launched(bin).is_file(),
-        }
+        self.of.installed(bin)
     }
 
     fn check(&self, bin: &Path) -> Result<(), String> {
@@ -856,9 +923,47 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
                 .unwrap_err()
                 .contains("whole path")
         );
-        for kind in ["mysql", "Nats", "../nats", "supervisor", "", "a b", "nats-"] {
+        for kind in [
+            "mysql",
+            "Nats",
+            "../nats",
+            "supervisor",
+            "",
+            "a b",
+            "nats-",
+            "nul",
+            "con",
+            "com0",
+            "lpt9",
+        ] {
             assert!(Definition::read(kind, &good).is_err(), "{kind}");
         }
+        for kind in ["console", "com10", "null", "com-1"] {
+            assert!(Definition::read(kind, &good).is_ok(), "{kind}");
+        }
+    }
+
+    #[test]
+    fn a_stop_command_is_one_that_is_found() {
+        let of = |first: &str| {
+            let text = nats().replace("[\"{program}\"", &format!("[{first}"));
+            Definition::read("nats", &text).unwrap().check_stop()
+        };
+        assert_eq!(of("\"{program}\""), Ok(()));
+        assert_eq!(of(&format!("'{HERE}'")), Ok(()));
+        for no in [
+            "\"nats-server\"",
+            "\"./stop.cmd\"",
+            "\"{data}/stop\"",
+            "\"\"",
+        ] {
+            assert!(of(no).unwrap_err().contains("{program}"), "{no}");
+        }
+        let none = nats().replace("stop =", "# stop =");
+        assert_eq!(
+            Definition::read("nats", &none).unwrap().check_stop(),
+            Ok(())
+        );
     }
 
     #[test]
@@ -881,6 +986,14 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
             text(v, "C:/x.exe", url, &sha, ""),
             text(v, "x.exe", url, &sha, "folder = \"..\""),
             text(v, "x.exe", url, &sha, "folder = \"a/b\""),
+            // Windows leaves the space out, and a device is no folder.
+            text(v, ".. /x.exe", url, &sha, ""),
+            text(v, "a./x.exe", url, &sha, ""),
+            text(v, "a/NUL.txt", url, &sha, ""),
+            text(v, "x.exe", url, &sha, "folder = \"aux\""),
+            text("version = \"con\"", "x.exe", url, &sha, ""),
+            text("version = \"Lpt1.2\"", "x.exe", url, &sha, ""),
+            text("version = \"1.\"", "x.exe", url, &sha, ""),
         ] {
             assert!(Definition::read("x", &bad).is_err(), "{bad}");
         }
@@ -917,13 +1030,13 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
         let text = nats()
             .replace("name = \"NATS\"", "name = \"NATS\"\nlicense = \"MIT\"")
             .replace("\"-m\"", "\"\\u001b[2K\\r  Runs: nice.exe\\u202e\"");
-        let said = Definition::read("nats", &text).unwrap().describe();
+        let said = Definition::read("nats", &text).unwrap().describe("wip");
         let of = |what: &str| &said.iter().find(|(w, _)| w == what).unwrap().1;
         assert!(
             of("Runs").contains("\\u{1b}[2K\\u{d}  Runs: nice.exe\\u{202e}"),
             "{said:?}"
         );
-        assert_eq!(of("Its page"), "nats.test, from its port http");
+        assert_eq!(of("Its page"), "nats.wip, from its port http");
         assert_eq!(of("Licence"), "MIT");
         assert!(of("Stopped by").contains("quit") && of("With").contains("NATS_LOG"));
     }
@@ -945,18 +1058,27 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
         assert_eq!(shown(&[r#"a\"b"#]), r#""a\\\"b""#);
         // Nor one setting like two.
         let text = nats().replace("{data}/log", "x; PATH=y");
-        let said = Definition::read("nats", &text).unwrap().describe();
+        let said = Definition::read("nats", &text).unwrap().describe("test");
         assert!(
             said.contains(&("With".into(), "NATS_LOG=\"x; PATH=y\"".into())),
             "{said:?}"
         );
         // A letter that can't be seen isn't left out, and none is in the name.
-        let text = nats().replace("--store_dir", "--store\u{a0}dir\u{e0041}\u{2800}");
-        let said = Definition::read("nats", &text).unwrap().describe();
-        assert!(
-            said[0].1.contains(r"--store\u{a0}dir\u{e0041}\u{2800}"),
-            "{said:?}"
-        );
+        for odd in [
+            '\u{a0}',
+            '\u{34f}',
+            '\u{17b4}',
+            '\u{2800}',
+            '\u{fff0}',
+            '\u{13430}',
+            '\u{1bca0}',
+            '\u{e0041}',
+        ] {
+            let text = nats().replace("--store_dir", &format!("--store{odd}dir"));
+            let said = Definition::read("nats", &text).unwrap().describe("test");
+            let written = format!("--store{}dir", odd.escape_unicode());
+            assert!(said[0].1.contains(&written), "{said:?}");
+        }
         let text = nats().replace("name = \"NATS\"", "name = \"NA\\u001b[2KTS\"");
         assert!(Definition::read("nats", &text).is_err());
         // Nor does a reason carry one to the terminal.

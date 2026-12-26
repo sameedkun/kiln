@@ -1849,6 +1849,28 @@ commits and PRs.
 - In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
   looked at the wrong element, so it had passed.
 
+### I-160: the page of a service of your own took a site's name, or stayed for good (fixed)
+
+- **Found:** 2026-12-26, by a second review of defining one in the app, and tried.
+- **Cause and effect:**
+  - Kiln looked for its name among linked sites and proxies only. With `shop` in a parked folder, a service `shop` with
+    a page took `shop.test` from it. Kiln's own services did the same.
+  - Which proxy was the service's was worked out from its file as it is now. With `web` taken out of it, or its port
+    renamed, the proxy stayed after the service was removed.
+- **Fix:** a parked site's name is taken too, and the question says so. Kiln keeps where the proxy leads: it follows a
+  renamed port, and goes with the page or the service.
+
+### I-161: a stop command that wasn't found was silent, and the program was ended hard (fixed)
+
+- **Found:** 2026-12-26, by the same review.
+- **Cause:** a `stop` such as `["nats-server", "--signal", "quit"]` names a program that mostly isn't found, and the
+  error was dropped.
+- **Effect:** a database could be ended without its shutdown, and nothing said why.
+- **Fix:** a new or changed definition needs `{program}` or a whole path there. One kept earlier runs on, and its log says
+  when the command can't be started.
+- In passing: names Windows keeps for devices, such as `nul`, were taken and couldn't be added; they are refused. The
+  file is written beside the old one and swapped in, so that a crash leaves one of the two.
+
 ### I-170: another program's port was taken for an app's own (fixed)
 
 - **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.

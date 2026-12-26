@@ -107,6 +107,56 @@ MAIL_PORT = "{port}"
     }
     Expect 'Forgot postbox' (Kiln service undefine postbox --yes)
 }
+Check 'the page of a service of the user''s own (I-160): it takes no site''s name, and goes when its file has none any more' {
+    $own = Join-Path $dir 'own-pages'
+    $parked = Join-Path $own 'parked'
+    New-Item -ItemType Directory -Force (Join-Path $parked 'postroom') | Out-Null
+    [IO.File]::WriteAllText((Join-Path $parked 'postroom\index.html'), 'the parked one')
+    Copy-Item (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mailpit" -Recurse -Filter 'kiln-mailpit.exe' | Select-Object -First 1).FullName (Join-Path $own 'postroom.exe')
+    function SayHow($kind, $more, $ports = "main = 26027`nhttp = 29027") {
+        $file = Join-Path $own "$kind.toml"
+        $http = ($ports -split "`n")[1].Split(' ')[0]
+        [IO.File]::WriteAllText($file, "name = `"Postroom`"`nprogram = '$own\postroom.exe'`nargs = ['--smtp', '127.0.0.1:{port}', '--listen', '127.0.0.1:{port.$http}', '--database', '{data}/mail.db']`n$more`n[ports]`n$ports`n")
+        $out = & $Kiln service define $file --yes 2>&1 | Out-String
+        $global:LASTEXITCODE = 0
+        $out
+    }
+    function Page($name) { ((& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.proxies | Where-Object { $_.host -eq "$name.test" }).target }
+    try {
+        # Windows gives no file such a name, and a stop command by its name alone isn't found.
+        Expect 'for a device' (SayHow 'nul' '')
+        Expect 'begins with {program}' (SayHow 'postroom' "stop = ['postroom', 'stop']")
+        # A parked project's name is taken, as a linked one's: said before, and left alone.
+        Kiln park $parked | Out-Null
+        Expect 'postroom.test is your site in' (SayHow 'postroom' "web = 'http'")
+        Expect 'postroom.test is already taken' (Kiln service add postroom)
+        if (Page 'postroom') { throw 'it took the name of a parked site' }
+        Kiln service remove postroom --delete-data | Out-Null
+        Kiln unpark $parked | Out-Null
+        # Now it is free.
+        Kiln service add postroom | Out-Null
+        if ((Page 'postroom') -notlike '*:29027*') { throw "its page: $(Page 'postroom')" }
+        # Its port has another name, and so another number: the page follows with the next start.
+        SayHow 'postroom' "web = 'inbox'" "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service restart postroom | Out-Null
+        if ((Page 'postroom') -notlike '*:29127*') { throw "its page after its port was renamed: $(Page 'postroom')" }
+        SayHow 'postroom' '' "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service restart postroom | Out-Null
+        if (Page 'postroom') { throw "a page it has no more: $(Page 'postroom')" }
+        # And without a start in between, when it is removed.
+        SayHow 'postroom' "web = 'inbox'" "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service restart postroom | Out-Null
+        if (-not (Page 'postroom')) { throw 'it has a page again, and no name' }
+        SayHow 'postroom' '' "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service remove postroom --delete-data | Out-Null
+        if (Page 'postroom') { throw "left behind: $(Page 'postroom')" }
+    } finally {
+        & $Kiln service remove postroom --delete-data 2>&1 | Out-Null
+        & $Kiln service undefine postroom --yes 2>&1 | Out-Null
+        & $Kiln unpark $parked 2>&1 | Out-Null
+        $global:LASTEXITCODE = 0
+    }
+}
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 Check 'a mail sent over SMTP is caught (Mailpit''s API counts 1)' {
     Send-MailMessage -SmtpServer 127.0.0.1 -Port $script:smtp -From app@example.test -To you@example.test `

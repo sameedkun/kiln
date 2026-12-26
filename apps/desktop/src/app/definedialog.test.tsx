@@ -158,6 +158,51 @@ describe("a program of your own", () => {
     expect(staged[0]).toContain('web = "clients"');
   });
 
+  it("keeps its last part open while something in it is deleted", async () => {
+    const said = { ...nats, stop: ["{program}", "x"] };
+    answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(said), said, wrong: null, instances: [] });
+    shell(<DefineDialog of="nats" onClose={() => {}} />);
+    const stop = await screen.findByLabelText<HTMLTextAreaElement>("Command that stops it");
+    expect(stop.closest("details")!.open).toBe(true);
+    await userEvent.clear(stop);
+    expect(stop.closest("details")!.open).toBe(true);
+    await userEvent.type(stop, "nats");
+    await userEvent.tab();
+    expect(screen.getByText(/It begins with \{program\}/)).toBeTruthy();
+  });
+
+  it("says that a service has to go before another version of a download can come", async () => {
+    const pinned: Definition = { ...nats, version: "2.1", program: "nats/nats.exe", download: { url: "https://example.com/nats.zip", sha256: "ab".repeat(32), folder: null } };
+    answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(pinned), said: pinned, wrong: null, instances: ["nats-2"] });
+    shell(<DefineDialog of="nats" onClose={() => {}} />);
+    expect(await screen.findByText(/remove nats-2 first \(the data stays\), then take it from a file\./)).toBeTruthy();
+  });
+
+  it("looks again when what was shown isn't what it is now, with the new answer", async () => {
+    let digest = "OLD";
+    const get = answers["jobs.get"];
+    answers["jobs.get"] = (p) => {
+      const { args, mode } = jobs[(p.job as number) - 1];
+      const got = get(p) as { events: { type: string; with?: string[] }[]; finished: Record<string, unknown> };
+      if (mode === "preview") got.events.find((e) => e.type === "confirm")!.with = ["--shown", digest];
+      else if (args.at(-1) === "OLD") got.finished = { ...got.finished, ok: false, last: { type: "error", message: "what nats would run isn't what was shown" } };
+      return got;
+    };
+    const onKept = vi.fn();
+    shell(<DefineDialog onKept={onKept} onClose={() => {}} />);
+    await type();
+    await userEvent.click(button("Show what it runs"));
+    await screen.findByText("Keep this service?");
+    await userEvent.click(button("Confirm"));
+    expect((await screen.findByRole("alert")).textContent).toContain("isn't what was shown");
+    expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+    digest = "NEW";
+    await userEvent.click(button("Look again"));
+    await userEvent.click(await screen.findByRole("button", { name: "Confirm" }));
+    await vi.waitFor(() => expect(onKept).toHaveBeenCalledWith("nats"));
+    expect(jobs.map((j) => `${j.mode} ${j.args.at(-1)}`)).toEqual(["preview nats", "apply OLD", "preview nats", "apply NEW"]);
+  });
+
   it("changes the one that is open from a file, whatever the file is called", async () => {
     answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(nats), said: nats, wrong: null, instances: [] });
     answers.pick_definition = () => ({ kind: "nats-copy", text: "name = \"NATS\"\n" });
