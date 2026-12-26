@@ -32,6 +32,7 @@ mod herd_plan;
 mod history;
 mod init;
 mod kept;
+mod link_apps;
 mod lock;
 mod logs;
 mod mcp;
@@ -118,14 +119,8 @@ enum Command {
     },
     /// Serve a folder as <name>.test, over plain HTTP unless --secure is given.
     Link {
-        /// Site name (default: the folder's name), with or without `.test`.
-        name: Option<String>,
-        /// Folder to serve (default: the current folder).
-        #[arg(long)]
-        path: Option<PathBuf>,
-        /// Serve it over HTTPS (same as `kiln secure` afterwards).
-        #[arg(long)]
-        secure: bool,
+        #[command(flatten)]
+        options: LinkOptions,
     },
     /// Stop serving a site. Its files are untouched.
     Unlink { name: String },
@@ -1303,6 +1298,28 @@ enum NodeAction {
     Default { version: String },
 }
 
+#[derive(Debug, clap::Args)]
+struct LinkOptions {
+    /// Site name (default: the folder's name), with or without `.test`.
+    name: Option<String>,
+    /// Folder to serve (default: the current folder).
+    #[arg(long)]
+    path: Option<PathBuf>,
+    /// Serve it over HTTPS (same as `kiln secure` afterwards).
+    #[arg(long)]
+    secure: bool,
+    /// The folder is a repository: link each app in it, as <app>.<name>.test, or only those in
+    /// the folders given here (`--apps apps/web apps/api`). Shows them first.
+    #[arg(long, value_name = "FOLDER", num_args = 0..)]
+    apps: Option<Vec<PathBuf>>,
+    /// Serve the folder's files as they are, though it is a repository of several apps.
+    #[arg(long, conflicts_with = "apps")]
+    files: bool,
+    /// With --apps: do not ask.
+    #[arg(long, short, requires = "apps")]
+    yes: bool,
+}
+
 #[derive(Debug, Subcommand)]
 enum WebAction {
     /// Download (or take from --archive) the pinned Caddy release, verify its SHA-512, install it.
@@ -1898,6 +1915,31 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
     }
 }
 
+fn run_link(options: LinkOptions) -> Result<(), String> {
+    let LinkOptions {
+        name,
+        path,
+        secure,
+        apps,
+        files,
+        yes,
+    } = options;
+    let Some(only) = apps else {
+        return if files {
+            web::link_files(name, path, secure)
+        } else {
+            web::link(name, path, secure)
+        };
+    };
+    link_apps::link(&link_apps::Options {
+        name,
+        path,
+        only,
+        secure,
+        yes,
+    })
+}
+
 fn run(command: Command) -> Result<(), String> {
     match command {
         Command::Doctor { .. } => unreachable!("handled in main"),
@@ -1947,7 +1989,7 @@ fn run(command: Command) -> Result<(), String> {
         Command::Hosts {
             action: HostsAction::Sync { yes },
         } => web::hosts_sync(yes),
-        Command::Link { name, path, secure } => web::link(name, path, secure),
+        Command::Link { options } => run_link(options),
         Command::Unlink { name } => web::unlink(&name),
         Command::Proxy {
             name,

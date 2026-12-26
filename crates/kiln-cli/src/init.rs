@@ -361,6 +361,24 @@ fn artisan(record: &PhpRecord, dir: &Path, args: &[&str]) -> Result<(), String> 
     }
 }
 
+/// `kiln init` in a repository of several apps (ADR 0112).
+fn init_repository(options: &Options, dir: PathBuf) -> Result<(), String> {
+    if options.db.is_some() || options.php.is_some() || options.seed {
+        return Err(format!(
+            "{} holds several apps: say which one, as in `kiln init apps/api --db mysql`",
+            dir.display()
+        ));
+    }
+    // Each gets its name, and is told what it needs next: every project's Composer, npm and
+    // migrations under one yes would be more than anybody reads (ADR 0112).
+    crate::link_apps::link(&crate::link_apps::Options {
+        path: Some(dir),
+        secure: options.secure,
+        yes: options.yes,
+        ..crate::link_apps::Options::default()
+    })
+}
+
 /// `kiln init`.
 pub fn init(options: &Options) -> Result<(), String> {
     let dir = match &options.dir {
@@ -374,6 +392,12 @@ pub fn init(options: &Options) -> Result<(), String> {
         .iter()
         .any(|f| dir.join(f).is_file())
         || dir.join("public").is_dir();
+    // One with a `composer.json` for its tools too, unless it is a site already: then it is set up
+    // as it is.
+    let served_already = is_project && served(&dir)?;
+    if !served_already && !crate::link_apps::only_holds_apps(&dir).is_empty() {
+        return init_repository(options, dir);
+    }
     if !is_project && kiln_sites::detect_with_file(&dir).is_app() {
         return Err(format!(
             "{} serves itself, and `kiln init` sets PHP projects up: `kiln link` it, then `kiln app start` its site",

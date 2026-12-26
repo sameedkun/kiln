@@ -65,12 +65,14 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   worktree can be removed.
 - A WordPress worktree isn't ready when it is made: `wp-config.php` isn't copied, and Bedrock's `WP_HOME`
   still names the project's site.
-- One site per folder. A repository with several apps is linked folder by folder.
+- One site per folder. `kiln link --apps` links those in a repository; one added later needs it again.
 
 ## Sites that serve themselves
 
 - Kiln installs no Go, Rust or Python, and doesn't install a project's packages.
-- One app for each folder: a front end beside an API is a second linked folder, or a `kiln proxy`.
+- One app for each folder. In a repository, workspace members written with more than `folder/*` aren't followed,
+  and are named. A Cargo workspace's tools are listed as if they were servers.
+- A Vite or Astro front end is served as files until `[app]` names its development server.
 - Go and Rust apps don't pick up changed code by themselves; `kiln app restart` or a watcher does.
 - An app that listens on every network address goes on doing so. Kiln says it, and can't change it.
 - Kiln doesn't read a project's `.env` for its app.
@@ -81,7 +83,8 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - Run for real on 2026-12-26, each as its own starter or tutorial makes it, on Windows: Django 6.1, FastAPI
   0.168, Flask 3.1, Next 16.5, Nuxt 4 and Nest with npm, Express 4, a plain Node server, axum, actix-web and Go.
   Each over HTTPS at its name, killed, stopped, and edited where it reloads. Not tried: Bun, Deno, Yarn, uv
-  and Pipenv (not on the PC), pnpm, and any of them on Linux.
+  and Pipenv (not on the PC), and any of them on Linux. Repositories: Laravel, Next and Vite with pnpm, Express in an
+  npm workspace, axum in a Cargo workspace; Go's only in tests on files.
 - Nest's watcher stays up when its server dies, and waits for an edit or `kiln app restart`.
 - Next 16.2 and later don't reload edited pages at the site's name before their configuration allows it, nor
   does an older one with a list that lacks the name. Kiln says so.

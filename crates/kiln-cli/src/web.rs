@@ -538,6 +538,25 @@ pub(crate) fn hosts_names() -> Vec<String> {
 }
 
 pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result<(), String> {
+    link_folder(name, path, secure, false)
+}
+
+/// [`link`], also for a folder that holds only other apps: its files are served (`--files`, or as
+/// they already are at another name).
+pub(crate) fn link_files(
+    name: Option<String>,
+    path: Option<PathBuf>,
+    secure: bool,
+) -> Result<(), String> {
+    link_folder(name, path, secure, true)
+}
+
+fn link_folder(
+    name: Option<String>,
+    path: Option<PathBuf>,
+    secure: bool,
+    files: bool,
+) -> Result<(), String> {
     let root = match path {
         Some(path) => path,
         None => std::env::current_dir().map_err(|e| e.to_string())?,
@@ -563,6 +582,21 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     };
     let host = host_name(&name)?;
     let mut store = open_store()?;
+    // Linked before Kiln looked, or by the user's own choice: it stays as it is.
+    let linked = store.site(host.as_str()).map_err(|e| e.to_string())?;
+    let kept = files || linked.is_some_and(|s| s.root == root);
+    let apps = if kept {
+        Vec::new()
+    } else {
+        crate::link_apps::only_holds_apps(&root)
+    };
+    if !apps.is_empty() {
+        return Err(format!(
+            "{} is no app itself: served as files, it would show the source of those in it, {}. `kiln link --apps` gives each a name; `--files` serves the files all the same",
+            root.display(),
+            crate::link_apps::listed(&apps)
+        ));
+    }
     // What the name led to until now, a parked folder too: its app goes with it.
     let led_to = resolved(&store)?
         .sites
@@ -595,6 +629,13 @@ pub fn link(name: Option<String>, path: Option<PathBuf>, secure: bool) -> Result
     }
     hosts_hint(host.as_str());
     crate::coexist::note_shared_names(&store, &[host.to_string()]);
+    let others = crate::link_apps::others(&store, &root);
+    if !others.is_empty() {
+        say!(
+            "More apps are in it: {}. `kiln link --apps` gives each a name.",
+            crate::link_apps::listed(&others)
+        );
+    }
     let left = crate::site_app::leave(&mut store, |project| led_to.as_deref() == Some(project));
     apply_site_change(&store)?;
     left

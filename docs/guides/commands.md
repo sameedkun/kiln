@@ -26,6 +26,9 @@ kiln link [OPTIONS] [NAME]
 - `[NAME]`: Site name (default: the folder's name), with or without `.test`
 - `--path <PATH>`: Folder to serve (default: the current folder)
 - `--secure`: Serve it over HTTPS (same as `kiln secure` afterwards)
+- `--apps [<FOLDER>...]`: The folder is a repository: link each app in it, as \<app>.\<name>.test, or only those in the folders given here (`--apps apps/web apps/api`). Shows them first
+- `--files`: Serve the folder's files as they are, though it is a repository of several apps
+- `-y, --yes`: With --apps: do not ask
 
 ### `kiln unlink`
 

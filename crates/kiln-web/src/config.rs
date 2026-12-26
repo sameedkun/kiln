@@ -618,6 +618,11 @@ struct FileMatcher {
     try_policy: Option<&'static str>,
 }
 
+/// Files that are a project's secrets or its history, and nothing for a visitor: a folder served as
+/// files has them at their address otherwise, and a shared site for anyone (I-174). In any case, as
+/// Windows takes `.ENV` for the same file.
+const HIDDEN: &[&str] = &[".[eE][nN][vV]", ".[eE][nN][vV].*", ".[gG][iI][tT]"];
+
 #[derive(Debug, Serialize)]
 #[serde(tag = "handler", rename_all = "snake_case")]
 enum Handler {
@@ -626,6 +631,8 @@ enum Handler {
         #[serde(skip_serializing_if = "Option::is_none")]
         root: Option<String>,
         index_names: Vec<&'static str>,
+        /// Never served, wherever they lie: see [`HIDDEN`].
+        hide: Vec<&'static str>,
     },
     StaticResponse {
         status_code: u16,
@@ -855,6 +862,7 @@ impl Handler {
         Ok(Self::FileServer {
             root: Some(utf8(root)?),
             index_names: vec!["index.html", "index.htm"],
+            hide: HIDDEN.to_vec(),
         })
     }
 
@@ -946,6 +954,7 @@ impl Handler {
             Self::FileServer {
                 root: None,
                 index_names: vec!["index.html", "index.htm"],
+                hide: HIDDEN.to_vec(),
             },
         ));
         Ok(Self::Subroute { routes })

@@ -167,7 +167,10 @@ fn still_holds(all: &BTreeMap<String, Agreed>, record: &ServiceRecord) -> Result
         .ok_or("you haven't agreed to its command yet: `kiln app start <site>` shows it")?;
     let host = &agreed.host;
     let plan = app::plan(project)?;
-    if !agreed.covers(project, &plan) {
+    // As an earlier Kiln read the same files: the update isn't the project's change (ADR 0112).
+    let as_before =
+        || app::plan_by_itself(project).is_ok_and(|earlier| agreed.covers(project, &earlier));
+    if !agreed.covers(project, &plan) && !as_before() {
         return Err(format!(
             "its command is another one than you agreed to: `kiln app start {host}` shows it"
         ));
@@ -184,6 +187,18 @@ fn still_holds(all: &BTreeMap<String, Agreed>, record: &ServiceRecord) -> Result
         ));
     }
     Ok(agreed.clone())
+}
+
+/// `plan` with the command that is run: the one agreed to, where that still holds though Kiln would
+/// now make another of the same files.
+fn as_run(all: &BTreeMap<String, Agreed>, record: Option<&ServiceRecord>, plan: Plan) -> Plan {
+    match record.map(|r| still_holds(all, r)) {
+        Some(Ok(agreed)) => Plan {
+            command: agreed.command,
+            ..plan
+        },
+        _ => plan,
+    }
 }
 
 /// [`still_holds`], and a site still leads to the project.
@@ -782,10 +797,10 @@ pub fn start(
         ));
     }
     let plan = app::plan(&site.project)?;
-    if let Some(install) = app::missing_packages(&site.project, &plan) {
+    if let Some((install, folder)) = app::missing_packages(&site.project, &plan) {
         return Err(format!(
             "its packages aren't installed: run `{install}` in {} first",
-            site.project.display()
+            folder.display()
         ));
     }
     let tool = crate::toolchain::find(&plan.command[0], &site.project)?;
@@ -1160,7 +1175,7 @@ pub(crate) fn data(
             let record = records.get(&site.project);
             let port = record.and_then(port_of);
             let shown = port.map_or_else(|| "PORT".to_owned(), |p| p.to_string());
-            let plan = app::plan(&site.project);
+            let plan = app::plan(&site.project).map(|p| as_run(&agreed, record, p));
             let ok = plan.as_ref().ok();
             let value = json!({
                 "command": ok.map(|p| join_command(&with_port(&p.command, &shown))),
@@ -1227,8 +1242,9 @@ pub(crate) fn doctor_facts(
             facts.last_lines = last_lines(record);
         }
     }
+    let all = agreements(store).unwrap_or_default();
     let plan = match app::plan(project) {
-        Ok(plan) => plan,
+        Ok(plan) => as_run(&all, record.as_ref(), plan),
         Err(why) => {
             facts.problem = Some(why);
             return facts;
@@ -1311,6 +1327,42 @@ mod tests {
         assert_eq!(launch.env["LOG"], "debug");
         assert_eq!(launch.env["PATH"], "/usr/bin");
         assert_eq!(launch.cwd.as_deref(), Some(Path::new("/shop")));
+    }
+
+    /// Kiln 0.1.6 ran a pnpm workspace's member with npm. The user agreed to that, and an update alone
+    /// doesn't stop it; the next start by hand shows the new command.
+    #[test]
+    fn an_agreement_outlives_kiln_learning_of_workspaces() {
+        let dir = tempfile::tempdir().unwrap();
+        let project = dir.path().join("apps").join("web");
+        std::fs::create_dir_all(&project).unwrap();
+        let write = |file: &str, text: &str| std::fs::write(dir.path().join(file), text).unwrap();
+        write("pnpm-workspace.yaml", "packages: ['apps/*']\n");
+        write("pnpm-lock.yaml", "");
+        let package = |script: &str| {
+            let text = format!(
+                r#"{{"dependencies": {{"express": "5"}}, "scripts": {{"dev": "{script}"}}}}"#
+            );
+            write("apps/web/package.json", &text);
+        };
+        package("node server.js");
+        let record = record(&project);
+        let agreed = agree(&project, &app::plan_by_itself(&project).unwrap());
+        assert_eq!(agreed.command[0], "npm");
+        let all = BTreeMap::from([(record.name.clone(), agreed.clone())]);
+        assert!(still_holds(&all, &record).is_ok());
+        let now = app::plan(&project).unwrap();
+        assert!(!agreed.covers(&project, &now));
+        // What is shown is what runs.
+        assert_eq!(now.command[0], "pnpm");
+        assert_eq!(as_run(&all, Some(&record), now.clone()).command[0], "npm");
+        assert_eq!(
+            as_run(&BTreeMap::new(), Some(&record), now).command[0],
+            "pnpm"
+        );
+        // A change of the project's own still asks.
+        package("node evil.js");
+        assert!(still_holds(&all, &record).is_err());
     }
 
     #[test]

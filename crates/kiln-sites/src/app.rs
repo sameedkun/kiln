@@ -6,10 +6,11 @@
 //! [ADR 0102]: ../../../docs/adr/0102-sites-that-serve-themselves.md
 
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::driver::Driver;
 use crate::manifest::{self, Manifest};
+use crate::repository;
 
 /// Stands in a command for the port Kiln gives the app.
 pub const PORT: &str = "{port}";
@@ -67,6 +68,20 @@ fn kinds(project: &Path) -> Vec<Driver> {
 /// # Errors
 /// What can't be told, for people, with what to write in `kiln.toml`.
 pub fn plan(project: &Path) -> Result<Plan, String> {
+    plan_in(project, true)
+}
+
+/// [`plan`] from the project's own folder alone, as Kiln 0.1.6 made it: what was agreed to then still
+/// holds, though Kiln would now take the package manager of the workspace around it (ADR 0112).
+///
+/// # Errors
+/// As [`plan`].
+pub fn plan_by_itself(project: &Path) -> Result<Plan, String> {
+    plan_in(project, false)
+}
+
+/// `around`: with what the folders above say, too.
+fn plan_in(project: &Path, around: bool) -> Result<Plan, String> {
     // One that can't be read may well say another command: never guessed around.
     let want = manifest::read(project)?
         .and_then(|m| m.app)
@@ -91,7 +106,7 @@ pub fn plan(project: &Path) -> Result<Plan, String> {
             from_file: true,
         });
     }
-    let (command, scripts) = guess(project)?;
+    let (command, scripts) = guess(project, around)?;
     Ok(Plan {
         command,
         env: want.env,
@@ -123,7 +138,7 @@ fn cannot_tell(why: &str, example: &str) -> String {
 
 type Guess = (Vec<String>, Vec<(String, String)>);
 
-fn guess(project: &Path) -> Result<Guess, String> {
+fn guess(project: &Path, around: bool) -> Result<Guess, String> {
     let kinds = kinds(project);
     let Some(&kind) = kinds.first() else {
         return Err(cannot_tell(
@@ -142,9 +157,9 @@ fn guess(project: &Path) -> Result<Guess, String> {
         Driver::Go => go_command(project).map(|c| (c, Vec::new())),
         Driver::Rust => rust_command(project).map(|c| (c, Vec::new())),
         Driver::Django | Driver::FastApi | Driver::Flask => {
-            python_command(project, kind).map(|c| (c, Vec::new()))
+            python_command(project, kind, around).map(|c| (c, Vec::new()))
         }
-        _ => node_command(project, kind),
+        _ => node_command(project, kind, around),
     }
 }
 
@@ -152,6 +167,31 @@ fn read(path: &Path) -> Option<String> {
     // A name in another encoding somewhere in it doesn't make the project unknown.
     let bytes = std::fs::read(path).ok()?;
     Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+/// The folders above `project`, up to its repository's own (the one with `.git`), nearest first. Never
+/// far: a stray file high up on the drive says nothing about it.
+fn above(project: &Path) -> impl Iterator<Item = &Path> {
+    let mut inside = !project.join(".git").exists();
+    project
+        .ancestors()
+        .skip(1)
+        .take(5)
+        .take_while(move |folder| {
+            let here = inside;
+            inside = inside && !folder.join(".git").exists();
+            here
+        })
+}
+
+/// The root of the npm, pnpm, Yarn or Bun workspace `project` is a member of: its lock file and most
+/// of its packages are there. None for a project with a lock file of its own.
+fn workspace(project: &Path) -> Option<&Path> {
+    if lock_file(project).is_some() {
+        return None;
+    }
+    above(project)
+        .find(|folder| repository::is_member(folder, project, &repository::node_members(folder)))
 }
 
 fn words(line: &[&str]) -> Vec<String> {
@@ -402,7 +442,7 @@ fn objects_in(project: &Path, files: &[&str], class: &str) -> Vec<String> {
 
 /// The start of a Python command: the project's own environment, or `uv` for a project of
 /// uv's, or the `python` on the PC.
-fn python_program(project: &Path) -> Vec<String> {
+fn python_program(project: &Path, around: bool) -> Vec<String> {
     for venv in [".venv", "venv"] {
         // Shown and run as the project has it, relative to its folder.
         let inside = if cfg!(windows) {
@@ -415,6 +455,7 @@ fn python_program(project: &Path) -> Vec<String> {
         }
     }
     let uv = project.join("uv.lock").is_file()
+        || (around && above(project).any(|folder| is_uv_member(folder, project)))
         || read(&project.join("pyproject.toml")).is_some_and(|t| t.contains("[tool.uv"));
     words(if uv {
         &["uv", "run", "python"]
@@ -423,8 +464,26 @@ fn python_program(project: &Path) -> Vec<String> {
     })
 }
 
-fn python_command(project: &Path, kind: Driver) -> Result<Vec<String>, String> {
-    let mut command = python_program(project);
+/// Whether `project` is a member of the uv workspace in `folder`, whose lock file is there.
+fn is_uv_member(folder: &Path, project: &Path) -> bool {
+    let members = || -> Option<Vec<String>> {
+        let table: toml::Table = read(&folder.join("pyproject.toml"))?.parse().ok()?;
+        let workspace = table.get("tool")?.get("uv")?.get("workspace")?;
+        let list = |key: &str| {
+            let list = workspace.get(key).and_then(toml::Value::as_array);
+            list.into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_owned))
+        };
+        let left_out = list("exclude").map(|m| format!("!{m}"));
+        Some(list("members").chain(left_out).collect())
+    };
+    folder.join("uv.lock").is_file()
+        && members().is_some_and(|members| repository::is_member(folder, project, &members))
+}
+
+fn python_command(project: &Path, kind: Driver, around: bool) -> Result<Vec<String>, String> {
+    let mut command = python_program(project, around);
     if kind == Driver::Django {
         command.extend(words(&["manage.py", "runserver", "127.0.0.1:{port}"]));
         return Ok(command);
@@ -477,7 +536,7 @@ fn python_command(project: &Path, kind: Driver) -> Result<Vec<String>, String> {
 // Node
 // ---------------------------------------------------------------------------------------------
 
-fn package_json(project: &Path) -> Option<serde_json::Value> {
+pub(crate) fn package_json(project: &Path) -> Option<serde_json::Value> {
     // npm reads one with a byte order mark too.
     let text = read(&project.join("package.json"))?;
     serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
@@ -734,8 +793,8 @@ fn allows(pattern: &str, host: &str) -> bool {
     }
 }
 
-/// The package manager of a project, by its lock file.
-fn package_manager(project: &Path) -> &'static str {
+/// The package manager whose lock file is in `folder`.
+fn lock_file(folder: &Path) -> Option<&'static str> {
     [
         ("package-lock.json", "npm"),
         ("pnpm-lock.yaml", "pnpm"),
@@ -744,8 +803,26 @@ fn package_manager(project: &Path) -> &'static str {
         ("bun.lockb", "bun"),
     ]
     .iter()
-    .find(|(lock, _)| project.join(lock).is_file())
-    .map_or("npm", |(_, manager)| manager)
+    .find(|(lock, _)| folder.join(lock).is_file())
+    .map(|(_, manager)| *manager)
+}
+
+/// The package manager of a project, by its lock file or its workspace's.
+fn package_manager(project: &Path) -> &'static str {
+    lock_file(project)
+        .or_else(|| lock_file(workspace(project)?))
+        .unwrap_or("npm")
+}
+
+/// The command that would serve a front end which is no app of Kiln's: Vite and Astro have a server
+/// of their own for developing, beside an `index.html` that Kiln serves as a file.
+pub(crate) fn dev_server(project: &Path) -> Option<String> {
+    let package = package_json(project)?;
+    let script = package["scripts"]["dev"].as_str()?;
+    let known = matches!(own_words(script).next(), Some("vite" | "astro"));
+    let manager = package_manager(project);
+    let dashes = if manager == "npm" { "-- " } else { "" };
+    known.then(|| format!("{manager} run dev {dashes}--host 127.0.0.1 --port {PORT}"))
 }
 
 /// The words of the last command in a script, from the program on: `next`, `dev` in
@@ -763,10 +840,14 @@ fn ends_in(script: &str, tool: &str) -> bool {
     words.next() == Some(tool) && matches!(words.next(), Some("dev" | "start"))
 }
 
-fn node_command(project: &Path, kind: Driver) -> Result<Guess, String> {
+fn node_command(project: &Path, kind: Driver, around: bool) -> Result<Guess, String> {
     let package = package_json(project).ok_or("its package.json can't be read")?;
     let script = |name: &str| package["scripts"][name].as_str().map(str::to_owned);
-    let manager = package_manager(project);
+    let manager = if around {
+        package_manager(project)
+    } else {
+        lock_file(project).unwrap_or("npm")
+    };
     // Nest's own template calls the one that watches `start:dev`.
     let names: &[&str] = match (kind, plain_node(project)) {
         (Driver::Nest, _) => &["start:dev", "dev", "start"],
@@ -817,12 +898,18 @@ pub fn wanted_version(project: &Path, driver: Driver) -> Option<(&'static str, S
             Some(("go.mod", version.trim_start_matches("go").to_owned()))
         }
         Driver::Rust => {
-            if let Some(text) = read(&project.join("rust-toolchain.toml")) {
+            // rustup looks further up too: a workspace has one for all.
+            let near = |file: &str| {
+                std::iter::once(project)
+                    .chain(above(project))
+                    .find_map(|folder| read(&folder.join(file)))
+            };
+            if let Some(text) = near("rust-toolchain.toml") {
                 let table: toml::Table = text.parse().ok()?;
                 let channel = table.get("toolchain")?.get("channel")?.as_str()?;
                 return Some(("rust-toolchain.toml", channel.to_owned()));
             }
-            let text = read(&project.join("rust-toolchain"))?;
+            let text = near("rust-toolchain")?;
             Some(("rust-toolchain", text.lines().next()?.trim().to_owned()))
         }
         Driver::Django | Driver::FastApi | Driver::Flask => {
@@ -845,17 +932,26 @@ pub fn version(project: &Path, driver: Driver) -> Option<String> {
         Driver::Express => "express",
         _ => return None,
     };
-    let manifest = project
-        .join("node_modules")
-        .join(package)
-        .join("package.json");
-    let manifest: serde_json::Value = serde_json::from_str(&read(&manifest)?).ok()?;
+    // Its own, or its workspace's: npm puts what several members use into the root.
+    let manifest = [Some(project), workspace(project)]
+        .into_iter()
+        .flatten()
+        .find_map(|folder| {
+            read(
+                &folder
+                    .join("node_modules")
+                    .join(package)
+                    .join("package.json"),
+            )
+        })?;
+    let manifest: serde_json::Value = serde_json::from_str(&manifest).ok()?;
     manifest["version"].as_str().map(str::to_owned)
 }
 
-/// What has to be installed in the project before it can run, as the command to run there.
+/// What has to be installed before the project can run: the command, and the folder to run it in,
+/// which is its workspace's root when it is in one.
 #[must_use]
-pub fn missing_packages(project: &Path, plan: &Plan) -> Option<String> {
+pub fn missing_packages(project: &Path, plan: &Plan) -> Option<(String, PathBuf)> {
     let package = package_json(project)?;
     let has = ["dependencies", "devDependencies"]
         .iter()
@@ -864,8 +960,15 @@ pub fn missing_packages(project: &Path, plan: &Plan) -> Option<String> {
         .command
         .first()
         .is_some_and(|c| matches!(c.as_str(), "npm" | "pnpm" | "yarn" | "bun" | "node" | "npx"));
-    (node && has && !project.join("node_modules").is_dir() && !project.join(".pnp.cjs").is_file())
-        .then(|| format!("{} install", package_manager(project)))
+    let there =
+        |folder: &Path| folder.join("node_modules").is_dir() || folder.join(".pnp.cjs").is_file();
+    let root = workspace(project);
+    (node && has && !there(project) && !root.is_some_and(there)).then(|| {
+        (
+            format!("{} install", package_manager(project)),
+            root.unwrap_or(project).to_path_buf(),
+        )
+    })
 }
 
 #[cfg(test)]
@@ -1149,6 +1252,74 @@ mod tests {
         assert_eq!(runs(&files), (Some(Driver::Go), Ok("go run .".into())));
     }
 
+    /// npm and pnpm keep a workspace's lock file and most packages in its root (I-175).
+    #[test]
+    fn an_app_in_a_workspace_finds_its_packages_in_the_root() {
+        let next = package(r#""next": "16""#, r#""dev": "next dev""#);
+        let dir = project(&[
+            (".git/HEAD", ""),
+            ("pnpm-workspace.yaml", "packages: ['apps/*']\n"),
+            ("pnpm-lock.yaml", ""),
+            ("rust-toolchain.toml", "[toolchain]\nchannel = \"1.90\"\n"),
+            ("apps/web/package.json", &next),
+            ("apps/own/package.json", &next),
+            ("apps/own/package-lock.json", "{}"),
+            ("examples/demo/package.json", &next),
+        ]);
+        let web = dir.path().join("apps").join("web");
+        let command = |folder: &Path| plan(folder).unwrap().command[0].clone();
+        assert_eq!(command(&web), "pnpm");
+        let planned = plan(&web).unwrap();
+        assert_eq!(
+            missing_packages(&web, &planned),
+            Some(("pnpm install".to_owned(), dir.path().to_path_buf()))
+        );
+        let next_there = dir.path().join("node_modules").join("next");
+        fs::create_dir_all(&next_there).unwrap();
+        fs::write(next_there.join("package.json"), r#"{"version": "16.5.3"}"#).unwrap();
+        assert_eq!(missing_packages(&web, &planned), None);
+        assert_eq!(version(&web, Driver::Next).as_deref(), Some("16.5.3"));
+        assert_eq!(
+            wanted_version(&web, Driver::Rust),
+            Some(("rust-toolchain.toml", "1.90".into()))
+        );
+        // What was agreed to before Kiln looked there.
+        assert_eq!(plan_by_itself(&web).unwrap().command[0], "npm");
+        // In the repository, and in none of the workspace's folders.
+        let demo = dir.path().join("examples").join("demo");
+        assert_eq!(
+            missing_packages(&demo, &plan(&demo).unwrap()),
+            Some(("npm install".to_owned(), demo.clone()))
+        );
+        // One with a lock file of its own isn't a member.
+        let own = dir.path().join("apps").join("own");
+        assert_eq!(command(&own), "npm");
+        assert_eq!(
+            missing_packages(&own, &plan(&own).unwrap()),
+            Some(("npm install".to_owned(), own.clone()))
+        );
+        // What lies above the repository isn't its own.
+        fs::create_dir(web.join(".git")).unwrap();
+        assert_eq!(command(&web), "npm");
+    }
+
+    #[test]
+    fn a_member_of_a_uv_workspace_runs_with_uv() {
+        let dir = project(&[
+            ("uv.lock", ""),
+            (
+                "pyproject.toml",
+                "[tool.uv.workspace]\nmembers = [\"apps/*\"]\nexclude = [\"apps/old\"]\n",
+            ),
+            ("apps/api/main.py", "app = FastAPI()\n"),
+            ("apps/old/main.py", "app = FastAPI()\n"),
+        ]);
+        let starts =
+            |name: &str| plan(&dir.path().join("apps").join(name)).unwrap().command[0].clone();
+        assert_eq!(starts("api"), "uv");
+        assert_eq!(starts("old"), "python");
+    }
+
     #[test]
     fn next_is_asked_whether_it_reloads_at_another_name() {
         let next = package(r#""next": "16""#, r#""dev": "next dev""#);
@@ -1204,8 +1375,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            missing_packages(dir.path(), &plan).as_deref(),
-            Some("npm install")
+            missing_packages(dir.path(), &plan),
+            Some(("npm install".to_owned(), dir.path().to_path_buf()))
         );
         fs::create_dir(dir.path().join("node_modules")).unwrap();
         assert_eq!(missing_packages(dir.path(), &plan), None);

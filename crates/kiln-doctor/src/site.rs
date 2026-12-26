@@ -51,8 +51,8 @@ pub struct AppFacts {
     pub wanted: Option<String>,
     /// The program is another version, and nothing fetches the right one.
     pub mismatch: Option<String>,
-    /// What installs its packages, when they aren't.
-    pub install: Option<String>,
+    /// What installs its packages, when they aren't, and the folder to run it in.
+    pub install: Option<(String, PathBuf)>,
     pub state: AppState,
     pub port: Option<u16>,
     /// Another port it listens on instead.
@@ -983,7 +983,7 @@ fn front_end(f: &SiteFacts, out: &mut Vec<Finding>) {
 }
 
 /// A project that serves itself: what runs it, whether that is here, and where it listens.
-fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
+fn app(app: &AppFacts, out: &mut Vec<Finding>) {
     let found = |area, status, text: String| finding(area, status, text);
     match (&app.problem, &app.command) {
         (Some(why), _) => out.push(found(Area::Project, Status::Fail, why.clone())),
@@ -1010,7 +1010,7 @@ fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
     if let Some(why) = &app.mismatch {
         out.push(found(Area::Project, Status::Warn, why.clone()));
     }
-    if let Some(install) = &app.install {
+    if let Some((install, folder)) = &app.install {
         out.push(with_fix(
             found(
                 Area::Packages,
@@ -1100,7 +1100,7 @@ pub fn diagnose(f: &SiteFacts) -> Report {
     let mut out = Vec::new();
     if let Some(facts) = &f.app {
         project(f, &mut out);
-        app(facts, &f.folder, &mut out);
+        app(facts, &mut out);
         // While it isn't there, the answer is Kiln's own page.
         if facts.state == AppState::Running {
             answer(f, &mut out);
@@ -1515,7 +1515,7 @@ mod tests {
             ),
             (
                 AppFacts {
-                    install: Some("pnpm install".into()),
+                    install: Some(("pnpm install".into(), PathBuf::from(r"C:\Sites\repo"))),
                     ..AppFacts::default()
                 },
                 "pnpm install",

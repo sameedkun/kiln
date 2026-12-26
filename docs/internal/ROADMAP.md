@@ -11,7 +11,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 | 3 | **Parallel work**: worktrees and agents | done 2026-12-25 | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | done 2026-12-26 ([ADR 0103](../adr/0103-the-app-finished.md)) | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
-| 6 | **Other languages** | done 2026-12-26, for one app in a folder | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
+| 6 | **Other languages** | done 2026-12-26 | a Go, Rust or Python app has a name, HTTPS, a log, and stays up |
 | 7 | **Services as definitions** | done 2026-12-26 ([ADR 0110](../adr/0110-a-service-of-your-own.md)) | a service is added without a new Kiln |
 | 8 | **Documentation site, logo, 1.0** | the site is made, not online yet | |
 
@@ -57,7 +57,8 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
       in `kiln.toml` for the rest
 - [x] Each of them run for real, from its own starter
 - [x] Its command shown and agreed to before it first runs, and when it changes
-- [ ] Several apps in one repository
+- [x] Several apps in one repository: found and linked in one go
+      ([ADR 0112](../adr/0112-several-apps-in-one-repository.md))
 - [ ] Installing toolchains, if users ask for it: today the PC's own are used
 
 ## 7. Services as definitions

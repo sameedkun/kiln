@@ -1882,6 +1882,23 @@ commits and PRs.
   moved the cursor over what Kiln says.
 - **Fix:** the supervisor leaves out what is meant for a terminal, for every program whose log it writes.
 
+### I-174: a folder served as files gave away its `.env` and its `.git` (fixed)
+
+- **Found:** 2026-12-26, by asking a linked repository for `apps/web/.env`.
+- **Cause:** Caddy's file server hides nothing by itself. PHP frameworks serve their `public` folder, so it
+  took a folder served whole: a static site, a repository's root, or plain PHP with its `.env` beside it.
+- **Effect:** on the PC itself nobody but its user can ask. A shared site (`kiln share`) gave them to anyone.
+- **Fix:** the file server never serves `.env`, `.env.*` and `.git`, tried with real Caddy and every
+  spelling Windows takes. `kiln link` asks for `--files` before it serves a
+  repository's root that is no app.
+
+### I-175: an app in a workspace couldn't be started (fixed)
+
+- **Found:** 2026-12-26, with an npm workspace: "its packages aren't installed", after `npm install`.
+- **Cause:** npm and pnpm keep a workspace's lock file and most packages in its root. Kiln looked in the app's
+  own folder only, and took npm where the repository uses pnpm.
+- **Fix:** an app without a lock file of its own finds its workspace's.
+
 ### I-180: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
 
 - **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.

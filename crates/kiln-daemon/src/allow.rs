@@ -40,6 +40,8 @@ impl Mode {
 
 /// The commands, by their words, and whether each asks before changing anything.
 const COMMANDS: &[(&[&str], bool)] = &[
+    // A repository's apps (ADR 0112): shown first.
+    (&["link", "--apps"], true),
     (&["link"], false),
     (&["unlink"], false),
     (&["park"], false),
@@ -431,6 +433,8 @@ mod tests {
     #[test]
     fn listed_commands_run_with_their_arguments() {
         assert!(check(&args("link shop --path D:/Code/shop --secure"), Mode::Apply).is_ok());
+        assert!(check(&args("link --apps --path D:/Code/shop"), Mode::Preview).is_ok());
+        assert!(check(&args("link shop --path D:/Code/shop"), Mode::Preview).is_err());
         assert!(check(&args("php ext on xdebug --php 8.4"), Mode::Apply).is_ok());
         assert!(check(&args("service remove mysql-8 --delete-data"), Mode::Apply).is_ok());
     }
