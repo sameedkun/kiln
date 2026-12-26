@@ -90,3 +90,10 @@ folder behind one, its PHP version or where a proxy goes.
   the command instead.
 - **Journaling the import.** Undo in History works on changes to the PC and to projects; this would have
   been the first of Kiln's own state, and park and link aren't in it.
+
+## Tried 2026-12-26: a site with its own PHP
+
+Herd 2.4, before and after its update to 2.4.1, begins the site's file with `# ISOLATED_PHP_VERSION=8.3`, as §2 expects from
+Valet. A throwaway site with HTTPS on 8.3 was brought into a Kiln without that version (it ran on Kiln's default, as the
+plan said), then with `--install-php` (8.3, pinned, over HTTPS), again (nothing left to do), and taken back out; and
+once more through the app's page. Herd's files stayed as they were.
