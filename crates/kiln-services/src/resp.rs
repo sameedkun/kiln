@@ -99,11 +99,12 @@ impl Connection {
             waiting: Vec::new(),
             expected: 0,
         };
-        if !password.is_empty() {
-            let answer = if user.is_empty() || user == "default" {
-                connection.ask(&[b"AUTH", password.as_bytes()])
-            } else {
+        let named = !user.is_empty() && user != "default";
+        if !password.is_empty() || named {
+            let answer = if named {
                 connection.ask(&[b"AUTH", user.as_bytes(), password.as_bytes()])
+            } else {
+                connection.ask(&[b"AUTH", password.as_bytes()])
             };
             answer?;
         }

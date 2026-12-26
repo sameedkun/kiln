@@ -3,18 +3,19 @@
 //! `MongoDB` can't do that: a whole number read by it may come back as another kind of number.
 //!
 //! Here is what runs those programs, and what a dump holds, so that a copy can be dumped again and
-//! compared. The connection's address, with its password, goes to them in a file or through the
-//! environment, never on a command line, which every program on the PC can read.
+//! compared. The password goes to them on their standard input, or to the shell through the
+//! environment, never on a command line, which every program on the PC can read, nor in a file.
 //!
 //! [ADR 0113]: ../../../docs/adr/0113-redis-mongodb-and-sqlite.md
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs::File;
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use kiln_migrate::contents::Rows;
 use serde_json::Value;
+use sha2::{Digest, Sha256};
 
 use crate::{Auth, EXE_SUFFIX, InstanceDirs, Launch, Release, release_folder};
 
@@ -31,6 +32,15 @@ pub const TOOLS: Release = Release {
     executable: "bin/mongodump.exe",
     tree: Some("mongodb-database-tools-windows-x86_64-100.20.1"),
 };
+
+/// `MongoDB`'s own databases: never listed, copied into or dropped.
+const ITS_OWN: [&str; 3] = ["admin", "config", "local"];
+
+/// Whether `database` is one of `MongoDB`'s own, in any capitals.
+#[must_use]
+pub fn is_its_own(database: &str) -> bool {
+    ITS_OWN.iter().any(|own| own.eq_ignore_ascii_case(database))
+}
 
 /// The oldest server these tools read.
 pub const OLDEST: (u32, u32) = (4, 2);
@@ -72,7 +82,21 @@ fn escaped(text: &str) -> String {
 /// may be a replica set of one, whose member has a name only the container knows.
 #[must_use]
 pub fn address(port: u16, auth: Option<&Auth>) -> String {
-    let login = login(auth);
+    address_with(port, &login(auth))
+}
+
+/// The same without the password, for a command line: the tools then read that from their standard
+/// input, a line of its own.
+#[must_use]
+pub fn open_address(port: u16, auth: Option<&Auth>) -> String {
+    let user = auth.filter(|a| !a.user.is_empty());
+    address_with(
+        port,
+        &user.map_or_else(String::new, |a| format!("{}@", escaped(&a.user))),
+    )
+}
+
+fn address_with(port: u16, login: &str) -> String {
     let admin = if login.is_empty() {
         ""
     } else {
@@ -90,12 +114,6 @@ pub fn login(auth: Option<&Auth>) -> String {
         }
         _ => String::new(),
     }
-}
-
-/// What the tools' `--config` file says: YAML, in which JSON's strings are the same.
-#[must_use]
-pub fn config(address: &str) -> String {
-    format!("uri: {}\n", Value::String(address.to_owned()))
 }
 
 const ADDRESS: &str = "KILN_MONGODB_ADDRESS";
@@ -156,9 +174,14 @@ pub fn look(dirs: &InstanceDirs, address: &str) -> Launch {
 }
 
 /// The shell dropping `database`.
-#[must_use]
-pub fn drop_database(dirs: &InstanceDirs, address: &str, database: &str) -> Launch {
-    shell(dirs, address, database, DROP)
+///
+/// # Errors
+/// It is one of `MongoDB`'s own.
+pub fn drop_database(dirs: &InstanceDirs, address: &str, database: &str) -> Result<Launch, String> {
+    if is_its_own(database) {
+        return Err(format!("{database} is MongoDB's own"));
+    }
+    Ok(shell(dirs, address, database, DROP))
 }
 
 /// A database, by what the server lists.
@@ -250,13 +273,13 @@ pub fn check_source_name(database: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// `mongodump` writing `database` into the folder `into`; `config` is the file with the address.
+/// `mongodump` writing `database` into the folder `into`, from the server at an [`open_address`].
 #[must_use]
-pub fn dump(services: &Path, config: &Path, database: &str, into: &Path) -> Launch {
+pub fn dump(services: &Path, address: &str, database: &str, into: &Path) -> Launch {
     run(
         tool(services, "mongodump"),
         vec![
-            format!("--config={}", config.display()),
+            format!("--uri={address}"),
             format!("--db={database}"),
             format!("--out={}", into.display()),
         ],
@@ -266,12 +289,14 @@ pub fn dump(services: &Path, config: &Path, database: &str, into: &Path) -> Laun
 /// `mongorestore` loading `database` from the folder `from` as `to`, which mustn't be there: it
 /// stops at the first document that is refused, and replaces nothing.
 #[must_use]
-pub fn restore(services: &Path, config: &Path, from: &Path, database: &str, to: &str) -> Launch {
+pub fn restore(services: &Path, address: &str, from: &Path, database: &str, to: &str) -> Launch {
     run(
         tool(services, "mongorestore"),
         vec![
-            format!("--config={}", config.display()),
+            format!("--uri={address}"),
             "--stopOnError".to_owned(),
+            // A document can be older than its collection's rule. Both are compared after.
+            "--bypassDocumentValidation".to_owned(),
             "--objcheck".to_owned(),
             format!("--nsInclude={database}.*"),
             format!("--nsFrom={database}.*"),
@@ -395,20 +420,31 @@ fn tidy(made: &mut Value) {
     }
 }
 
-/// Documents one after the other, each with its length in front.
 fn read_documents(
-    mut from: impl Read,
+    from: impl Read,
     each: &mut dyn FnMut(u64) -> Result<(), String>,
 ) -> Result<Rows, String> {
+    let mut rows = Rows::default();
+    each_document(from, &mut |document| {
+        rows.add(document);
+        each(document.len() as u64)
+    })?;
+    Ok(rows)
+}
+
+/// Goes through documents one after the other, each with its length in front.
+fn each_document(
+    mut from: impl Read,
+    with: &mut dyn FnMut(&[u8]) -> Result<(), String>,
+) -> Result<(), String> {
     /// More than the 16 MB a document may have, as a time series' buckets are a little bigger.
     const BIGGEST: u32 = 64 << 20;
-    let mut rows = Rows::default();
     loop {
         let mut length = [0_u8; 4];
         let mut have = 0;
         while have < length.len() {
             match from.read(&mut length[have..]).map_err(|e| e.to_string())? {
-                0 if have == 0 => return Ok(rows),
+                0 if have == 0 => return Ok(()),
                 0 => return Err("it ends in the middle of a document".to_owned()),
                 n => have += n,
             }
@@ -425,8 +461,7 @@ fn read_documents(
         if document.len() as u64 != u64::from(size) || document.last() != Some(&0) {
             return Err("it ends in the middle of a document".to_owned());
         }
-        rows.add(&document);
-        each(u64::from(size))?;
+        with(&document)?;
     }
 }
 
@@ -466,6 +501,43 @@ pub fn differences(loaded: &Contents, copy: &Contents) -> Vec<String> {
     out
 }
 
+/// Whether the dump of `copy` in `now` has something that the dump of `database` in `loaded` hasn't:
+/// a collection, or a document in one. For a copy that broke off, that is somebody else's.
+///
+/// # Errors
+/// One of the two can't be read.
+pub fn has_others(loaded: &Path, database: &str, now: &Path, copy: &str) -> Result<bool, String> {
+    let (was, is) = (loaded.join(database), now.join(copy));
+    let cannot = |path: &Path, e: std::io::Error| format!("cannot read {}: {e}", path.display());
+    // The tool makes no folder for a database that isn't there.
+    if !is.exists() {
+        return Ok(false);
+    }
+    for entry in std::fs::read_dir(&is).map_err(|e| cannot(&is, e))? {
+        let path = entry.map_err(|e| cannot(&is, e))?.path();
+        let of_it = was.join(path.file_name().unwrap_or_default());
+        if !of_it.is_file() {
+            return Ok(true);
+        }
+        if path.extension().is_none_or(|e| e != "bson") {
+            continue;
+        }
+        let hashes = |path: &Path| -> Result<HashSet<[u8; 32]>, String> {
+            let file = File::open(path).map_err(|e| cannot(path, e))?;
+            let mut all = HashSet::new();
+            each_document(BufReader::with_capacity(1 << 20, file), &mut |document| {
+                all.insert(Sha256::digest(document).into());
+                Ok(())
+            })?;
+            Ok(all)
+        };
+        if !hashes(&path)?.is_subset(&hashes(&of_it)?) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Collections the server listed that aren't in its dump: made or dropped meanwhile, or passed over
 /// by the tool.
 #[must_use]
@@ -495,20 +567,27 @@ mod tests {
             address(27018, None),
             "mongodb://127.0.0.1:27018/?directConnection=true"
         );
-        assert_eq!(config("a\"b"), "uri: \"a\\\"b\"\n");
+        assert_eq!(
+            open_address(27018, Some(&auth)),
+            "mongodb://app@127.0.0.1:27018/?directConnection=true&authSource=admin"
+        );
     }
 
     #[test]
     fn no_command_line_has_the_address() {
         let dirs = InstanceDirs::new(Path::new("/k"), "mongodb", "9.0.4", "mongodb-9");
         let secret = "mongodb://app:secret@127.0.0.1:1/";
-        for launch in [look(&dirs, secret), drop_database(&dirs, secret, "shop")] {
+        for launch in [
+            look(&dirs, secret),
+            drop_database(&dirs, secret, "shop").unwrap(),
+        ] {
             assert!(!launch.args.join(" ").contains("secret"));
             assert_eq!(launch.env[ADDRESS], secret);
         }
-        let services = Path::new("/k");
-        let dump = dump(services, Path::new("/k/c.yaml"), "shop", Path::new("/k/d"));
-        assert!(dump.args.iter().any(|a| a.starts_with("--config=")));
+        for own in ["local", "admin", "Config"] {
+            assert!(drop_database(&dirs, secret, own).is_err(), "{own}");
+        }
+        assert!(!is_its_own("shop"));
     }
 
     #[test]
@@ -603,6 +682,35 @@ mod tests {
         assert_eq!(
             unseen(&["users".into(), "log".into()], &one),
             ["the collection log isn't in the dump"]
+        );
+    }
+
+    #[test]
+    fn what_a_part_of_a_copy_has_that_the_dump_hasnt_is_somebody_elses() {
+        let (a, b, c) = (document("a"), document("b"), document("c"));
+        let data = made("", "1");
+        let loaded = folder(&[
+            ("users.metadata.json", &data),
+            ("users.bson", &[&a[..], &b].concat()),
+        ]);
+        let others = |files: &[(&str, &[u8])]| {
+            has_others(loaded.path(), "shop", folder(files).path(), "shop")
+        };
+        assert_eq!(others(&[]), Ok(false));
+        assert_eq!(
+            others(&[("users.metadata.json", &data), ("users.bson", &b)]),
+            Ok(false)
+        );
+        assert_eq!(
+            others(&[("users.metadata.json", &data), ("users.bson", &c)]),
+            Ok(true)
+        );
+        assert_eq!(others(&[("orders.metadata.json", &data)]), Ok(true));
+        assert!(others(&[("users.bson", &b[..3])]).is_err());
+        let gone = tempfile::tempdir().unwrap();
+        assert_eq!(
+            has_others(loaded.path(), "shop", gone.path(), "shop"),
+            Ok(false)
         );
     }
 

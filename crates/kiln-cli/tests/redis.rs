@@ -241,31 +241,36 @@ fn a_copy_that_was_cut_off_is_gone_on_with_unless_something_else_uses_it() {
 
     let (ok, out) = desk.migrate(&["--yes"]);
     assert!(
-        !ok && out.contains("1 key(s) are there now that aren't in the original"),
+        !ok && out.contains("1 key(s) are there now that the original hasn't"),
         "{out}"
     );
     assert_eq!(Desk::size(&desk.ours, 0), Reply::Number(3));
     desk.ours.run(0, "DEL own\nSET b changed");
-    // A key that is there with another value stays, and is said.
+    // The same names with other values are an app's too: nothing is added to them.
     let (ok, out) = desk.migrate(&["--yes"]);
-    assert!(
-        !ok && out.contains("NOT verified") && out.contains("\"b\": its value differs"),
-        "{out}"
-    );
+    assert!(!ok && out.contains("or has with another value"), "{out}");
+    assert_eq!(Desk::size(&desk.ours, 0), Reply::Number(3));
     assert_eq!(
-        desk.ours.run(0, "GET b\nGET d"),
-        [
-            Reply::Bytes(b"changed".to_vec()),
-            Reply::Bytes(b"4".to_vec())
-        ]
+        desk.ours.run(0, "GET b")[0],
+        Reply::Bytes(b"changed".to_vec())
     );
-    assert!(!note.exists());
 
-    desk.ours.run(0, "DEL b\nDEL d");
-    std::fs::write(&note, "").unwrap();
+    desk.ours.run(0, "DEL b");
     let (ok, out) = desk.migrate(&["--yes"]);
     assert!(ok && out.contains("goes on with Kiln's own copy"), "{out}");
     assert_eq!(Desk::size(&desk.ours, 0), Reply::Number(4));
+    assert!(!note.exists());
+
+    // A source that is away when its turn comes makes nothing, and leaves no note behind: the next
+    // keys there are somebody's own.
+    let desk = Desk::new("", "KILN_TEST_REDIS");
+    desk.theirs.run(0, "SET a 1");
+    let mut desk = desk;
+    desk.theirs.kill();
+    let (ok, out) = desk.migrate(&["--yes"]);
+    assert!(!ok, "{out}");
+    let notes = desk.root.path().join(r"Local\Kiln\migrations");
+    assert_eq!(std::fs::read_dir(notes).map_or(0, Iterator::count), 0);
 }
 
 #[test]

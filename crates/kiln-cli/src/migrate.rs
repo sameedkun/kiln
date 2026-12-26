@@ -108,6 +108,18 @@ impl Note {
     }
 }
 
+/// A service is gone from Kiln: one made later under its name has no unfinished copies.
+pub(crate) fn forget_service(to: &str) {
+    let Ok(dir) = folder() else { return };
+    let begins = format!("{to}--");
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with(&begins) && name.strip_suffix(".unfinished").is_some() {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// A database is gone from Kiln's `to`: if it was a copy that never finished, the next one of
 /// that name isn't.
 pub(crate) fn forget(to: &str, database: &str) {
@@ -662,7 +674,7 @@ fn copy_through(
                 item.to
             ));
         }
-        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+        Err(e) => return Err(undo(dest, item, note, &e)),
     }
     let label = format!("Loading {}", item.to);
     item.begins("loading", &label);
@@ -688,9 +700,9 @@ fn copy_through(
         Ok(changes) => changes,
         // What broke off is the stop's doing, whichever program said it first.
         Err(_) if crate::stop::asked() => {
-            return Err(undo(dest, &item.to, note, crate::stop::WHY));
+            return Err(undo(dest, item, note, crate::stop::WHY));
         }
-        Err(e) => return Err(undo(dest, &item.to, note, &e)),
+        Err(e) => return Err(undo(dest, item, note, &e)),
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
@@ -757,8 +769,28 @@ fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
 }
 
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
-/// can't, the note stays, and the next try replaces it.
-fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
+/// can't, the note stays, and the next try replaces it. One with a table the original doesn't have
+/// is in use already, and stays too.
+fn undo(dest: &Side, item: &Item, note: Note, error: &str) -> String {
+    let database = &item.to;
+    let known: BTreeSet<String> = item
+        .database
+        .tables
+        .iter()
+        .map(|t| t.to_lowercase())
+        .collect();
+    let others = dest.endpoint().database(database).map(|(found, _)| {
+        found
+            .tables
+            .iter()
+            .any(|t| !known.contains(&t.to_lowercase()))
+    });
+    if others == Ok(true) {
+        return format!(
+            "{error}\nSomething else made tables in {database} on {} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a snapshot of it, and makes it anew.",
+            dest.name()
+        );
+    }
     match drop_copy(dest, database) {
         Ok(()) => {
             note.done();

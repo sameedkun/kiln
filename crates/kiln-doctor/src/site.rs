@@ -772,7 +772,9 @@ fn database(f: &SiteFacts, out: &mut Vec<Finding>) {
             "DB_CONNECTION isn't set: config/database.php decides; not checked",
         )),
         Some("sqlite") => match &f.sqlite {
-            Some((path, there)) if f.sqlite_here.is_some() => {
+            Some((path, there))
+                if f.sqlite_here.is_some() && !(*there && path.starts_with(&f.folder)) =>
+            {
                 let own = f.sqlite_here.as_deref().unwrap_or(path);
                 // Not `kiln init`, which would make an empty database where the .env says.
                 out.push(with_fix(
@@ -780,9 +782,9 @@ fn database(f: &SiteFacts, out: &mut Vec<Finding>) {
                         Area::Database,
                         if *there { Status::Warn } else { Status::Fail },
                         format!(
-                            "its .env names the SQLite file {}, {}, and not the project's own, which has data: {}",
+                            "its .env names the SQLite file {}{}, and not the project's own, which has data: {}",
                             path.display(),
-                            if *there { "in another folder" } else { "which doesn't exist" },
+                            if *there { "" } else { ", which doesn't exist" },
                             own.display()
                         ),
                     ),

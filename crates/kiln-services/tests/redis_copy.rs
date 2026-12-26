@@ -197,3 +197,46 @@ fn keys_whose_time_ends_never_become_ones_that_stay() {
         assert!((500_000..=600_000).contains(&ms), "{ms}");
     }
 }
+
+/// A field that goes by itself mustn't cover for what else is wrong with its hash.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_field_that_ended_covers_for_nothing_else() {
+    let two = two();
+    for key in ["fine", "changed", "missing"] {
+        two.from.run(
+            0,
+            &format!("HSET {key} token t balance 100\nHPEXPIRE {key} 600 FIELDS 1 token"),
+        );
+    }
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
+    let copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(900));
+    two.to.run(0, "HSET changed balance 999\nDEL missing");
+    let copied = check(copy, &mut dest);
+    assert_eq!(
+        copied.differences,
+        [
+            "\"changed\": its value differs",
+            "\"missing\": it isn't there"
+        ]
+    );
+    assert_eq!(copied.same, 1);
+}
+
+/// Keys that ended don't make room for somebody else's.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn keys_of_something_else_are_said_though_as_many_ended() {
+    let two = two();
+    two.from
+        .run(0, "SET stays 1\nSET a 1 PX 500\nSET b 1 PX 500");
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
+    let copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(800));
+    two.to.run(0, "SET own1 x\nSET own2 x");
+    let copied = check(copy, &mut dest);
+    assert_eq!((copied.same, copied.expired), (1, 2));
+    assert_eq!(copied.differences.len(), 1);
+    assert!(copied.differences[0].starts_with("2 more key(s) are there"));
+}

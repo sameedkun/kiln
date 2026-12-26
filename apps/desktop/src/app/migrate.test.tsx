@@ -109,7 +109,7 @@ describe("the Migrate page", () => {
     answers["jobs.stop"] = () => ({ stopped: true });
     shell(<MigratePage go={() => {}} />);
     await userEvent.click(await screen.findByRole("button", { name: "Stop…" }));
-    expect(screen.getByText(/^What is copied stays\. What there is of blog is taken away again\. The databases that wait aren't begun\. .* is as it was\.$/)).toBeTruthy();
+    expect(screen.getByText(/^What is copied stays\. What this copy has put into blog is taken away again\. The databases that wait aren't begun\. .* is as it was\.$/)).toBeTruthy();
     expect(asked.some((a) => a.key === "jobs.stop")).toBe(false);
     await userEvent.click(screen.getByRole("button", { name: "Stop" }));
     await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.stop")?.args).toEqual({ job: 5 }));
@@ -359,13 +359,16 @@ describe("the Migrate page", () => {
   });
 
   it("says what a MongoDB's databases hold in its own words", async () => {
-    const databases = [{ database: "shop", to: "shop_2", state: "verified", collections: 7, documents: 1, sites: [] }];
+    const databases = [{ database: "shop", to: "shop_2", state: "verified", collections: 7, documents: 1, sites: ["shop.test"] }];
     answers["jobs.list"] = () => [{ ...record(), events: undefined }];
     answers["jobs.get"] = () => record([], { job: 5, ok: true, exit: 0, needs_confirmation: false, last: { type: "result", data: { from: "old", to: "mongodb-9", databases } } });
     shell(<MigratePage go={() => {}} />);
     expect(await screen.findByText("7 collections, 1 document")).toBeTruthy();
     expect(screen.getByText("as shop_2")).toBeTruthy();
     expect(screen.getByText(/every collection has the same documents and indexes\./)).toBeTruthy();
+    // Its .env names the database apart from the address: pointing it there would lead to another `shop`.
+    expect(await screen.findByText(/its \.env has to say shop_2 instead of shop/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Point shop.test at the copy" })).toBeNull();
   });
 
   it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {

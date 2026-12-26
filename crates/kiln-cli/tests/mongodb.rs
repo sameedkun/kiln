@@ -12,9 +12,9 @@
 
 #![cfg(windows)]
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Lines, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdout, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -206,6 +206,31 @@ impl Desk {
         self.root.path().join(r"Local\Kiln\migrations")
     }
 
+    /// Looks through every file under `folder` but the servers' own.
+    fn no_password_in(&self, folder: &Path) {
+        let mut folders = vec![folder.to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder)
+                .into_iter()
+                .flatten()
+                .map(Result::unwrap)
+            {
+                let path = entry.path();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() && !self.links.contains(&path) && !path.ends_with("data") {
+                    folders.push(path);
+                } else if kind.is_file() && entry.metadata().unwrap().len() < 10_000_000 {
+                    let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
+                    let named = path.display();
+                    assert!(
+                        !text.contains("p%40ss") && !text.contains("p@ss"),
+                        "{named}"
+                    );
+                }
+            }
+        }
+    }
+
     fn left(&self) -> Vec<String> {
         std::fs::read_dir(self.migrations())
             .unwrap()
@@ -305,27 +330,8 @@ fn mongodb_databases_are_copied_compared_and_never_put_over_others() {
     assert_eq!(desk.left(), [] as [String; 0], "nothing left behind");
 
     // The password went to no file that stays.
-    let mut folders = vec![desk.root.path().join("Local"), kilns().join("shell-home")];
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder)
-            .into_iter()
-            .flatten()
-            .map(Result::unwrap)
-        {
-            let path = entry.path();
-            let kind = entry.file_type().unwrap();
-            if kind.is_dir() && !desk.links.contains(&path) && !path.ends_with("data") {
-                folders.push(path);
-            } else if kind.is_file() {
-                let text = String::from_utf8_lossy(&std::fs::read(&path).unwrap()).into_owned();
-                assert!(
-                    !text.contains("p%40ss") && !text.contains("p@ss"),
-                    "{}",
-                    path.display()
-                );
-            }
-        }
-    }
+    desk.no_password_in(&desk.root.path().join("Local"));
+    desk.no_password_in(&kilns().join("shell-home"));
 }
 
 #[test]
@@ -369,45 +375,146 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     assert!(String::from_utf8_lossy(&half).contains("kept"));
 }
 
-/// Stopped from the app while it loads: what was made of it is taken away, and the rest waits.
+/// Some 150 MB, made by the server itself, so that loading them takes a while.
+const BIG: &str = "db.seed.insertOne({ text: 'x'.repeat(1e6) });
+db.seed.aggregate([{ $project: { text: 1, i: { $range: [0, 150] } } }, { $unwind: '$i' }, { $project: { _id: '$i', text: 1 } }, { $out: 'big' }]);
+db.seed.drop();";
+
+impl Desk {
+    /// Starts copying everything as the app does, and gives back what it said once it is `at` a state,
+    /// told as a word of its lines.
+    fn copy_until(&self, at: &str) -> (Child, Lines<BufReader<ChildStdout>>) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args([
+                "--json",
+                "--confirmed",
+                "migrate",
+                "databases",
+                "theirs",
+                "mongodb-9",
+            ])
+            .env("APPDATA", self.root.path().join("Roaming"))
+            .env("LOCALAPPDATA", self.root.path().join("Local"))
+            .env("KILN_STOP_ON_STDIN", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+        let state = format!(r#""state":"{at}""#);
+        let line = lines.find(|l| l.as_ref().unwrap().contains(&state));
+        assert!(line.is_some(), "it never was {at}");
+        (child, lines)
+    }
+}
+
+/// Stopped from the app while it loads: what was made of it is taken away, and the rest waits. What
+/// an app wrote into it meanwhile isn't Kiln's to take away.
 #[test]
 #[ignore = "needs MongoDB: see the top of this file"]
-fn a_copy_that_is_stopped_while_it_loads_is_taken_away() {
+fn a_copy_that_is_stopped_while_it_loads_is_taken_away_but_never_what_an_app_wrote() {
     let desk = Desk::new();
-    desk.theirs.js("const text = 'x'.repeat(1e6); for (let i = 0; i < 120; i++) db.big.insertOne({ i, text }); db.getSiblingDB('zoo').a.insertOne({})");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
-        .args([
-            "--json",
-            "--confirmed",
-            "migrate",
-            "databases",
-            "theirs",
-            "mongodb-9",
-        ])
-        .env("APPDATA", desk.root.path().join("Roaming"))
-        .env("LOCALAPPDATA", desk.root.path().join("Local"))
-        .env("KILN_STOP_ON_STDIN", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut input = child.stdin.take().unwrap();
-    let mut said = String::new();
-    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
-        let line = line.unwrap();
-        if line.contains(r#""state":"loading""#) {
-            input.write_all(b"\n").unwrap();
-        }
-        said.push_str(&line);
-        said.push('\n');
+    desk.theirs.js(BIG);
+    desk.theirs.js("db.getSiblingDB('zoo').a.insertOne({})");
+    for writes in [false, true] {
+        // An app that writes as soon as there is something to write to.
+        let app = "while (!db.getMongo().getDBNames().includes('shop')) sleep(2); db.orders.insertOne({ mine: 1 })";
+        std::thread::scope(|scope| {
+            let app = writes.then(|| scope.spawn(|| desk.ours.js(app)));
+            if writes {
+                // Its shell takes a moment to start.
+                std::thread::sleep(Duration::from_secs(2));
+            }
+            let (mut child, lines) = desk.copy_until("loading");
+            if let Some(app) = app {
+                app.join().unwrap();
+            }
+            child.stdin.take().unwrap().write_all(b"\n").unwrap();
+            let said: Vec<String> = lines.map(Result::unwrap).collect();
+            let said = said.join("\n");
+            assert!(!child.wait().unwrap().success());
+            assert!(said.contains(r#""state":"failed""#), "{said}");
+            assert!(said.contains(r#""state":"skipped""#), "{said}");
+            let words = if writes {
+                "Something else wrote into shop"
+            } else {
+                "Nothing of it was kept"
+            };
+            assert!(said.contains(words), "{said}");
+        });
+        let there = desk.kiln(&["db", "list", "mongodb-9"]).1;
+        assert_eq!(there.contains("shop"), writes, "{there}");
+        assert!(!there.contains("zoo"), "{there}");
+        let left: &[&str] = if writes {
+            &["mongodb-9--shop.unfinished"]
+        } else {
+            &[]
+        };
+        assert_eq!(desk.left(), left);
     }
-    assert!(!child.wait().unwrap().success());
-    assert!(
-        said.contains(r#""state":"failed""#) && said.contains("Nothing of it was kept"),
-        "{said}"
+    assert_eq!(
+        desk.ours.js("print(db.orders.countDocuments({ mine: 1 }))"),
+        "1"
     );
-    assert!(said.contains(r#""state":"skipped""#), "{said}");
-    let there = desk.kiln(&["db", "list", "mongodb-9"]).1;
-    assert!(!there.contains("shop") && !there.contains("zoo"), "{there}");
+}
+
+/// Ended from outside while it loads, as Ctrl+C does: no password stays anywhere, the tool ends with
+/// it, and the next copy clears up.
+#[test]
+#[ignore = "needs MongoDB: see the top of this file"]
+fn a_copy_that_is_ended_leaves_no_password_and_no_tool_behind() {
+    let desk = Desk::new();
+    desk.theirs.js(BIG);
+    let (mut child, _lines) = desk.copy_until("loading");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    std::thread::sleep(Duration::from_millis(500));
+    let count = || desk.ours.js("print(db.big.countDocuments())");
+    let then = count();
+    std::thread::sleep(Duration::from_secs(1));
+    assert_eq!(count(), then, "mongorestore went on by itself");
+    desk.no_password_in(&desk.migrations());
+    assert!(desk.left().iter().any(|f| f.contains(".part")));
+
+    let (ok, out) = desk.migrate(&["shop", "--yes"]);
+    assert!(
+        ok && out.contains("shop: copied and verified: 1 collection(s), 150 document(s)"),
+        "{out}"
+    );
+    let left: Vec<_> = desk.left().into_iter().filter(|f| f != "kept").collect();
+    assert_eq!(left, [] as [String; 0]);
+}
+
+/// MongoDB's own databases are never a place for a copy: taking a failed one away would take them.
+#[test]
+#[ignore = "needs MongoDB: see the top of this file"]
+fn mongodbs_own_databases_are_never_touched_and_nothing_is_taken_for_kilns() {
+    let mut desk = Desk::new();
+    // Older than the rule of its collection, which is no reason not to copy it.
+    desk.theirs.js("db.users.insertOne({ _id: 1 }); db.runCommand({ collMod: 'users', validator: { name: { $exists: true } } })");
+    let own = "print(['admin', 'config', 'local'].map((d) => db.getSiblingDB(d).getCollectionNames().sort().join()).join(';'))";
+    let before = desk.ours.js(own);
+    for name in ["admin", "config", "local", "Local"] {
+        let (ok, out) = desk.migrate(&["shop", "--as", name, "--yes"]);
+        assert!(!ok && out.contains("MongoDB's own databases"), "{out}");
+    }
+    assert_eq!(desk.ours.js(own), before);
+    let (ok, out) = desk.migrate(&["--yes"]);
+    assert!(ok && out.contains("shop: copied and verified"), "{out}");
+
+    // The destination goes away before anything is made: no note that would call the next database
+    // of that name a copy of Kiln's.
+    desk.theirs
+        .js(BIG.replace("db.", "db.getSiblingDB('large').").as_str());
+    let (mut child, lines) = desk.copy_until("reading");
+    desk.ours.child.kill().unwrap();
+    assert_eq!(
+        lines
+            .map(Result::unwrap)
+            .filter(|l| l.contains(r#""state":"loading""#))
+            .count(),
+        0
+    );
+    child.wait().unwrap();
     assert_eq!(desk.left(), [] as [String; 0]);
 }

@@ -21,7 +21,7 @@ use crate::migrate::{Item, Note, Outcome, What};
 pub struct Server {
     pub name: String,
     dirs: InstanceDirs,
-    address: String,
+    port: u16,
     pub has: Look,
 }
 
@@ -44,7 +44,6 @@ pub fn open(record: &ServiceRecord, dirs: &InstanceDirs) -> Result<Server, Strin
         .values()
         .next()
         .ok_or_else(|| format!("{} has no port", record.name))?;
-    let address = tools::address(port, dirs.auth.as_ref());
     let has = look(port, dirs).map_err(|e| format!("{} doesn't answer Kiln: {e}", record.name))?;
     if has.router {
         return Err(format!(
@@ -55,7 +54,7 @@ pub fn open(record: &ServiceRecord, dirs: &InstanceDirs) -> Result<Server, Strin
     Ok(Server {
         name: record.name.clone(),
         dirs: dirs.clone(),
-        address,
+        port,
         has,
     })
 }
@@ -66,11 +65,12 @@ impl Server {
     }
 
     fn look_again(&self) -> Result<Look, String> {
-        tools::read_look(&ask(&tools::look(&self.dirs, &self.address))?)
+        look(self.port, &self.dirs)
     }
 
     fn drop_database(&self, name: &str) -> Result<(), String> {
-        let out = ask(&tools::drop_database(&self.dirs, &self.address, name))?;
+        let address = tools::address(self.port, self.dirs.auth.as_ref());
+        let out = ask(&tools::drop_database(&self.dirs, &address, name)?)?;
         if tools::dropped(&out) {
             Ok(())
         } else {
@@ -144,6 +144,10 @@ pub fn plan(
                 ));
             } else if let Err(e) = crate::dump::strict_name(&to) {
                 why.push(format!("{e}, and copy it under another name (--as)"));
+            } else if tools::is_its_own(&to) {
+                why.push(format!(
+                    "{to} is one of MongoDB's own databases: copy it under another name (--as)"
+                ));
             } else if target == Target::Taken {
                 why.push(format!(
                     "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",
@@ -205,29 +209,103 @@ fn have_tools() -> Result<PathBuf, String> {
     Ok(services)
 }
 
-/// A file or folder that is gone again at the end, whatever that is.
+/// A folder that is gone again at the end, whatever that is.
 struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        if self.0.is_dir() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        } else {
-            let _ = std::fs::remove_file(&self.0);
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// What a folder of a copy on its way ends with. One that is kept has no such end.
+const ON_ITS_WAY: &str = ".part";
+
+/// This copy's mark on its folders, and a file that is locked for as long as it runs. The folders of
+/// a copy whose `kiln` was ended have none that is, and are cleared away by the next.
+struct Running {
+    stamp: String,
+    path: PathBuf,
+    file: std::fs::File,
+}
+
+impl Running {
+    fn begin(dir: &Path) -> Result<Self, String> {
+        clear_leftovers(dir);
+        let stamp = format!(
+            "{}-{}",
+            crate::snapshot::stamp_of(time::OffsetDateTime::now_utc()),
+            std::process::id()
+        );
+        let path = dir.join(format!("{stamp}.running"));
+        let cannot = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
+        let file = std::fs::File::create(&path).map_err(cannot)?;
+        file.lock().map_err(cannot)?;
+        Ok(Self { stamp, path, file })
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        let _ = self.file.unlock();
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+fn clear_leftovers(dir: &Path) {
+    let runs = |stamp: &str| {
+        let path = dir.join(format!("{stamp}.running"));
+        match std::fs::File::open(&path) {
+            Ok(file) => file.try_lock().is_err(),
+            Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+        }
+    };
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let part = name.strip_suffix(ON_ITS_WAY);
+        if let Some((_, stamp)) = part.and_then(|n| n.rsplit_once("--"))
+            && !runs(stamp)
+        {
+            let _ = std::fs::remove_dir_all(entry.path());
+        } else if let Some(stamp) = name.strip_suffix(".running")
+            && !runs(stamp)
+        {
+            let _ = std::fs::remove_file(entry.path());
         }
     }
 }
 
-/// The file that tells the tools where a server is, with its password.
-fn address_file(dir: &Path, stamp: &str, server: &Server) -> Result<Scratch, String> {
-    use std::io::Write;
-    let path = dir.join(format!("{}--{stamp}.address", server.name));
-    let cannot = |e: std::io::Error| format!("cannot write {}: {e}", path.display());
-    let mut file = std::fs::File::create_new(&path).map_err(cannot)?;
-    let scratch = Scratch(path.clone());
-    file.write_all(tools::config(&server.address).as_bytes())
-        .map_err(cannot)?;
-    Ok(scratch)
+/// The tools, and a server they speak to.
+struct Tools<'a> {
+    services: &'a Path,
+    server: &'a Server,
+}
+
+impl Tools<'_> {
+    fn address(&self) -> String {
+        tools::open_address(self.server.port, self.server.dirs.auth.as_ref())
+    }
+
+    fn password(&self) -> Option<&str> {
+        let auth = self.server.dirs.auth.as_ref()?;
+        (!auth.user.is_empty()).then_some(auth.password.as_str())
+    }
+
+    fn dump(
+        &self,
+        database: &str,
+        into: &Path,
+        stops: bool,
+        every: &mut dyn FnMut(),
+    ) -> Result<(), String> {
+        let launch = tools::dump(self.services, &self.address(), database, into);
+        run(&launch, self.password(), stops, every)
+    }
+
+    fn restore(&self, from: &Path, database: &str, to: &str) -> Result<(), String> {
+        let launch = tools::restore(self.services, &self.address(), from, database, to);
+        run(&launch, self.password(), true, &mut || {})
+    }
 }
 
 /// Copies one database.
@@ -240,67 +318,52 @@ pub fn copy(
 ) -> Result<Outcome, String> {
     let services = have_tools()?;
     let (name, to) = (&item.database.name, &item.to);
-    let stamp = format!(
-        "{}-{}",
-        crate::snapshot::stamp_of(time::OffsetDateTime::now_utc()),
-        std::process::id()
-    );
+    let running = Running::begin(dir)?;
+    let stamp = running.stamp.as_str();
     let (theirs, ours) = (
-        address_file(dir, &stamp, source)?,
-        address_file(dir, &stamp, dest)?,
+        Tools {
+            services: &services,
+            server: source,
+        },
+        Tools {
+            services: &services,
+            server: dest,
+        },
     );
-    let mut loaded_from = Scratch(dir.join(format!("{}--{to}--{stamp}.dump", dest.name)));
+    let mut loaded_from = Scratch(dir.join(format!("{}--{to}--{stamp}{ON_ITS_WAY}", dest.name)));
     let bytes = item.database.bytes;
 
     // Before anything is made: a source that can't be dumped changes nothing.
     let label = format!("Reading {name}");
     item.begins("reading", &label);
     let folder = loaded_from.0.clone();
-    run(
-        &tools::dump(&services, &theirs.0, name, &folder),
-        &mut || {
-            show(&label, size_of(&folder.join(name)), bytes);
-        },
-    )?;
+    theirs.dump(name, &folder, true, &mut || {
+        show(&label, size_of(&folder.join(name)), bytes);
+    })?;
     let loaded = tools::read(&folder, name, &mut |_| crate::stop::check())?;
     let unseen = tools::unseen(&item.database.tables, &loaded);
 
     let note = Note::take(dir, &dest.name, to)?;
-    // Asked again now, by the server itself: one made since the plan isn't Kiln's to fill.
-    let there = dest.look_again()?;
-    if let Some(there) = there.has(to) {
+    if let Err(why) = make_room(&ours, item, dir, stamp) {
+        // Kiln has made nothing: a note would call the next database of that name its own.
         if item.target != Target::Unfinished {
             note.done();
-            return Err(format!(
-                "{} got a database called {to} in the meantime; Kiln left it alone",
-                dest.name
-            ));
         }
-        // Someone may have used it since.
-        let kept = dir
-            .join("kept")
-            .join(format!("{}--{to}--{stamp}", dest.name));
-        run(
-            &tools::dump(&services, &ours.0, &there.name, &kept),
-            &mut || {},
-        )
-        .map_err(|e| format!("cannot keep what is in the unfinished {to}: {e}"))?;
-        say!("Kept what was in the unfinished {to}: {}.", kept.display());
-        dest.drop_database(&there.name)?;
+        return Err(why);
     }
 
     let label = format!("Loading {to}");
     item.begins("loading", &label);
-    let restore = tools::restore(&services, &ours.0, &folder, name, to);
-    if let Err(e) = run(&restore, &mut || {}) {
-        return Err(undo(dest, to, note, &e));
+    if let Err(e) = ours.restore(&folder, name, to) {
+        let part = Scratch(dir.join(format!("{to}--{stamp}{ON_ITS_WAY}")));
+        return Err(undo(&ours, (&folder, name), (&part.0, to), note, &e));
     }
     // From here on the database is whole, whatever the comparison says.
     note.done();
 
     let label = format!("Checking {to}");
     item.begins("checking", &label);
-    let copied = read_back(&services, &ours.0, to, dir, &stamp, &label, bytes);
+    let copied = read_back(&ours, to, dir, stamp, &label, bytes);
     let mut differences = match copied {
         Ok(copied) => {
             let differences = tools::differences(&loaded, &copied);
@@ -331,37 +394,83 @@ pub fn copy(
     ))
 }
 
-/// The dump stays: it explains a difference, or was asked for.
+/// Sees that nothing has the copy's name, as the server says it now: one made since the plan isn't
+/// Kiln's to fill. Kiln's own that never finished is kept as a dump, and then dropped.
+fn make_room(ours: &Tools<'_>, item: &Item, dir: &Path, stamp: &str) -> Result<(), String> {
+    let (dest, to) = (ours.server, &item.to);
+    let there = dest.look_again()?;
+    let Some(there) = there.has(to) else {
+        return Ok(());
+    };
+    if item.target != Target::Unfinished {
+        return Err(format!(
+            "{} got a database called {to} in the meantime; Kiln left it alone",
+            dest.name
+        ));
+    }
+    // Someone may have used it since.
+    let kept = dir
+        .join("kept")
+        .join(format!("{}--{to}--{stamp}", dest.name));
+    ours.dump(&there.name, &kept, true, &mut || {})
+        .map_err(|e| format!("cannot keep what is in the unfinished {to}: {e}"))?;
+    say!("Kept what was in the unfinished {to}: {}.", kept.display());
+    dest.drop_database(&there.name)
+}
+
+/// The dump stays, under a name that says so: it explains a difference, or was asked for.
 fn keep(scratch: &mut Scratch) -> PathBuf {
-    std::mem::take(&mut scratch.0)
+    let from = std::mem::take(&mut scratch.0);
+    let name = from.to_string_lossy();
+    let to = PathBuf::from(name.trim_end_matches(ON_ITS_WAY));
+    match kiln_sys::rename_replace(&from, &to) {
+        Ok(()) => to,
+        Err(_) => from,
+    }
 }
 
 /// Dumps the copy and reads that.
 fn read_back(
-    services: &Path,
-    config: &Path,
+    ours: &Tools<'_>,
     to: &str,
     dir: &Path,
     stamp: &str,
     label: &str,
     bytes: u64,
 ) -> Result<Contents, String> {
-    let again = Scratch(dir.join(format!("{to}--{stamp}.check")));
-    run(&tools::dump(services, config, to, &again.0), &mut || {
+    let again = Scratch(dir.join(format!("{to}--{stamp}{ON_ITS_WAY}")));
+    ours.dump(to, &again.0, true, &mut || {
         show(label, size_of(&again.0.join(to)), bytes);
     })?;
     tools::read(&again.0, to, &mut |_| crate::stop::check())
 }
 
-/// Takes away the database Kiln made for a copy that failed; the error, for the user. If it can't,
-/// the note stays, and the next try replaces it.
-fn undo(dest: &Server, database: &str, note: Note, error: &str) -> String {
+/// Takes away the database Kiln made for a copy that failed; the error, for the user. It is looked
+/// through first, in `part`: an app may have put something into it meanwhile, and then, or if that
+/// can't be told, it stays. So does the note, and the next try keeps a dump of it.
+fn undo(
+    ours: &Tools<'_>,
+    loaded: (&Path, &str),
+    part: (&Path, &str),
+    note: Note,
+    error: &str,
+) -> String {
+    let (dest, database) = (ours.server, part.1);
     let why = if crate::stop::asked() {
         crate::stop::WHY
     } else {
         error
     };
-    match dest.drop_database(database) {
+    let others = ours
+        .dump(database, part.0, false, &mut || {})
+        .and_then(|()| tools::has_others(loaded.0, loaded.1, part.0, database));
+    if others == Ok(true) {
+        return format!(
+            "{why}\nSomething else wrote into {database} on {} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a dump of it, and makes it anew.",
+            dest.name
+        );
+    }
+    match others.and_then(|_| dest.drop_database(database)) {
         Ok(()) => {
             note.done();
             format!("{why}\nNothing of it was kept on {}.", dest.name)
@@ -403,14 +512,30 @@ fn ask(launch: &Launch) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
-/// Runs one of the tools to its end, `every` second or so; a stop ends it.
-fn run(launch: &Launch, every: &mut dyn FnMut()) -> Result<(), String> {
-    let mut child = crate::migrate::start(launch, Stdio::null(), Stdio::null())?;
+/// Runs one of the tools to its end, with its password on its standard input, `every` second or so;
+/// a stop ends it if it `stops`.
+fn run(
+    launch: &Launch,
+    password: Option<&str>,
+    stops: bool,
+    every: &mut dyn FnMut(),
+) -> Result<(), String> {
+    use std::io::Write;
+    let mut child = crate::migrate::start(launch, Stdio::piped(), Stdio::null())?;
+    // It reads a folder, not a pipe of Kiln's: it would go on filling a database without Kiln.
+    #[cfg(windows)]
+    let _tied = kiln_sys::win::KillOnCloseJob::new()
+        .and_then(|job| job.assign(&child).map(|()| job))
+        .ok();
+    if let (Some(mut to), Some(password)) = (child.stdin.take(), password) {
+        // One that ended already says why itself.
+        let _ = writeln!(to, "{password}");
+    }
     let errors = crate::migrate::errors_of(&mut child);
     let mut turns = 0_u32;
     while child.try_wait().map_err(|e| e.to_string())?.is_none() {
         std::thread::sleep(Duration::from_millis(50));
-        if let Err(why) = crate::stop::check() {
+        if stops && let Err(why) = crate::stop::check() {
             let _ = child.kill();
             let _ = child.wait();
             return Err(why);
@@ -441,15 +566,37 @@ mod tests {
     #[test]
     fn a_scratch_is_gone_unless_it_is_kept() {
         let dir = tempfile::tempdir().unwrap();
-        let (file, folder) = (dir.path().join("a"), dir.path().join("b"));
-        std::fs::write(&file, "").unwrap();
+        let folder = dir.path().join("ours--shop--1.part");
         std::fs::create_dir(&folder).unwrap();
-        drop(Scratch(file.clone()));
         let mut kept = Scratch(folder.clone());
-        assert_eq!(keep(&mut kept), folder);
+        let stays = keep(&mut kept);
         drop(kept);
-        assert!(!file.exists() && folder.is_dir());
-        drop(Scratch(folder.clone()));
-        assert!(!folder.exists());
+        assert_eq!(stays, dir.path().join("ours--shop--1"));
+        assert!(stays.is_dir() && !folder.exists());
+        drop(Scratch(stays.clone()));
+        assert!(!stays.exists());
+    }
+
+    #[test]
+    fn only_what_no_copy_is_working_on_is_cleared_away() {
+        let dir = tempfile::tempdir().unwrap();
+        let running = Running::begin(dir.path()).unwrap();
+        let mine = dir
+            .path()
+            .join(format!("ours--shop--{}.part", running.stamp));
+        let left = dir.path().join("ours--a--b--20260101-000000-1.part");
+        let kept = dir.path().join("ours--shop--20260101-000000-1");
+        for folder in [&mine, &left, &kept] {
+            std::fs::create_dir(folder).unwrap();
+        }
+        std::fs::write(dir.path().join("20260101-000000-1.running"), "").unwrap();
+        std::fs::write(dir.path().join("ours--shop.unfinished"), "").unwrap();
+        clear_leftovers(dir.path());
+        assert!(mine.is_dir() && kept.is_dir() && !left.exists());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 4);
+        drop(running);
+        clear_leftovers(dir.path());
+        assert!(!mine.exists() && kept.is_dir());
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 2);
     }
 }

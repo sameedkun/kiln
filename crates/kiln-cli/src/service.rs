@@ -2064,6 +2064,7 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     apply(&store)?;
     store.remove_service(name).map_err(|e| e.to_string())?;
+    crate::migrate::forget_service(name);
 
     if delete_data {
         crate::worktree_db::forget(name, None)?;

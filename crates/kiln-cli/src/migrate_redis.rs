@@ -157,11 +157,12 @@ fn into(
             "{to} has {keys} key(s) in its database {name}, which Kiln won't mix with others: {other}, or empty that one first"
         ));
     }
-    // A copy of Kiln's was cut off there. If an app put keys of its own in since, it is that app's.
+    // A copy of Kiln's was cut off there. Going on is only safe while each key there is the
+    // original's, with its value: a number says nothing about whose keys it has.
     match dest.not_in(source)? {
         0 => Ok(Target::Unfinished),
         n => Err(format!(
-            "a copy into the database {name} of {to} never finished, and {n} key(s) are there now that aren't in the original: something else uses it. {other}, or empty that one first"
+            "a copy into the database {name} of {to} never finished, and {n} key(s) are there now that the original hasn't, or has with another value: something else may use it. {other}, or empty that one first"
         )),
     }
 }
@@ -174,10 +175,13 @@ pub fn copy(
     (to, dir): (&str, &Path),
 ) -> Result<Outcome, String> {
     let note = Note::take(dir, to, &item.to)?;
-    source.select(number(&item.database.name)?)?;
     // Asked again now that the note is held: what was put there since the plan isn't mixed with.
     let unfinished = item.target == Target::Unfinished;
-    if let Err(why) = into(source, dest, &item.to, unfinished, to) {
+    let ready = number(&item.database.name)
+        .and_then(|n| source.select(n))
+        .and_then(|()| into(source, dest, &item.to, unfinished, to));
+    if let Err(why) = ready {
+        // Nothing was made: a note would call the next thing there a copy of Kiln's.
         if !unfinished {
             note.done();
         }

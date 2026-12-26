@@ -59,6 +59,8 @@ const holds = (d: { tables?: number; keys?: number; collections?: number }) =>
 
 /** The first of Redis's sixteen databases that isn't taken, or none. */
 export const freeNumber = (taken: string[]) => Array.from({ length: 16 }, (_, n) => String(n)).find((n) => !taken.includes(n)) ?? "";
+/** MongoDB's own databases, which nothing is copied into. */
+const ownNames = new Set(["admin", "config", "local"]);
 const isNumber = (name: string) => /^(\d|1[0-5])$/.test(name);
 
 /** Kiln's own servers whose databases could go into another of its own, such as MySQL 8.4's into 9.7's. */
@@ -138,7 +140,7 @@ export function stopWords(items: CopyItem[], from: string): string {
   const at = items.find((i) => begun[i.state] !== undefined && i.state !== "waiting");
   return [
     items.some((i) => begun[i.state] === undefined && i.state !== "skipped") && "What is copied stays.",
-    at && (at.state === "checking" ? `${sentence(called(at.to))} is loaded and stays, but won't have been compared with the original.` : `What there is of ${called(at.to)} is taken away again.`),
+    at && (at.state === "checking" ? `${sentence(called(at.to))} is loaded and stays, but won't have been compared with the original.` : `What this copy has put into ${called(at.to)} is taken away again.`),
     items.some((i) => i.state === "waiting") && "The databases that wait aren't begun.",
     `${from} is as it was.`,
   ]
@@ -428,7 +430,8 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
   const taken = ours.data.databases.filter((d) => !d.unfinished).map((d) => d.name);
   const isTaken = (name: string) => taken.some((t) => t.toLowerCase() === name.toLowerCase());
   const redis = from.kind === "redis";
-  const good = (name: string) => (redis ? isNumber(name) : databaseName(name) === name);
+  const mongo = from.kind === "mongodb";
+  const good = (name: string) => (redis ? isNumber(name) : databaseName(name) === name && !(mongo && (name.includes("$") || ownNames.has(name.toLowerCase()))));
   const free = (name: string) => {
     const all = [...taken, ...theirs.data!.databases.map((o) => o.name)];
     return redis ? freeNumber(all) : freeName(name, all);
@@ -445,7 +448,9 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
     !good(r.to)
       ? redis
         ? "A number, 0 to 15."
-        : "Letters, digits, _ $ and -."
+        : mongo
+          ? "Letters, digits, _ and -; not admin, config or local."
+          : "Letters, digits, _ $ and -."
       : isTaken(r.to)
         ? `${to.name} has that one too.`
         : chosen.some((o) => o.name !== r.name && o.to.toLowerCase() === r.to.toLowerCase())
@@ -630,7 +635,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
     return (
       <>
         <Notice tone="attention" title="Kiln can't say how this copy ended">
-          {lost ? "Its daemon was started again meanwhile." : end?.last.message} {from ? `${from} is as it was. ` : ""}If a copy was cut off, copying that database again starts over.
+          {lost ? "Its daemon was started again meanwhile." : end?.last.message} {from ? `${from} is as it was. ` : ""}If a copy was cut off, copying that database again puts it right.
         </Notice>
         {state.items.length > 0 && <Outcomes items={state.items} to={to} over />}
         <Button variant="ink" onClick={more}>
@@ -690,7 +695,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
       <p className={lead}>
         {from} is as it was: Kiln only read from it.
         {verified.length > 0 &&
-          ` Verified means Kiln read the copy back, and every ${verified[0].keys !== undefined ? "key has the same value and goes at the same time" : verified[0].collections !== undefined ? "collection has the same documents and indexes" : "table has the same rows with the same values"}.`}
+          ` Verified means Kiln read the copy back, and every ${verified[0].keys !== undefined ? "key has the same value and goes when the original does" : verified[0].collections !== undefined ? "collection has the same documents and indexes" : "table has the same rows with the same values"}.`}
       </p>
       <Outcomes items={items} to={to} />
       <Rewire items={verified} from={from} to={to} go={go} />
@@ -782,7 +787,10 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
   const all = items.flatMap((i) => (i.sites ?? []).map((host) => ({ host, item: i, site: sites.data?.sites.find((s) => s.host === host) })));
   const rows = redis ? all.filter((r, n) => all.findIndex((o) => o.host === r.host) === n) : all;
   if (rows.length === 0) return null;
-  const stays = (host: string): string | null => {
+  const stays = (host: string, item: CopyItem): string | null => {
+    // MongoDB's address has no database in it: the site would go on with that name on the new server,
+    // which there is somebody else's.
+    if (item.collections !== undefined && item.to !== item.database) return `its .env has to say ${item.to} instead of ${item.database}, and ${to} for its server: change both there`;
     if (!redis) return null;
     if (!original.data) return `still uses ${from}`;
     const left = original.data.databases.filter((d) => d.used_by.includes(host) && !items.some((i) => i.database === d.name)).map((d) => called(d.name));
@@ -797,7 +805,7 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
         {failed && <ReadState as="li" read={failed} what="where these sites point now" />}
         {rows.map(({ host, item, site }) => {
           const done = moved(host, item.to);
-          const why = done ? null : stays(host);
+          const why = done ? null : stays(host, item);
           return (
             <Row key={host} columns="minmax(130px,1fr) minmax(180px,2fr) 170px">
               <RowName>
@@ -824,7 +832,7 @@ function Rewire({ items, from, to, go }: { items: CopyItem[]; from: string; to: 
           );
         })}
       </Section>
-      {wire && instance && <WireDialog instance={instance} sites={sites.data} project={wire.site.project} database={wire.database} onClose={() => setWire(null)} />}
+      {wire && instance && <WireDialog moving instance={instance} sites={sites.data} project={wire.site.project} database={wire.database} onClose={() => setWire(null)} />}
     </>
   );
 }

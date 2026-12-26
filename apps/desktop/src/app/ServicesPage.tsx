@@ -509,12 +509,13 @@ export function wireText(driver: string | undefined, kind: string): string {
   return `Kiln sets the keys in the site's .env${after}`;
 }
 
-export function WireDialog({ instance, sites, project: fixed, database: chosen = "", onClose }: { instance: Instance; sites?: SitesList; project?: string; database?: string; onClose: () => void }) {
+/** `moving`: from one server of a kind to another, so what the site uses it for stays as it is. */
+export function WireDialog({ instance, sites, project: fixed, database: chosen = "", moving = false, onClose }: { instance: Instance; sites?: SitesList; project?: string; database?: string; moving?: boolean; onClose: () => void }) {
   const { confirm } = useChanges();
   // From a site's own page the site is known (P4D-08).
   const [project, setProject] = useState(fixed ?? "");
   const [database, setDatabase] = useState(chosen);
-  const [redis, setRedis] = useState({ cache: true, session: false, queue: true });
+  const [redis, setRedis] = useState({ cache: !moving, session: false, queue: !moving });
   const list = (sites?.sites ?? []).filter((s) => s.source !== "alias" && !s.tool);
   const site = list.find((s) => s.project === project);
   const db = instance.databases && database ? databaseName(database) : null;
@@ -558,7 +559,7 @@ export function WireDialog({ instance, sites, project: fixed, database: chosen =
           error={database && !db ? "Letters, digits and underscores." : undefined}
         />
       )}
-      {instance.kind === "redis" && !wordpress && (
+      {instance.kind === "redis" && !wordpress && !moving && (
         <div className="mt-4 flex flex-col gap-3">
           <Switch checked={redis.cache} onChange={(v) => setRedis({ ...redis, cache: v })} label="Laravel's cache" />
           <Switch checked={redis.session} onChange={(v) => setRedis({ ...redis, session: v })} label="Sessions" />

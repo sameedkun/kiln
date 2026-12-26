@@ -62,7 +62,7 @@ goes wrong in practice:
 5. **What is never done:**
    - The source is never written to.
    - A database that is already there is never replaced: `--as`, or drop it yourself.
-   - A copy that fails is taken away again.
+   - A copy that fails is taken away again, unless something else has made tables in it meanwhile.
    - One exception: before Kiln makes a database it writes a note, and deletes it when the
      database is whole. A note without a running `kiln` behind it means a copy that was cut off,
      and the next try replaces that one. It keeps a snapshot first, as someone may have used the

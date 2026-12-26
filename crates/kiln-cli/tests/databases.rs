@@ -298,7 +298,14 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
          INSERT INTO big.t (v) SELECT v FROM big.t; INSERT INTO big.t (v) SELECT v FROM big.t;
          CREATE DATABASE later; CREATE TABLE later.t (id INT);",
     );
-    for step in ["reading", "loading", "checking"] {
+    // The last time, an app makes a table of its own there first: that isn't Kiln's to take away.
+    let steps = [
+        ("reading", false),
+        ("loading", false),
+        ("checking", false),
+        ("loading", true),
+    ];
+    for (step, used) in steps {
         let mut copy = Command::new(env!("CARGO_BIN_EXE_kiln"))
             .args([
                 "--json",
@@ -321,6 +328,10 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
             let event: serde_json::Value = serde_json::from_str(&line.unwrap()).unwrap();
             let item = &event["item"];
             if item["database"] == "big" && item["state"] == step {
+                if used {
+                    // Kiln has made the database by then.
+                    server.kilns_sql("CREATE TABLE big.own (id INT)");
+                }
                 input.take().unwrap().write_all(b"\n").unwrap();
             }
             last = event;
@@ -345,13 +356,21 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
             if whole { "copied" } else { "failed" },
             "{last}"
         );
-        assert_eq!(there.contains("big"), whole, "{step}: {there}");
+        assert_eq!(there.contains("big"), whole || used, "{step}: {there}");
+        if used {
+            assert!(
+                last.to_string()
+                    .contains("Something else made tables in big"),
+                "{last}"
+            );
+            assert!(server.kilns_sql("SHOW TABLES FROM big").contains("own"));
+        }
         assert!(!there.contains("later"), "{step}: {there}");
         let left: Vec<_> = std::fs::read_dir(server.root().join(r"Local\Kiln\migrations"))
             .unwrap()
             .map(|f| f.unwrap().file_name())
             .collect();
-        assert_eq!(left.len(), usize::from(whole), "{step}: {left:?}");
+        assert_eq!(left.len(), usize::from(whole || used), "{step}: {left:?}");
         server.kilns_sql("DROP DATABASE a_small; DROP DATABASE IF EXISTS big;");
         assert_eq!(server.sql("SELECT COUNT(*) FROM big.t"), "128");
     }

@@ -106,7 +106,7 @@ kiln migrate databases old redis-8.10
 
 - **Kiln never copies into a number that has keys in it.** Empty it yourself, or pick another one:
   `--as 0=5`, and then `REDIS_DB=5` in the project's `.env`.
-- **Keys with a time keep it.** Those that end while Kiln copies are counted, and aren't a difference.
+- **Keys with a time keep it.** Those that end between copying and checking are counted, and aren't a difference.
 - **Often you needn't copy it at all.** A cache fills itself again. Copy it for jobs that wait, for sessions, or for
   data your app keeps only there.
 - It has to go to the same version of Redis or a newer one.
@@ -138,8 +138,8 @@ with its seeders.
 | Kiln says | It means |
 |---|---|
 | **copied and verified** | Every table has the same rows, with the same values. For Redis: every key the same value and time; for MongoDB: every collection the same documents and indexes |
-| **copied, not verified** | It loaded, but something differs. The copy and the file it came from are kept; the differences are listed |
-| **not copied** | Nothing of it is on the new server. The reason is given |
+| **copied, not verified** | It loaded, but something differs. The copy is kept, and so is the file it came from (Redis has none); the differences are listed |
+| **not copied** | Nothing of it is on the new server, or Kiln says what is left there. The reason is given |
 
 Projects Kiln doesn't serve need their `DB_PORT` changed by hand.
 
@@ -158,7 +158,10 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 - **Accounts aren't copied.** Views, triggers and routines that ran as an account of the old server
   run as `root` in the copy.
 - **Big databases** need room for a `.sql` file and the copy at the same time.
-- **Stop what writes to the old database** while you copy: Kiln copies it as it is at one moment.
+- **Stop what writes to the old database** while you copy. MySQL, MariaDB and PostgreSQL are copied as they are at
+  one moment; Redis goes key by key, and MongoDB collection by collection.
+- **Don't point a site at the copy before it is done.** If one writes into it and the copy then fails, Kiln leaves
+  what is there and says so.
 
 ## When something goes wrong
 
@@ -173,5 +176,5 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | `… key(s) in its database 0, which Kiln won't mix with others` | That number is in use in Kiln's Redis. Copy into another one: `--as 0=5` |
 | `it has … key(s) of the kind …, which Kiln can't compare` | Kiln can't tell whether such values arrive whole, so it doesn't copy that number |
 | `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
-| The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
+| The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew. In Redis it goes on with what is there, if all of it is the original's |
 | `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

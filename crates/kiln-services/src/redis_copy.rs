@@ -9,7 +9,7 @@
 //!
 //! [ADR 0113]: ../../../docs/adr/0113-redis-mongodb-and-sqlite.md
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use sha2::{Digest, Sha256};
@@ -19,6 +19,9 @@ use crate::resp::{Connection, Reply};
 /// Keys asked for at a time, and about how many bytes of values are held at once.
 const KEYS_AT_ONCE: usize = 200;
 const BYTES_AT_ONCE: u64 = 8 << 20;
+
+/// What a key counts for whose size isn't known.
+const UNKNOWN_SIZE: u64 = BYTES_AT_ONCE / 8;
 
 /// How often a key that changes while it is read is tried.
 const TRIES: u32 = 20;
@@ -38,8 +41,12 @@ pub type Stop<'a> = dyn Fn() -> Result<(), String> + 'a;
 /// What is done with some of a database's keys.
 type With<'a> = dyn FnMut(&mut Server, Vec<Key>) -> Result<(), String> + 'a;
 
-/// A value's hash, and when the first of its fields goes; none when it isn't what was asked for.
-type Value = Option<([u8; 32], Option<u64>)>;
+/// A value's hash, and a hash's fields; none when it isn't what was asked for.
+type Value = Option<([u8; 32], Vec<Field>)>;
+
+/// How far apart, in milliseconds, two clocks may be before the times of a hash's fields, which are
+/// by the source's clock, can't be judged here.
+const SAME_CLOCK: u64 = 2_000;
 
 /// The kinds of value Kiln can compare: Redis's own, up to version 8.6. Newer ones (arrays, vector
 /// sets) and those of modules are refused, not guessed at.
@@ -85,8 +92,69 @@ struct Read {
     hash: [u8; 32],
     /// When it goes, in milliseconds since 1970; none for one that stays.
     until: Option<u64>,
-    /// When the first of a hash's fields goes.
-    field_until: Option<u64>,
+    /// A hash's fields, where one of them can go before the hash does.
+    fields: Vec<Field>,
+    /// About how many bytes it is.
+    size: u64,
+}
+
+/// One field of a hash: its name's hash, its value's, and when it goes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Field {
+    name: [u8; 32],
+    value: [u8; 32],
+    until: Option<u64>,
+}
+
+impl Read {
+    /// Whether `self` is `was`, but for fields whose time was up by `now`.
+    fn is_still(&self, was: &Self, now: u64) -> bool {
+        if self.kind != was.kind {
+            return false;
+        }
+        if self.hash == was.hash {
+            return true;
+        }
+        if was.fields.is_empty() {
+            return false;
+        }
+        let left: HashMap<&[u8; 32], &Field> = self.fields.iter().map(|f| (&f.name, f)).collect();
+        // Each that is there is one that was, and each that isn't had its time.
+        let there = was
+            .fields
+            .iter()
+            .filter(|f| left.get(&f.name).is_some_and(|is| *is == *f))
+            .count();
+        there == self.fields.len()
+            && was
+                .fields
+                .iter()
+                .all(|f| left.contains_key(&f.name) || f.until.is_some_and(|until| until <= now))
+    }
+
+    /// Whether it is gone by itself by `now`: its own time was up, or that of all its fields.
+    fn is_over(&self, now: u64) -> bool {
+        let up = |until: Option<u64>| until.is_some_and(|until| until <= now);
+        up(self.until) || !self.fields.is_empty() && self.fields.iter().all(|f| up(f.until))
+    }
+}
+
+/// Splits what has a size into parts of at most [`KEYS_AT_ONCE`] and about [`BYTES_AT_ONCE`].
+fn in_parts<T>(all: impl IntoIterator<Item = T>, size: impl Fn(&T) -> u64) -> Vec<Vec<T>> {
+    let mut parts = Vec::new();
+    let (mut part, mut held) = (Vec::new(), 0);
+    for one in all {
+        held += size(&one);
+        part.push(one);
+        if held >= BYTES_AT_ONCE || part.len() >= KEYS_AT_ONCE {
+            parts.push(std::mem::take(&mut part));
+            held = 0;
+        }
+    }
+    if !part.is_empty() {
+        parts.push(part);
+    }
+    parts
 }
 
 /// How a copy ended, once every key was through.
@@ -128,6 +196,8 @@ pub struct Server {
     field_times: bool,
     /// It isn't Redis but reads and writes as it does: `valkey`.
     pub is_valkey: bool,
+    /// How far its clock is from this PC's, in milliseconds.
+    apart: u64,
 }
 
 fn now() -> u64 {
@@ -160,9 +230,18 @@ impl Server {
     pub fn open(port: u16, user: &str, password: &str) -> Result<Self, String> {
         let mut connection = Connection::open(port, user, password)?;
         let about = connection.ask(&[b"INFO"])?.text()?;
-        let version = info(&about, "redis_version")
+        // Valkey also says which version of Redis it is like.
+        let version = info(&about, "valkey_version")
+            .or(info(&about, "redis_version"))
             .ok_or("it doesn't say which version of Redis it is")?
             .to_owned();
+        let clock = connection.ask(&[b"TIME"])?.many()?;
+        let apart = clock
+            .into_iter()
+            .next()
+            .and_then(|seconds| seconds.text().ok()?.parse::<u64>().ok())
+            .map(|seconds| (seconds * 1_000).abs_diff(now()))
+            .ok_or("it doesn't say what time it is")?;
         if info(&about, "redis_mode").is_some_and(|m| m != "standalone")
             || info(&about, "cluster_enabled").is_some_and(|c| c != "0")
         {
@@ -180,6 +259,8 @@ impl Server {
         let _ = connection.ask(&[b"CLIENT", b"NO-TOUCH", b"ON"]);
         Ok(Self {
             is_valkey: info(&about, "server_name").is_some_and(|n| n == "valkey"),
+            // It gives whole seconds.
+            apart: apart.saturating_sub(1_000),
             connection,
             version,
             field_times,
@@ -258,9 +339,10 @@ impl Server {
         let mut answers = self.connection.answers()?.into_iter();
         let mut all = Vec::with_capacity(keys.len());
         while let (Some(kind), Some(bytes)) = (answers.next(), answers.next()) {
-            // Servers before version 4 don't say how much a key takes.
+            // A server before version 4 doesn't say how much a key takes, nor does one that denies
+            // it: then only a few are read at once.
             let bytes = bytes.number().ok().and_then(|n| u64::try_from(n).ok());
-            all.push((kind.text()?, bytes.unwrap_or(0)));
+            all.push((kind.text()?, bytes.unwrap_or(UNKNOWN_SIZE)));
         }
         Ok(all)
     }
@@ -279,7 +361,9 @@ impl Server {
                     continue;
                 }
                 facts.keys += 1;
-                facts.bytes += bytes;
+                if bytes != UNKNOWN_SIZE {
+                    facts.bytes += bytes;
+                }
                 if Kind::of(&kind).is_none() {
                     *facts.unknown.entry(kind).or_default() += 1;
                 } else if smallest.as_ref().is_none_or(|(b, _)| bytes < *b) {
@@ -307,22 +391,37 @@ impl Server {
             .map(|_| ())
     }
 
-    /// How many keys of the database it is in aren't in the one `other` is in.
+    /// How many keys of the database it is in aren't in the one `other` is in, or are something else
+    /// there. One that can't be compared counts too.
     ///
     /// # Errors
     /// One of the two doesn't answer.
     pub fn not_in(&mut self, other: &mut Self) -> Result<u64, String> {
-        let mut missing = 0;
-        self.each(&|| Ok(()), &mut |_, keys| {
-            for key in &keys {
-                other.connection.add(&[b"EXISTS", key]);
+        let mut foreign = 0;
+        self.each(&|| Ok(()), &mut |server, keys| {
+            let kinds = server.kinds(&keys)?;
+            let mut known = Vec::new();
+            for (key, (kind, bytes)) in keys.into_iter().zip(kinds) {
+                match Kind::of(&kind) {
+                    Some(kind) => known.push((key, kind, bytes)),
+                    None => foreign += u64::from(kind != "none"),
+                }
             }
-            for answer in other.connection.answers()? {
-                missing += u64::from(answer.number()? == 0);
+            for some in in_parts(known, |(.., bytes)| *bytes) {
+                let named: Vec<_> = some.into_iter().map(|(key, kind, _)| (key, kind)).collect();
+                let here = server.read(&named, false)?;
+                let there = other.read(&named, false)?;
+                for (here, there) in here.iter().zip(&there) {
+                    foreign += u64::from(match (here, there) {
+                        (Found::There(is, _), Found::There(was, _)) => !is.is_still(was, now()),
+                        (Found::Gone, _) => false,
+                        _ => true,
+                    });
+                }
             }
             Ok(())
         })?;
-        Ok(missing)
+        Ok(foreign)
     }
 
     /// Adds the commands that read a value of `kind`; [`take_value`] reads as many answers.
@@ -349,6 +448,18 @@ impl Server {
                 c.add(&[b"XINFO", b"GROUPS", key]);
             }
         }
+    }
+
+    /// When each of these keys goes, exactly; servers before version 7 can't say.
+    fn ends(&mut self, keys: &[(Key, Kind)]) -> Result<Vec<Option<u64>>, String> {
+        for (key, _) in keys {
+            self.connection.add(&[b"PEXPIRETIME", key]);
+        }
+        self.connection
+            .answers()?
+            .into_iter()
+            .map(|a| Ok(u64::try_from(a.number()?).ok()))
+            .collect()
     }
 
     /// The names of the fields of those of `keys` that are hashes, where a field can have a time
@@ -466,6 +577,9 @@ pub struct Copy {
     keys: HashMap<Key, (Read, bool)>,
     differences: Vec<String>,
     bytes: u64,
+    /// Hashes with fields that go by a clock that isn't this PC's.
+    by_another_clock: u64,
+    apart: u64,
 }
 
 impl Copy {
@@ -481,11 +595,16 @@ impl Copy {
         stop: &Stop<'_>,
         progress: &mut Progress<'_>,
     ) -> Result<Self, Failure> {
-        let mut copy = Self::default();
+        let mut copy = Self {
+            apart: from.apart,
+            ..Self::default()
+        };
         let through = from.each(stop, &mut |from, keys| {
+            // A key can come twice, also in one answer.
+            let mut once = HashSet::new();
             let new: Vec<Key> = keys
                 .into_iter()
-                .filter(|k| !copy.keys.contains_key(k))
+                .filter(|k| !copy.keys.contains_key(k) && once.insert(k.clone()))
                 .collect();
             let mut some = Vec::new();
             let mut held = 0;
@@ -541,7 +660,16 @@ impl Copy {
                     "{}: not copied, as Redis takes no value of more than 512 MB",
                     shown(key)
                 )),
-                Found::There(read, value) => ready.push((key, read, value)),
+                Found::There(mut read, value) => {
+                    if read.fields.iter().any(|f| f.until.is_some()) {
+                        self.by_another_clock += u64::from(from.apart > SAME_CLOCK);
+                    } else {
+                        // Only wanted for what can go by itself.
+                        read.fields = Vec::new();
+                    }
+                    read.size = value.len() as u64;
+                    ready.push((key, read, value));
+                }
                 Found::Gone => {}
                 Found::Changed => self.differences.push(format!(
                     "{}: not copied, as something kept changing it",
@@ -578,10 +706,15 @@ impl Copy {
             .keys
             .iter()
             .filter(|(_, (_, made))| *made)
-            .map(|(key, (read, _))| (key.clone(), read.kind, read.hash))
-            .collect();
-        made.chunks(KEYS_AT_ONCE)
-            .try_for_each(|some| to.take_away(some))
+            .collect::<Vec<_>>();
+        for some in in_parts(made, |(_, (read, _))| read.size) {
+            let some: Vec<_> = some
+                .into_iter()
+                .map(|(key, (read, _))| (key.clone(), read.kind, read.hash))
+                .collect();
+            to.take_away(&some)?;
+        }
+        Ok(())
     }
 
     /// Reads every key back from the database `to` is in, and compares it with what was read from
@@ -599,30 +732,47 @@ impl Copy {
             differences: std::mem::take(&mut self.differences),
             ..Copied::default()
         };
-        let all: Vec<(&Key, &Read)> = self.keys.iter().map(|(k, (read, _))| (k, read)).collect();
+        if self.by_another_clock > 0 {
+            copied.differences.push(format!(
+                "{} hash(es) have fields that end by the clock of the server they come from, which is {} s apart from this PC's: Kiln can't tell whether those fields are right",
+                self.by_another_clock,
+                self.apart / 1_000
+            ));
+        }
         let mut done = 0;
-        for some in all.chunks(KEYS_AT_ONCE) {
+        let mut there = 0;
+        for some in in_parts(&self.keys, |(_, (read, _))| read.size) {
             stop()?;
             let named: Vec<_> = some
                 .iter()
-                .map(|(k, read)| ((*k).clone(), read.kind))
+                .map(|(k, (read, _))| ((*k).clone(), read.kind))
                 .collect();
-            for ((key, was), found) in some.iter().zip(to.read(&named, false)?) {
+            let found = to.read(&named, false)?;
+            // To the millisecond, as it was given to the key.
+            let ends = to.ends(&named)?;
+            for (((key, (was, made)), found), ends) in some.iter().zip(found).zip(ends) {
                 let found = if matches!(found, Found::Changed) {
                     to.read_again(key, false)?
                 } else {
                     found
                 };
-                match verdict(was, &found, now()) {
+                there += u64::from(!matches!(found, Found::Gone));
+                let ends = if *made {
+                    Ends::Made(ends)
+                } else {
+                    Ends::WasThere
+                };
+                match verdict(was, &found, now(), ends) {
                     Verdict::Same => copied.same += 1,
                     Verdict::Expired => copied.expired += 1,
                     Verdict::Not(why) => copied.differences.push(format!("{}: {why}", shown(key))),
                 }
             }
             done += some.len();
-            progress(Step::Checking, done as u64, all.len() as u64);
+            progress(Step::Checking, done as u64, self.keys.len() as u64);
         }
-        let more = to.size()?.saturating_sub(all.len() as u64);
+        // Against those that are there still: one that ended doesn't make room for another's.
+        let more = to.size()?.saturating_sub(there);
         if more > 0 {
             copied.differences.push(format!(
                 "{more} more key(s) are there than were copied: something else writes to it"
@@ -633,6 +783,15 @@ impl Copy {
     }
 }
 
+/// What is known of when a key of the copy goes.
+#[derive(Debug, Clone, Copy)]
+enum Ends {
+    /// This copy made it, and it goes then, to the millisecond, or never.
+    Made(Option<u64>),
+    /// It was there: an earlier try gave it its time.
+    WasThere,
+}
+
 enum Verdict {
     Same,
     Expired,
@@ -640,20 +799,24 @@ enum Verdict {
 }
 
 /// Whether a key of the copy is what was read from the source.
-fn verdict(was: &Read, found: &Found, now: u64) -> Verdict {
-    let up = |until: Option<u64>| until.is_some_and(|until| until <= now);
+fn verdict(was: &Read, found: &Found, now: u64, ends: Ends) -> Verdict {
     match found {
-        Found::There(is, _) if is.hash == was.hash && is.kind == was.kind => {
-            match (was.until, is.until) {
-                (None, None) => Verdict::Same,
-                (Some(a), Some(b)) if a.abs_diff(b) <= SAME_TIME => Verdict::Same,
-                _ => Verdict::Not("it goes at another time"),
+        Found::There(is, _) if is.is_still(was, now) => {
+            let same = match (was.until, ends) {
+                // Its time was up between the two questions.
+                (Some(until), Ends::Made(None)) => until <= now,
+                (until, Ends::Made(ends)) => until == ends,
+                (None, Ends::WasThere) => is.until.is_none(),
+                (Some(a), Ends::WasThere) => is.until.is_some_and(|b| a.abs_diff(b) <= SAME_TIME),
+            };
+            if same {
+                Verdict::Same
+            } else {
+                Verdict::Not("it goes at another time")
             }
         }
-        // A field of it went, as it would have in the source.
-        Found::There(..) if up(was.field_until) => Verdict::Expired,
         Found::There(..) => Verdict::Not("its value differs"),
-        Found::Gone if up(was.until) || up(was.field_until) => Verdict::Expired,
+        Found::Gone if was.is_over(now) => Verdict::Expired,
         Found::Gone => Verdict::Not("it isn't there"),
         Found::Changed => Verdict::Not("something keeps changing it"),
     }
@@ -731,12 +894,13 @@ fn take_state(
         left if left <= 0 => return Ok(State::Gone),
         left => Some(asked.saturating_add(left.unsigned_abs())),
     };
-    Ok(value?.map_or(State::Other, |(hash, field_until)| {
+    Ok(value?.map_or(State::Other, |(hash, fields)| {
         State::Is(Read {
             kind,
             hash,
             until,
-            field_until,
+            fields,
+            size: 0,
         })
     }))
 }
@@ -760,7 +924,7 @@ impl Parts {
 }
 
 /// The hash of a value from the answers to [`Server::add_reading`], the same for the same value on
-/// every version, and when the first of a hash's fields goes. None when its fields aren't the
+/// every version, and a hash's fields where one can go by itself. None when its fields aren't the
 /// `fields` whose times were asked for, where `times` says that a field can have one.
 fn take_value(
     answers: &mut dyn Iterator<Item = Reply>,
@@ -828,7 +992,7 @@ fn take_value(
             }
         }
     }
-    Ok(Some((parts.end(), None)))
+    Ok(Some((parts.end(), Vec::new())))
 }
 
 fn hash_of_fields(
@@ -865,8 +1029,18 @@ fn hash_of_fields(
         let time = until.get(field.as_slice()).copied().unwrap_or(0);
         parts.add(&time.to_le_bytes());
     }
-    let first = until.values().min().map(|t| t.unsigned_abs());
-    Ok(Some((parts.end(), first)))
+    let hash = |bytes: &[u8]| -> [u8; 32] { Sha256::digest(bytes).into() };
+    let each = pairs.iter().map(|(field, value)| Field {
+        name: hash(field),
+        value: hash(value),
+        until: until.get(field.as_slice()).map(|t| t.unsigned_abs()),
+    });
+    let each = if fields.is_some() {
+        each.collect()
+    } else {
+        Vec::new()
+    };
+    Ok(Some((parts.end(), each)))
 }
 
 /// The value after `name` in a list of names and values, as `XINFO` answers.
@@ -987,8 +1161,9 @@ mod tests {
             let answers = vec![bytes(&["a", "1", "b", "2"]), ends];
             take_value(&mut answers.into_iter(), Kind::Hash, fields, true).unwrap()
         };
-        let (hash, first) = read(&[key("b"), key("a")], &[-1, 9_000]).unwrap();
-        assert_eq!(first, Some(9_000));
+        let (hash, fields) = read(&[key("b"), key("a")], &[-1, 9_000]).unwrap();
+        let ends: Vec<_> = fields.iter().map(|f| f.until).collect();
+        assert_eq!(ends, [Some(9_000), None]);
         assert_eq!(read(&[key("a"), key("b")], &[9_000, -1]).unwrap().0, hash);
         assert_ne!(read(&[key("a"), key("b")], &[-1, 9_000]).unwrap().0, hash);
         assert_eq!(read(&[key("a")], &[-1]), None);
@@ -1016,28 +1191,28 @@ mod tests {
 
     #[test]
     fn only_a_key_whose_time_was_up_may_be_missing() {
-        let read = |until, field_until| Read {
+        let read = |until| Read {
             kind: Kind::String,
             hash: [1; 32],
             until,
-            field_until,
+            fields: Vec::new(),
+            size: 1,
         };
-        let word = |was: &Read, found: &Found| match verdict(was, found, 1_000_000) {
+        let told = |was: &Read, found: &Found, ends| match verdict(was, found, 1_000_000, ends) {
             Verdict::Same => "same",
             Verdict::Expired => "expired",
             Verdict::Not(why) => why,
         };
+        // One that was there before this try.
+        let word = |was: &Read, found: &Found| told(was, found, Ends::WasThere);
         let there = |is: Read| Found::There(is, Vec::new());
-        let stays = read(None, None);
+        let stays = read(None);
         assert_eq!(word(&stays, &there(stays.clone())), "same");
         assert_eq!(word(&stays, &Found::Gone), "it isn't there");
-        assert_eq!(word(&read(Some(999_999), None), &Found::Gone), "expired");
-        assert_eq!(
-            word(&read(Some(1_000_001), None), &Found::Gone),
-            "it isn't there"
-        );
+        assert_eq!(word(&read(Some(999_999)), &Found::Gone), "expired");
+        assert_eq!(word(&read(Some(1_000_001)), &Found::Gone), "it isn't there");
         // One that should go and stays, or the other way round.
-        let goes = read(Some(2_000_000), None);
+        let goes = read(Some(2_000_000));
         assert_eq!(
             word(&goes, &there(stays.clone())),
             "it goes at another time"
@@ -1046,14 +1221,78 @@ mod tests {
             word(&stays, &there(goes.clone())),
             "it goes at another time"
         );
-        assert_eq!(word(&goes, &there(read(Some(2_000_900), None))), "same");
+        assert_eq!(word(&goes, &there(read(Some(2_000_900)))), "same");
+        // One this copy made was given its time to the millisecond.
+        let there_now = there(goes.clone());
+        assert_eq!(told(&goes, &there_now, Ends::Made(Some(2_000_000))), "same");
+        assert_eq!(
+            told(&goes, &there_now, Ends::Made(Some(2_000_001))),
+            "it goes at another time"
+        );
+        assert_eq!(
+            told(&goes, &there_now, Ends::Made(None)),
+            "it goes at another time"
+        );
+        assert_eq!(
+            told(&stays, &there(stays.clone()), Ends::Made(None)),
+            "same"
+        );
         let other = Read {
             hash: [2; 32],
             ..stays.clone()
         };
-        assert_eq!(word(&stays, &there(other.clone())), "its value differs");
-        assert_eq!(word(&read(None, Some(999_999)), &there(other)), "expired");
+        assert_eq!(word(&stays, &there(other)), "its value differs");
         assert_eq!(word(&stays, &Found::Changed), "something keeps changing it");
+    }
+
+    #[test]
+    fn a_field_that_ended_hides_no_other_difference() {
+        let field = |name: u8, value: u8, until| Field {
+            name: [name; 32],
+            value: [value; 32],
+            until,
+        };
+        let hash = |hash: u8, fields: &[Field]| Read {
+            kind: Kind::Hash,
+            hash: [hash; 32],
+            until: None,
+            fields: fields.to_vec(),
+            size: 1,
+        };
+        let (token, balance) = (field(1, 1, Some(500)), field(2, 1, None));
+        let was = hash(1, &[token.clone(), balance.clone()]);
+        assert!(hash(2, std::slice::from_ref(&balance)).is_still(&was, 1_000));
+        assert!(
+            !hash(2, std::slice::from_ref(&balance)).is_still(&was, 400),
+            "too early"
+        );
+        assert!(
+            !hash(2, &[field(2, 9, None)]).is_still(&was, 1_000),
+            "another value"
+        );
+        assert!(
+            !hash(2, std::slice::from_ref(&token)).is_still(&was, 1_000),
+            "one that stays is gone"
+        );
+        assert!(
+            !hash(2, &[balance.clone(), field(3, 1, None)]).is_still(&was, 1_000),
+            "one more"
+        );
+        assert!(!hash(2, &[]).is_still(&was, 1_000));
+        // The whole hash goes with its last field, and not before.
+        assert!(!was.is_over(1_000));
+        assert!(hash(1, &[token]).is_over(1_000));
+        assert!(!hash(1, &[]).is_over(1_000));
+    }
+
+    #[test]
+    fn what_is_read_at_once_is_bounded_by_its_size() {
+        let sizes = |all: &[u64]| -> Vec<usize> {
+            in_parts(all.iter(), |n| **n).iter().map(Vec::len).collect()
+        };
+        assert_eq!(sizes(&[BYTES_AT_ONCE, 1, BYTES_AT_ONCE, 1]), [1, 2, 1]);
+        assert_eq!(sizes(&vec![1; KEYS_AT_ONCE + 1]), [KEYS_AT_ONCE, 1]);
+        assert_eq!(sizes(&[]), [] as [usize; 0]);
     }
 
     #[test]

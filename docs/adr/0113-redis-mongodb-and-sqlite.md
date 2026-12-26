@@ -26,22 +26,25 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    written to the disk, no password on a command line.
 2. **A database is a number.** `kiln migrate databases old redis-8.10` copies each number that has keys into the
    same number; `--as 0=5` puts one into another.
-3. **Each key as it was at one moment.** Under `WATCH`, Kiln reads its time and its value through the commands an
+3. **Each key as it was at one moment,** not the whole database at one. Under `WATCH`, Kiln reads its time and its value through the commands an
    app uses, then its serialised form (`DUMP`). If the key changed in between, it is read again. The serialised
    form goes to the destination with `RESTORE`.
 4. **Verified means compared by value.** The copy is read back through the same commands. Serialised forms can't
    be compared: two versions of Redis write the same value differently. A kind of value Kiln can't read that way
-   (vector sets, arrays, those of modules) is refused before anything is copied.
+   (vector sets, arrays, those of modules) is refused before anything is copied. A hash whose field ended by
+   itself is the same only if all its other fields are.
 5. **Times are kept.** A key's time is worked out from what is left of it, so a container's clock doesn't matter.
-   One that is about to end counts as ended: `RESTORE` takes 0 for "never".
+   One that is about to end counts as ended: `RESTORE` takes 0 for "never". The times of a hash's fields (Redis
+   7.4) are inside the serialised form, by the source's clock: if that is more than two seconds apart from this
+   PC's, such a copy isn't called verified.
 6. **Whether the destination reads the source's form is asked of it,** with one of the source's values and a time
    that is already up, which makes no key. An older Redis refuses what a newer one writes.
 7. **Nothing in the destination is ever replaced or emptied.** A number with keys in it is refused. `RESTORE` is
    sent without `REPLACE`. When a copy fails or is stopped, Kiln deletes only keys it made that still have the
    value it gave them, checked under `WATCH` again. `FLUSHDB` and `MIGRATE` are never sent.
 8. **A copy that was cut off is gone on with, not made again,** unlike a SQL one: Kiln can't snapshot a Redis
-   database first. If keys are there that the source doesn't have, something else uses the number, and it is
-   refused.
+   database first. Every key that is there has to be the source's, with its value. Otherwise something else may
+   use the number, and it is refused.
 
 ### MongoDB
 
@@ -52,9 +55,13 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    compared: the count and the hash of each collection's documents in any order, its options and its indexes. The
    note of an unfinished copy and what follows from it are the same too. What was in an unfinished one is kept
    as a dump first.
-3. **The address with its password** goes to the tools in a file that is deleted after, and to the shell through
-   the environment.
-4. **Refused before anything is made:** a server older than 4.2, which the tools don't read; a sharded cluster; two
+3. **A copy that breaks off is looked through before it is dropped.** MongoDB makes a database when something is
+   first written to it, so an app may have written there too. If anything in it isn't in the dump, or that can't be
+   told, it stays, unfinished. `admin`, `config` and `local` are never copied into, nor dropped.
+4. **The password** goes to the tools on their standard input, and to the shell through the environment: it is
+   on no command line and in no file. The tools end with `kiln`, and the next copy clears away what an ended one
+   left on the disk.
+5. **Refused before anything is made:** a server older than 4.2, which the tools don't read; a sharded cluster; two
    collections that differ only in capitals, whose dumps would be one file on Windows.
 
 ### SQLite
@@ -74,8 +81,11 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
 - `--json` gets new fields and no changed ones: `keys`, `expired`, `collections` and `documents` beside `tables`
   and `rows`.
 - `kiln service attach` takes `redis` and `mongodb`, and `kiln db list` lists both.
-- Not copied: accounts, server settings, Redis's functions (Kiln says how many) and streams' consumers beyond
-  their number and what waits for them.
+- Not copied: accounts, server settings and Redis's functions (Kiln says how many). Copied but not compared: of a
+  stream's groups, who its consumers are and which entries wait for each; their numbers are.
+- The original should rest meanwhile: neither tool copies a whole database at one moment.
+- Kiln's first version of this was reviewed by someone who wasn't told what it should do. They found ways to
+  lose data and a false "verified" that its tests had passed; each has a test now.
 - A large MongoDB database shows no progress while it loads: the tool says little about it.
 - A site moves to a copied Redis with every number it uses or not at all, as its `.env` has one address for them.
 
