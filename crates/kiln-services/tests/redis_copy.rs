@@ -377,10 +377,11 @@ fn a_key_that_is_written_to_is_noticed_wherever_it_is_among_many() {
 fn the_original_goes_on_serving_its_apps_while_many_keys_are_looked_at_again() {
     let two = two();
     many(&two.from, 50_000);
-    // As it is set up, and with room for a few more only.
-    for (number, most, watching) in [(0, "10000", 50..=60), (1, "60", 5..=20)] {
-        let limit = format!("CONFIG SET maxclients {most}");
-        two.from.run(0, &limit);
+    // With the limit it starts with, which is the machine's, and with room for a few more only.
+    for (number, most, watching) in [(0, None, 50..=60), (1, Some(60), 5..=20)] {
+        if let Some(most) = most {
+            two.from.run(0, &format!("CONFIG SET maxclients {most}"));
+        }
         let (mut source, mut dest) = (on(&two.from), on(&two.to));
         dest.select(number).unwrap();
         let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
@@ -415,7 +416,7 @@ fn the_original_goes_on_serving_its_apps_while_many_keys_are_looked_at_again() {
         // It can be stopped while the keys are being watched, too.
         assert!(asked > 600, "{asked}");
         assert!(watching.contains(&clients), "{clients}");
-        println!("{most} clients: the longest wait was {longest:?}");
+        println!("{most:?} clients: the longest wait was {longest:?}");
         assert!(
             longest < std::time::Duration::from_millis(500),
             "{longest:?}"
