@@ -1849,6 +1849,20 @@ commits and PRs.
 - In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
   looked at the wrong element, so it had passed.
 
+### I-160: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
+
+- **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.
+- **Cause and effect:**
+  - `--as local` was taken for a free name in MongoDB. The copy went in beside MongoDB's own data, and one that
+    failed dropped all of it.
+  - A copy that failed dropped the database with what an app had written into it meanwhile.
+  - Once a field of a Redis hash had ended, any other difference in that hash counted as ended too: "verified",
+    with another value.
+  - A copy that stopped before it made anything left its note, so the next database of that name was taken for an
+    unfinished copy of Kiln's.
+  - An ended copy left a file with the source's password.
+- **Fix:** each has a test that fails without it.
+
 ### I-170: another program's port was taken for an app's own (fixed)
 
 - **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.
@@ -1898,17 +1912,3 @@ commits and PRs.
 - **Cause:** npm and pnpm keep a workspace's lock file and most packages in its root. Kiln looked in the app's
   own folder only, and took npm where the repository uses pnpm.
 - **Fix:** an app without a lock file of its own finds its workspace's.
-
-### I-180: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
-
-- **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.
-- **Cause and effect:**
-  - `--as local` was taken for a free name in MongoDB. The copy went in beside MongoDB's own data, and one that
-    failed dropped all of it.
-  - A copy that failed dropped the database with what an app had written into it meanwhile.
-  - Once a field of a Redis hash had ended, any other difference in that hash counted as ended too: "verified",
-    with another value.
-  - A copy that stopped before it made anything left its note, so the next database of that name was taken for an
-    unfinished copy of Kiln's.
-  - An ended copy left a file with the source's password.
-- **Fix:** each has a test that fails without it.
