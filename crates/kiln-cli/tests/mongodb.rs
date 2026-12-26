@@ -350,29 +350,24 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
         "{there}"
     );
 
-    // A copy whose kiln was killed half way, and somebody used it since: kept, and made again.
-    desk.ours
-        .js("db.users.drop(); db.half.insertOne({ mine: 'kept' })");
+    // A copy whose kiln was killed half way, and somebody used it since: theirs, not Kiln's.
     let note = desk.migrations().join("mongodb-9--shop.unfinished");
     std::fs::write(&note, "").unwrap();
+    desk.ours.js("db.half.insertOne({ mine: 'kept' })");
     let (ok, out) = desk.migrate(&["shop", "--yes"]);
-    assert!(
-        ok && out.contains("Kept what was in the unfinished shop"),
-        "{out}"
-    );
+    assert!(!ok && out.contains("something else may use it"), "{out}");
     assert_eq!(
-        desk.ours.js("print(db.getCollectionNames().join())"),
-        "users"
+        desk.ours
+            .js("print(db.half.countDocuments(), db.users.countDocuments())"),
+        "1 1"
     );
-    assert_eq!(desk.left(), ["kept"]);
-    let kept = std::fs::read_dir(desk.migrations().join("kept"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
-    let half = std::fs::read(kept.join("shop").join("half.bson")).unwrap();
-    assert!(String::from_utf8_lossy(&half).contains("kept"));
+    // Only a part of the original in it: made anew.
+    desk.ours
+        .js("db.half.drop(); db.users.drop(); db.createCollection('users')");
+    let (ok, out) = desk.migrate(&["shop", "--yes"]);
+    assert!(ok && out.contains("shop: copied and verified"), "{out}");
+    assert_eq!(desk.ours.js("print(db.users.countDocuments())"), "1");
+    assert_eq!(desk.left(), [] as [String; 0]);
 }
 
 /// Some 150 MB, made by the server itself, so that loading them takes a while.
@@ -481,8 +476,7 @@ fn a_copy_that_is_ended_leaves_no_password_and_no_tool_behind() {
         ok && out.contains("shop: copied and verified: 1 collection(s), 150 document(s)"),
         "{out}"
     );
-    let left: Vec<_> = desk.left().into_iter().filter(|f| f != "kept").collect();
-    assert_eq!(left, [] as [String; 0]);
+    assert_eq!(desk.left(), [] as [String; 0]);
 }
 
 /// MongoDB's own databases are never a place for a copy: taking a failed one away would take them.

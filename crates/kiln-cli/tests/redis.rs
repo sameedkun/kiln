@@ -319,3 +319,20 @@ fn what_cant_be_compared_or_read_is_refused_before_a_key_is_made() {
     let (ok, out) = desk.kiln(&["migrate", "databases", "redis-8.10", "newer", "--yes"]);
     assert!(!ok && out.contains("isn't run by Kiln"), "{out}");
 }
+
+/// Another server took the port of the one that was attached: both names lead to one now.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn two_names_of_one_server_are_never_copied_into_each_other() {
+    let desk = Desk::new("", "KILN_TEST_REDIS");
+    desk.theirs.run(0, "SET a 1");
+    let state = desk.root.path().join("Roaming").join("Kiln");
+    let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
+    let mut ours = store.service("redis-8.10").unwrap().unwrap();
+    ours.ports = [("redis".to_owned(), desk.theirs.port)].into();
+    store.put_service(&ours).unwrap();
+    drop(store);
+    let (ok, out) = desk.migrate(&["0", "--as", "5", "--yes"]);
+    assert!(!ok && out.contains("the same server"), "{out}");
+    assert_eq!(Desk::size(&desk.theirs, 5), Reply::Number(0));
+}

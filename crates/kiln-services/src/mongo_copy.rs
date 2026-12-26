@@ -152,9 +152,14 @@ fn shell(dirs: &InstanceDirs, address: &str, database: &str, script: &str) -> La
 const LOOK: &str = "\
 const own = ['admin', 'config', 'local']; \
 const admin = server.getSiblingDB('admin'); \
+let hello; \
+try { hello = admin.runCommand({ hello: 1 }); } catch { hello = admin.runCommand({ isMaster: 1 }); } \
+let run = hello.topologyVersion?.processId?.toString(); \
+if (!run) { const s = admin.runCommand({ serverStatus: 1 }); run = s.host + ' ' + s.pid; } \
 const about = { \
+  run, \
   version: admin.runCommand({ buildInfo: 1 }).version, \
-  router: admin.runCommand({ hello: 1 }).msg === 'isdbgrid', \
+  router: hello.msg === 'isdbgrid', \
   databases: admin.runCommand({ listDatabases: 1 }).databases.filter((d) => !own.includes(d.name)).map((d) => ({ \
     name: d.name, \
     bytes: Number(d.sizeOnDisk), \
@@ -197,6 +202,8 @@ pub struct Listed {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Look {
     pub version: String,
+    /// What tells this run of the server from every other one.
+    pub run: String,
     /// It leads to the parts of a cluster and has no data itself.
     pub router: bool,
     pub databases: Vec<Listed>,
@@ -234,6 +241,7 @@ pub fn read_look(output: &str) -> Result<Look, String> {
         let v = answer(output)?;
         Some(Look {
             version: v["version"].as_str()?.to_owned(),
+            run: v["run"].as_str().filter(|r| !r.is_empty())?.to_owned(),
             router: v["router"].as_bool()?,
             databases: v["databases"]
                 .as_array()?
@@ -344,6 +352,21 @@ impl Contents {
     }
 }
 
+/// How the file ends that says how a collection was made; its documents' ends with `.bson`.
+const MADE: &str = ".metadata.json";
+
+/// What a time series' documents are filed under by servers before version 9, which keep them in a
+/// collection of this name; how it was made is filed under its own.
+const BUCKETS: &str = "system.buckets.";
+
+/// The file with the documents of the collection whose files are called `stem`; a view has none.
+fn documents_of(folder: &Path, stem: &str) -> Option<PathBuf> {
+    [format!("{stem}.bson"), format!("{BUCKETS}{stem}.bson")]
+        .iter()
+        .map(|name| folder.join(name))
+        .find(|path| path.is_file())
+}
+
 /// Reads the folder `mongodump` wrote for `database` in `dump`: for each collection a file that
 /// says how it was made, and one with its documents. `each` is told how many bytes were read, and
 /// can end it.
@@ -355,7 +378,6 @@ pub fn read(
     database: &str,
     each: &mut dyn FnMut(u64) -> Result<(), String>,
 ) -> Result<Contents, String> {
-    const MADE: &str = ".metadata.json";
     let folder = dump.join(database);
     let cannot = |path: &Path, e: std::io::Error| format!("cannot read {}: {e}", path.display());
     let mut all = Contents::default();
@@ -373,9 +395,7 @@ pub fn read(
             // In full, where a long name is cut off in the file's.
             let name = made["collectionName"].as_str().unwrap_or(stem).to_owned();
             tidy(&mut made);
-            let of_it = path.with_file_name(format!("{stem}.bson"));
-            // A view has none.
-            let rows = if of_it.is_file() {
+            let rows = if let Some(of_it) = documents_of(&folder, stem) {
                 let file = File::open(&of_it).map_err(|e| cannot(&of_it, e))?;
                 read_documents(BufReader::with_capacity(1 << 20, file), each)
                     .map_err(|e| format!("cannot read {}: {e}", of_it.display()))?
@@ -395,7 +415,10 @@ pub fn read(
     }
     // Each has the file beside it that was just read.
     for stem in documents {
-        if !folder.join(format!("{stem}{MADE}")).is_file() {
+        let own = stem.strip_prefix(BUCKETS).unwrap_or(&stem);
+        if !folder.join(format!("{stem}{MADE}")).is_file()
+            && !folder.join(format!("{own}{MADE}")).is_file()
+        {
             return Err(format!("the dump has {stem}.bson without {stem}{MADE}"));
         }
     }
@@ -515,13 +538,20 @@ pub fn has_others(loaded: &Path, database: &str, now: &Path, copy: &str) -> Resu
     }
     for entry in std::fs::read_dir(&is).map_err(|e| cannot(&is, e))? {
         let path = entry.map_err(|e| cannot(&is, e))?.path();
-        let of_it = was.join(path.file_name().unwrap_or_default());
-        if !of_it.is_file() {
-            return Ok(true);
-        }
-        if path.extension().is_none_or(|e| e != "bson") {
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let Some(stem) = file.strip_suffix(".bson") else {
+            // How a collection was made: that there is one of that name is enough.
+            if !was.join(&file).is_file() {
+                return Ok(true);
+            }
             continue;
-        }
+        };
+        let Some(of_it) = documents_of(&was, stem.strip_prefix(BUCKETS).unwrap_or(stem)) else {
+            return Ok(true);
+        };
         let hashes = |path: &Path| -> Result<HashSet<[u8; 32]>, String> {
             let file = File::open(path).map_err(|e| cannot(path, e))?;
             let mut all = HashSet::new();
@@ -592,7 +622,7 @@ mod tests {
 
     #[test]
     fn what_a_server_has_is_read_whole_or_not_at_all() {
-        let output = "Warning: something\nkiln:{\"version\":\"7.0.5\",\"router\":false,\"databases\":[{\"name\":\"shop\",\"bytes\":40960,\"collections\":[\"users\"]}]}\r\n";
+        let output = "Warning: something\nkiln:{\"run\":\"1\",\"version\":\"7.0.5\",\"router\":false,\"databases\":[{\"name\":\"shop\",\"bytes\":40960,\"collections\":[\"users\"]}]}\r\n";
         let look = read_look(output).unwrap();
         assert_eq!(look.number(), Some((7, 0)));
         assert_eq!(look.has("SHOP").unwrap().collections, ["users"]);
@@ -600,6 +630,7 @@ mod tests {
         for bad in [
             "",
             "kiln:{}",
+            &output.replace("\"run\":\"1\"", "\"run\":\"\""),
             &output.replace("40960", "null"),
             &output.replace("\"users\"", "7"),
             &output[..60],
@@ -712,6 +743,29 @@ mod tests {
             has_others(loaded.path(), "shop", gone.path(), "shop"),
             Ok(false)
         );
+    }
+
+    #[test]
+    fn a_time_series_is_the_same_wherever_its_documents_are_filed() {
+        let (a, data) = (document("a"), made("", "1"));
+        let files: [&[(&str, &[u8])]; 2] = [
+            &[
+                ("heat.metadata.json", &data),
+                ("system.buckets.heat.bson", &a),
+            ],
+            &[("heat.metadata.json", &data), ("heat.bson", &a)],
+        ];
+        let [old, new] = files.map(|all| contents(all).unwrap());
+        assert_eq!(old.documents(), 1);
+        assert_eq!(differences(&old, &new), [] as [String; 0]);
+        for (loaded, now) in [(0, 1), (1, 0)] {
+            let (loaded, now) = (folder(files[loaded]), folder(files[now]));
+            assert_eq!(
+                has_others(loaded.path(), "shop", now.path(), "shop"),
+                Ok(false)
+            );
+        }
+        assert!(contents(&[("system.buckets.heat.bson", &a)]).is_err());
     }
 
     #[test]

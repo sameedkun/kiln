@@ -385,7 +385,7 @@ fn a_mongodb_container_is_copied_with_mongodbs_own_tools() {
         "",
     );
     std::thread::sleep(Duration::from_secs(3));
-    let fill = "const shop = db.getSiblingDB('shop'); shop.users.insertMany([{ _id: 1, name: 'café', n: Long(5) }, { _id: 2 }]); shop.users.createIndex({ name: 1 }); shop.createView('named', 'users', [{ $match: { name: 'café' } }]);";
+    let fill = "const shop = db.getSiblingDB('shop'); shop.users.insertMany([{ _id: 1, name: 'café', n: Long(5) }, { _id: 2 }]); shop.users.createIndex({ name: 1 }); shop.createView('named', 'users', [{ $match: { name: 'café' } }]); shop.createCollection('heat', { timeseries: { timeField: 't' } }); shop.heat.insertOne({ t: new Date(1e12), v: 1 });";
     theirs.fill(&[&login[..], &["--eval", fill]].concat(), "");
     ours.fill(
         &[
@@ -428,7 +428,7 @@ fn a_mongodb_container_is_copied_with_mongodbs_own_tools() {
     kiln.attach("mongodb", &theirs);
     let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(
-        out.contains("shop: copied and verified: 2 collection(s), 2 document(s)"),
+        out.contains("shop: copied and verified: 3 collection(s), 3 document(s)"),
         "{out}"
     );
     let read = "const shop = db.getSiblingDB('shop'); print(shop.users.getIndexes().length, EJSON.stringify(shop.named.findOne(), { relaxed: false }))";

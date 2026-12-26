@@ -135,7 +135,7 @@ fn plan(found: &Found, options: &Options) -> (Vec<Step>, Vec<String>) {
     } else if let (Some(path), Some(own)) = (&found.sqlite_missing, &found.sqlite_here) {
         // An empty database there would look as if the project's data were gone.
         notes.push(format!(
-            "Its .env names the SQLite file {}, which doesn't exist, while the project has one with data: {}. Take DB_DATABASE out of .env to use that.",
+            "Its .env names the SQLite file {}, which doesn't exist, while the project has one with data: {}. Set DB_DATABASE to that one.",
             path.display(),
             own.display()
         ));
@@ -694,7 +694,7 @@ mod tests {
                 .iter()
                 .any(|s| matches!(s, Step::MakeSqlite(_) | Step::Migrate { .. }))
         );
-        assert!(notes.iter().any(|n| n.contains("Take DB_DATABASE out")));
+        assert!(notes.iter().any(|n| n.contains("Set DB_DATABASE to")));
         // kiln.toml's services include a database.
         let found = Found {
             services: true,

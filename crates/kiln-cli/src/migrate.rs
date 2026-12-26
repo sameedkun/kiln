@@ -273,9 +273,17 @@ enum Pair {
     /// Through a dump that the source's own tool writes.
     Sql(Box<(Side, Side)>, Server),
     /// Key by key.
-    Redis(Box<(crate::migrate_redis::Server, crate::migrate_redis::Server)>),
+    /// The source, a second connection to it, and the destination.
+    Redis(Box<[crate::migrate_redis::Server; 3]>),
     /// Through a dump in a folder, by `MongoDB`'s own tools.
     Mongo(Box<(crate::migrate_mongo::Server, crate::migrate_mongo::Server)>),
+}
+
+/// Two names of one server: Kiln would copy it into itself.
+fn same_server(from: &str, to: &str) -> String {
+    format!(
+        "{from} and {to} are the same server by two names, as one has the other's port: start each on a port of its own"
+    )
 }
 
 /// The two servers as people read them, and what is known of the pair.
@@ -294,7 +302,11 @@ impl Pair {
         if kinds == ("redis", "redis") {
             use crate::migrate_redis::{name_of, open};
             let mut theirs = open(&source.record, &source.dirs)?;
+            let guard = open(&source.record, &source.dirs)?;
             let ours = open(&dest.record, &dest.dirs)?;
+            if theirs.run == ours.run {
+                return Err(same_server(from, to));
+            }
             let mut fit = Fit::default();
             let functions = theirs.functions();
             if functions > 0 {
@@ -307,12 +319,15 @@ impl Pair {
                 destination: name_of(&ours),
                 fit,
             };
-            return Ok((Self::Redis(Box::new((theirs, ours))), between));
+            return Ok((Self::Redis(Box::new([theirs, guard, ours])), between));
         }
         if kinds == ("mongodb", "mongodb") {
             use crate::migrate_mongo::{fit, open};
             let theirs = open(&source.record, &source.dirs)?;
             let ours = open(&dest.record, &dest.dirs)?;
+            if theirs.has.run == ours.has.run {
+                return Err(same_server(from, to));
+            }
             let between = Between {
                 source: theirs.is(),
                 destination: ours.is(),
@@ -357,8 +372,8 @@ impl Pair {
             Self::Sql(sides, dest_is) => {
                 plan_items(&sides.0, &sides.1, dest_is, names, rename, dir)
             }
-            Self::Redis(two) => {
-                let (source, dest) = &mut **two;
+            Self::Redis(all) => {
+                let [source, _, dest] = &mut **all;
                 crate::migrate_redis::plan((source, dest), servers, names, rename, dir)
             }
             Self::Mongo(two) => crate::migrate_mongo::plan((&two.0, &two.1), names, rename, dir),
@@ -368,9 +383,9 @@ impl Pair {
     fn copy(&mut self, item: &Item, (dir, to): (&Path, &str), keep_dump: bool) -> Outcome {
         match self {
             Self::Sql(sides, _) => copy(&sides.0, &sides.1, item, dir, keep_dump),
-            Self::Redis(two) => {
-                let (source, dest) = &mut **two;
-                crate::migrate_redis::copy(source, dest, item, (to, dir))
+            Self::Redis(all) => {
+                let [source, guard, dest] = &mut **all;
+                crate::migrate_redis::copy((source, guard, dest), item, (to, dir))
                     .unwrap_or_else(Outcome::Failed)
             }
             Self::Mongo(two) => crate::migrate_mongo::copy(&two.0, &two.1, item, dir, keep_dump)
@@ -849,8 +864,13 @@ fn say_outcome(
                 }
             }
             for site in sites {
+                // Its .env has one address for every number it uses: this one alone isn't enough.
+                let when = match item.what {
+                    What::Keys(_) => "once every database it uses there is copied, ",
+                    _ => "",
+                };
                 say!(
-                    "  {site} still uses the original: {} in its folder switches it.",
+                    "  {site} still uses the original: {when}{} in its folder switches it.",
                     switch(item, to)
                 );
             }

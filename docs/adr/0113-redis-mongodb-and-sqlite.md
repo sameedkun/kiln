@@ -29,6 +29,10 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
 3. **Each key as it was at one moment,** not the whole database at one. Under `WATCH`, Kiln reads its time and its value through the commands an
    app uses, then its serialised form (`DUMP`). If the key changed in between, it is read again. The serialised
    form goes to the destination with `RESTORE`.
+   **Then the source is looked at again,** every key, while a second connection watches them all. A job that
+   moved from one list to another meanwhile can be in the copy twice or not at all, with each key as it was
+   read. Only if the source is the same as the copy at one moment is it called verified. Otherwise Kiln says what
+   changed, and to stop what writes to it.
 4. **Verified means compared by value.** The copy is read back through the same commands. Serialised forms can't
    be compared: two versions of Redis write the same value differently. A kind of value Kiln can't read that way
    (vector sets, arrays, those of modules) is refused before anything is copied. A hash whose field ended by
@@ -41,10 +45,13 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    that is already up, which makes no key. An older Redis refuses what a newer one writes.
 7. **Nothing in the destination is ever replaced or emptied.** A number with keys in it is refused. `RESTORE` is
    sent without `REPLACE`. When a copy fails or is stopped, Kiln deletes only keys it made that still have the
-   value it gave them, checked under `WATCH` again. `FLUSHDB` and `MIGRATE` are never sent.
+   value and the time it gave them, checked under `WATCH` again. `FLUSHDB` and `MIGRATE` are never sent.
 8. **A copy that was cut off is gone on with, not made again,** unlike a SQL one: Kiln can't snapshot a Redis
    database first. Every key that is there has to be the source's, with its value. Otherwise something else may
    use the number, and it is refused.
+9. **Refused:** a cluster's member, a sentinel, and Garnet, which answers that a list has no serialised form.
+10. **The source and the destination must be two servers.** Two names can lead to one, when another server took the
+    port of a stopped one. Redis (`run_id`) and MongoDB (its process's own number) are asked.
 
 ### MongoDB
 
@@ -53,11 +60,12 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    MB) for the first copy, after the question.
 2. **The way is ADR 0097's:** dumped into a folder, loaded into a database that isn't there, dumped again and
    compared: the count and the hash of each collection's documents in any order, its options and its indexes. The
-   note of an unfinished copy and what follows from it are the same too. What was in an unfinished one is kept
-   as a dump first.
+   note of an unfinished copy is the same too, but a name isn't an identity: an unfinished copy is only made
+   anew if everything in it is in the original's dump. Otherwise something else may use it, and it stays.
 3. **A copy that breaks off is looked through before it is dropped.** MongoDB makes a database when something is
    first written to it, so an app may have written there too. If anything in it isn't in the dump, or that can't be
-   told, it stays, unfinished. `admin`, `config` and `local` are never copied into, nor dropped.
+   told, it stays, unfinished. After the drop Kiln looks again, as what an ended tool had sent can still arrive.
+   `admin`, `config` and `local` are never copied into, nor dropped.
 4. **The password** goes to the tools on their standard input, and to the shell through the environment: it is
    on no command line and in no file. The tools end with `kiln`, and the next copy clears away what an ended one
    left on the disk.
@@ -70,8 +78,9 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    already ([ADR 0098](0098-worktrees-ready-to-use.md)).
 2. **What did go wrong is the `.env`.** A project that was copied or moved can still name the old file by its full
    path. `kiln doctor` said that file doesn't exist and offered `kiln init`, which would have made an empty one
-   there, as if the data were gone. Both now say that the project has its own file with data in it, and what to
-   change.
+   there, as if the data were gone. Both now name the project's own file with data in it: the one of the same
+   name first, then Laravel's usual one. If the old file is still there too, the doctor names both and tells
+   nobody to switch.
 3. **Not into MySQL or PostgreSQL.** SQLite's columns take any type, dates are text or numbers, and constraints
    are looser: such a copy needs decisions about the project's schema, and can't be verified by comparing it with
    the original. Laravel's migrations make the tables, and the project knows how to fill them.

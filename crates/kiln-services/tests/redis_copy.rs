@@ -240,3 +240,131 @@ fn keys_of_something_else_are_said_though_as_many_ended() {
     assert_eq!(copied.differences.len(), 1);
     assert!(copied.differences[0].starts_with("2 more key(s) are there"));
 }
+
+/// Copies with `meanwhile` run on the source once some keys are through; what looking at it again
+/// says.
+fn settled(two: &Two, meanwhile: &dyn Fn(&mut kiln_services::resp::Connection)) -> Vec<String> {
+    let (mut source, mut guard, mut dest) = (on(&two.from), on(&two.from), on(&two.to));
+    let asked = Cell::new(0);
+    let stop = || {
+        asked.set(asked.get() + 1);
+        if asked.get() == 4 {
+            meanwhile(&mut two.from.open());
+        }
+        Ok(())
+    };
+    let mut copy = Copy::load(&mut source, &mut dest, 1, &stop, &mut |_, _, _| {}).unwrap();
+    assert!(asked.get() > 4, "it was over before anything happened");
+    copy.settle(&mut source, &mut guard, &goes_on).unwrap();
+    check(copy, &mut dest).differences
+}
+
+/// What moves from one key to another while they are read is in the copy twice or not at all, with
+/// each key as it was read. The source is looked at again.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_source_that_moved_while_it_was_copied_isnt_called_the_same() {
+    let two = two();
+    for n in 0..1_500 {
+        two.from.run(0, &format!("SET key{n} {n}"));
+    }
+    two.to.run(1, "SET not mine");
+    // Nothing happened, or only elsewhere on that server.
+    assert_eq!(settled(&two, &|_| {}), [] as [String; 0]);
+    two.to.run(0, "FLUSHDB");
+    let elsewhere = settled(&two, &|app| {
+        app.ask(&[b"SELECT", b"3"]).unwrap();
+        app.ask(&[b"SET", b"key1", b"x"]).unwrap();
+    });
+    assert_eq!(elsewhere, [] as [String; 0]);
+
+    two.to.run(0, "FLUSHDB");
+    let renamed = settled(&two, &|app| {
+        for n in 0..1_500 {
+            app.add(&[
+                b"RENAME",
+                format!("key{n}").as_bytes(),
+                format!("other{n}").as_bytes(),
+            ]);
+        }
+        app.answers().unwrap();
+    });
+    assert_eq!(renamed.len(), 1, "{renamed:?}");
+    assert!(
+        renamed[0].contains("came") && renamed[0].contains("went"),
+        "{renamed:?}"
+    );
+
+    // A job taken from one list and put into another, as a queue's worker does.
+    two.to.run(0, "FLUSHDB");
+    two.from.run(0, "RPUSH q a b c d\nRPUSH q:reserved z");
+    let jobs = settled(&two, &|app| {
+        app.ask(&[b"RPOPLPUSH", b"q", b"q:reserved"]).unwrap();
+    });
+    // Had both been read before it or after it, the copy would be right: then the names say so.
+    let there = two.to.run(0, "LLEN q\nLLEN q:reserved");
+    let whole = there == [Reply::Number(3), Reply::Number(2)];
+    assert_eq!(jobs.is_empty(), whole, "{jobs:?} {there:?}");
+}
+
+/// While something writes all the time, no moment can be found at which the copy was right.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_source_that_never_rests_is_said() {
+    let two = two();
+    two.from.run(0, "SET a 1\nSET b 2\nRPUSH q 1");
+    std::thread::scope(|scope| {
+        let (done, seen) = std::sync::mpsc::channel::<()>();
+        let from = &two.from;
+        scope.spawn(move || {
+            let mut app = from.open();
+            while seen.try_recv().is_err() {
+                // The list is as it was again after each pair.
+                app.add(&[b"RPUSH", b"q", b"2"]);
+                app.add(&[b"RPOP", b"q"]);
+                app.answers().unwrap();
+            }
+        });
+        let (mut source, mut guard, mut dest) = (on(&two.from), on(&two.from), on(&two.to));
+        let mut copy = Copy::load(&mut source, &mut dest, 1, &goes_on, &mut |_, _, _| {}).unwrap();
+        copy.settle(&mut source, &mut guard, &goes_on).unwrap();
+        done.send(()).unwrap();
+        assert_ne!(check(copy, &mut dest).differences, [] as [String; 0]);
+    });
+}
+
+/// A key an app told to stay, or to go later, is the app's.
+#[test]
+#[ignore = "needs Redis: see the top of this file"]
+fn a_key_whose_time_an_app_changed_isnt_taken_away() {
+    let two = two();
+    for n in 0..1_000 {
+        two.from.run(0, &format!("SET key{n} {n} EX 5000"));
+    }
+    let asked = Cell::new(0);
+    let kept = RefCell::new(Vec::new());
+    let stop = || {
+        asked.set(asked.get() + 1);
+        if asked.get() < 4 {
+            return Ok(());
+        }
+        let mut app = two.to.open();
+        let mut random = || app.ask(&[b"RANDOMKEY"]).unwrap().bytes().unwrap();
+        let first = random();
+        let second = std::iter::repeat_with(random)
+            .find(|k| *k != first)
+            .unwrap();
+        app.ask(&[b"PERSIST", &first]).unwrap();
+        app.ask(&[b"EXPIRE", &second, b"9000"]).unwrap();
+        *kept.borrow_mut() = vec![first, second];
+        Err("you stopped it".to_owned())
+    };
+    let (mut source, mut dest) = (on(&two.from), on(&two.to));
+    let failure = Copy::load(&mut source, &mut dest, 1, &stop, &mut |_, _, _| {}).unwrap_err();
+    assert!(failure.left);
+    assert_eq!(two.to.run(0, "DBSIZE")[0], Reply::Number(2));
+    for key in kept.borrow().iter() {
+        let key = String::from_utf8(key.clone()).unwrap();
+        assert_eq!(two.to.run(0, &format!("EXISTS {key}"))[0], Reply::Number(1));
+    }
+}

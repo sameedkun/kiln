@@ -344,7 +344,8 @@ pub fn copy(
     let unseen = tools::unseen(&item.database.tables, &loaded);
 
     let note = Note::take(dir, &dest.name, to)?;
-    if let Err(why) = make_room(&ours, item, dir, stamp) {
+    let part = Scratch(dir.join(format!("part--{to}--{stamp}{ON_ITS_WAY}")));
+    if let Err(why) = make_room(&ours, item, (&folder, name), &part.0) {
         // Kiln has made nothing: a note would call the next database of that name its own.
         if item.target != Target::Unfinished {
             note.done();
@@ -355,7 +356,6 @@ pub fn copy(
     let label = format!("Loading {to}");
     item.begins("loading", &label);
     if let Err(e) = ours.restore(&folder, name, to) {
-        let part = Scratch(dir.join(format!("{to}--{stamp}{ON_ITS_WAY}")));
         return Err(undo(&ours, (&folder, name), (&part.0, to), note, &e));
     }
     // From here on the database is whole, whatever the comparison says.
@@ -395,8 +395,14 @@ pub fn copy(
 }
 
 /// Sees that nothing has the copy's name, as the server says it now: one made since the plan isn't
-/// Kiln's to fill. Kiln's own that never finished is kept as a dump, and then dropped.
-fn make_room(ours: &Tools<'_>, item: &Item, dir: &Path, stamp: &str) -> Result<(), String> {
+/// Kiln's to fill. Kiln's own that never finished is dropped, if it is a part of what was read into
+/// `loaded` and nothing else.
+fn make_room(
+    ours: &Tools<'_>,
+    item: &Item,
+    loaded: (&Path, &str),
+    part: &Path,
+) -> Result<(), String> {
     let (dest, to) = (ours.server, &item.to);
     let there = dest.look_again()?;
     let Some(there) = there.has(to) else {
@@ -408,14 +414,40 @@ fn make_room(ours: &Tools<'_>, item: &Item, dir: &Path, stamp: &str) -> Result<(
             dest.name
         ));
     }
-    // Someone may have used it since.
-    let kept = dir
-        .join("kept")
-        .join(format!("{}--{to}--{stamp}", dest.name));
-    ours.dump(&there.name, &kept, true, &mut || {})
-        .map_err(|e| format!("cannot keep what is in the unfinished {to}: {e}"))?;
-    say!("Kept what was in the unfinished {to}: {}.", kept.display());
-    dest.drop_database(&there.name)
+    if clear_part(ours, loaded, (part, &there.name))? {
+        return Ok(());
+    }
+    Err(format!(
+        "a copy into {to} on {0} never finished, and something in it isn't in the original as it is now: something else may use it. Copy it under another name (--as), or drop that one first: `kiln db {0} {to}`, then `db.dropDatabase()`",
+        dest.name
+    ))
+}
+
+/// Drops a database that is a part of what was read into `loaded`, and says whether it did: not one
+/// that has anything else in it. `part` is a folder for a dump of it, and its name.
+///
+/// # Errors
+/// That can't be told, or it couldn't be dropped.
+fn clear_part(
+    ours: &Tools<'_>,
+    loaded: (&Path, &str),
+    part: (&Path, &str),
+) -> Result<bool, String> {
+    let (dest, database) = (ours.server, part.1);
+    // What a tool that was ended had sent can still arrive after the drop, and makes it again.
+    for _ in 0..3 {
+        let _ = std::fs::remove_dir_all(part.0);
+        ours.dump(database, part.0, false, &mut || {})?;
+        if tools::has_others(loaded.0, loaded.1, part.0, database)? {
+            return Ok(false);
+        }
+        dest.drop_database(database)?;
+        std::thread::sleep(Duration::from_millis(300));
+        if dest.look_again()?.has(database).is_none() {
+            return Ok(true);
+        }
+    }
+    Err("it is there again each time".to_owned())
 }
 
 /// The dump stays, under a name that says so: it explains a difference, or was asked for.
@@ -447,7 +479,7 @@ fn read_back(
 
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. It is looked
 /// through first, in `part`: an app may have put something into it meanwhile, and then, or if that
-/// can't be told, it stays. So does the note, and the next try keeps a dump of it.
+/// can't be told, it stays. So does the note.
 fn undo(
     ours: &Tools<'_>,
     loaded: (&Path, &str),
@@ -461,22 +493,17 @@ fn undo(
     } else {
         error
     };
-    let others = ours
-        .dump(database, part.0, false, &mut || {})
-        .and_then(|()| tools::has_others(loaded.0, loaded.1, part.0, database));
-    if others == Ok(true) {
-        return format!(
-            "{why}\nSomething else wrote into {database} on {} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a dump of it, and makes it anew.",
-            dest.name
-        );
-    }
-    match others.and_then(|_| dest.drop_database(database)) {
-        Ok(()) => {
+    match clear_part(ours, loaded, part) {
+        Ok(true) => {
             note.done();
             format!("{why}\nNothing of it was kept on {}.", dest.name)
         }
+        Ok(false) => format!(
+            "{why}\nSomething else wrote into {database} on {} meanwhile, so Kiln left it there, unfinished.",
+            dest.name
+        ),
         Err(e) => format!(
-            "{why}\nAn unfinished {database} is left on {}, as it couldn't be removed: {e}. Copying it again replaces it.",
+            "{why}\nAn unfinished {database} is left on {}, as it couldn't be removed: {e}. Copying it again replaces it, if nothing else has used it.",
             dest.name
         ),
     }

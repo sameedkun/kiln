@@ -35,6 +35,9 @@ const SAME_TIME: u64 = 60_000;
 
 type Key = Vec<u8>;
 
+/// A key this copy made: its kind, its value's hash and when it goes.
+type Made = (Key, Kind, [u8; 32], Option<u64>);
+
 /// Asked between two steps: an error once the user wants it to stop.
 pub type Stop<'a> = dyn Fn() -> Result<(), String> + 'a;
 
@@ -198,6 +201,8 @@ pub struct Server {
     pub is_valkey: bool,
     /// How far its clock is from this PC's, in milliseconds.
     apart: u64,
+    /// The name it gave itself when it was started: no other server has it.
+    pub run: String,
 }
 
 fn now() -> u64 {
@@ -235,6 +240,15 @@ impl Server {
             .or(info(&about, "redis_version"))
             .ok_or("it doesn't say which version of Redis it is")?
             .to_owned();
+        if info(&about, "garnet_version").is_some() {
+            return Err(
+                "it is Garnet, which doesn't give lists, hashes and sets away whole".into(),
+            );
+        }
+        let run = info(&about, "run_id")
+            .filter(|id| !id.is_empty())
+            .ok_or("it doesn't say which server it is (run_id)")?
+            .to_owned();
         let clock = connection.ask(&[b"TIME"])?.many()?;
         let apart = clock
             .into_iter()
@@ -259,6 +273,7 @@ impl Server {
         let _ = connection.ask(&[b"CLIENT", b"NO-TOUCH", b"ON"]);
         Ok(Self {
             is_valkey: info(&about, "server_name").is_some_and(|n| n == "valkey"),
+            run,
             // It gives whole seconds.
             apart: apart.saturating_sub(1_000),
             connection,
@@ -513,6 +528,48 @@ impl Server {
             .collect()
     }
 
+    /// Watches the keys of a copy in this, its source, until [`Self::held_still`]. Not those that
+    /// end soon: a key's end counts as a change.
+    fn watch(&mut self, copy: &Copy) -> Result<(), String> {
+        // Nothing of an earlier look.
+        self.connection.add(&[b"UNWATCH"]);
+        let soon = now().saturating_add(SAME_TIME);
+        let lasting: Vec<&Key> = copy
+            .keys
+            .iter()
+            .filter(|(_, (read, _))| {
+                read.until.is_none_or(|until| until > soon)
+                    && read
+                        .fields
+                        .iter()
+                        .all(|f| f.until.is_none_or(|until| until > soon))
+            })
+            .map(|(key, _)| key)
+            .collect();
+        for some in lasting.chunks(KEYS_AT_ONCE) {
+            let mut watch: Vec<&[u8]> = vec![b"WATCH"];
+            watch.extend(some.iter().map(|k| k.as_slice()));
+            self.connection.add(&watch);
+        }
+        self.connection
+            .answers()?
+            .into_iter()
+            .try_for_each(|a| a.text().map(|_| ()))
+    }
+
+    /// Whether none of the watched keys changed since. Reads one name, and writes nothing.
+    fn held_still(&mut self) -> Result<bool, String> {
+        self.connection.add(&[b"MULTI"]);
+        self.connection.add(&[b"EXISTS", b"kiln:not-there"]);
+        self.connection.add(&[b"EXEC"]);
+        match self.connection.answers()?.pop() {
+            Some(Reply::Many(_)) => Ok(true),
+            Some(Reply::Nothing) => Ok(false),
+            Some(other) => Err(other.text().err().unwrap_or_default()),
+            None => Err("it didn't answer".to_owned()),
+        }
+    }
+
     /// Reads a key that changed while it was read, by itself, until it stays the same for as long
     /// as that takes.
     fn read_again(&mut self, key: &Key, whole: bool) -> Result<Found, String> {
@@ -536,14 +593,18 @@ impl Server {
 
     /// Takes away those of `keys` that are still as they were read, together: watched until they
     /// are deleted, so that one an app changes in between stays, and then each by itself.
-    fn take_away(&mut self, keys: &[(Key, Kind, [u8; 32])]) -> Result<(), String> {
+    fn take_away(&mut self, keys: &[Made]) -> Result<(), String> {
         for (key, ..) in keys {
             self.connection.add(&[b"WATCH", key]);
         }
         for answer in self.connection.answers()? {
             answer.text()?;
         }
-        let named: Vec<_> = keys.iter().map(|(k, kind, _)| (k.clone(), *kind)).collect();
+        let named: Vec<_> = keys
+            .iter()
+            .map(|(k, kind, ..)| (k.clone(), *kind))
+            .collect();
+        let ends = self.ends(&named)?;
         let fields = self.fields(&named)?;
         for ((key, kind), fields) in named.iter().zip(&fields) {
             self.connection.add(&[b"TYPE", key]);
@@ -552,12 +613,18 @@ impl Server {
         }
         let (asked, times) = (now(), self.field_times);
         let mut answers = self.connection.answers()?.into_iter();
-        self.connection.add(&[b"MULTI"]);
-        for ((key, kind, hash), fields) in keys.iter().zip(&fields) {
+        let mut gone = Vec::new();
+        for (((key, kind, hash, until), fields), ends) in keys.iter().zip(&fields).zip(ends) {
             let state = take_state(&mut answers, *kind, fields, times, asked)?;
-            if matches!(state, State::Is(is) if is.hash == *hash) {
-                self.connection.add(&[b"DEL", key]);
+            // One that was told to stay, or to go at another time, is somebody's too.
+            if matches!(state, State::Is(is) if is.hash == *hash) && ends == *until {
+                gone.push(key);
             }
+        }
+        // Only now: an error above must leave nothing half said to the server.
+        self.connection.add(&[b"MULTI"]);
+        for key in gone {
+            self.connection.add(&[b"DEL", key]);
         }
         self.connection.add(&[b"EXEC"]);
         match self.connection.answers()?.pop() {
@@ -580,6 +647,43 @@ pub struct Copy {
     /// Hashes with fields that go by a clock that isn't this PC's.
     by_another_clock: u64,
     apart: u64,
+    /// Keys that aren't in the copy, which was said.
+    left_out: HashSet<Key>,
+}
+
+/// What became of the source's keys since they were read.
+#[derive(Debug, Default)]
+struct Moved {
+    changed: Vec<Key>,
+    new: Vec<Key>,
+    gone: Vec<Key>,
+}
+
+impl Moved {
+    fn is_empty(&self) -> bool {
+        self.changed.is_empty() && self.new.is_empty() && self.gone.is_empty()
+    }
+
+    fn words(&self) -> String {
+        let some = |what: &str, keys: &[Key]| {
+            let named: Vec<_> = keys.iter().take(3).map(|k| shown(k)).collect();
+            let more = if keys.len() > 3 { ", …" } else { "" };
+            (!keys.is_empty())
+                .then(|| format!("{} {what} ({}{more})", keys.len(), named.join(", ")))
+        };
+        let all: Vec<_> = [
+            some("changed", &self.changed),
+            some("came", &self.new),
+            some("went", &self.gone),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        format!(
+            "keys of the original moved while Kiln copied, so a job can be here twice or not at all: {}. Stop what writes to it, and copy it again",
+            all.join(", ")
+        )
+    }
 }
 
 impl Copy {
@@ -613,10 +717,8 @@ impl Copy {
                     continue;
                 }
                 let Some(kind) = Kind::of(&kind) else {
-                    copy.differences.push(format!(
-                        "{}: not copied, as Kiln can't compare values of the kind {kind}",
-                        shown(&key)
-                    ));
+                    let why = format!("Kiln can't compare values of the kind {kind}");
+                    copy.leave_out(&key, &why);
                     continue;
                 };
                 some.push((key, kind));
@@ -642,6 +744,106 @@ impl Copy {
         }
     }
 
+    /// Says why a key isn't in the copy.
+    fn leave_out(&mut self, key: &Key, why: &str) {
+        self.differences
+            .push(format!("{}: not copied, as {why}", shown(key)));
+        self.left_out.insert(key.clone());
+    }
+
+    /// Looks at the source again, once every key is through. Keys are read one after the other, so
+    /// what moved between two of them meanwhile, such as a job, can be in the copy twice or not at
+    /// all, with every key as it was read. Only a source that is the same as the copy at one moment
+    /// proves that it isn't.
+    ///
+    /// `guard` is a second connection to it: it watches every key for as long as they are read.
+    ///
+    /// # Errors
+    /// The source doesn't answer, or a stop was asked for.
+    pub fn settle(
+        &mut self,
+        from: &mut Server,
+        guard: &mut Server,
+        stop: &Stop<'_>,
+    ) -> Result<(), String> {
+        const LOOKS: u32 = 3;
+        for look in 1..=LOOKS {
+            guard.watch(self)?;
+            let moved = self.moved(from, stop)?;
+            if !moved.is_empty() {
+                self.differences.push(moved.words());
+                return Ok(());
+            }
+            if guard.held_still()? {
+                return Ok(());
+            }
+            if look == LOOKS {
+                self.differences.push(
+                    "something writes to the original all the time, so Kiln can't tell whether the copy is what it was at one moment: stop that, and copy it again".to_owned(),
+                );
+            }
+        }
+        Ok(())
+    }
+
+    /// How the source differs from what was read from it.
+    fn moved(&self, from: &mut Server, stop: &Stop<'_>) -> Result<Moved, String> {
+        let mut moved = Moved::default();
+        let mut seen: HashSet<Key> = HashSet::new();
+        from.each(stop, &mut |_, keys| {
+            for key in keys {
+                if !self.keys.contains_key(&key) && !self.left_out.contains(&key) {
+                    moved.new.push(key);
+                } else {
+                    seen.insert(key);
+                }
+            }
+            Ok(())
+        })?;
+        for some in in_parts(&self.keys, |(_, (read, _))| read.size) {
+            stop()?;
+            let named: Vec<_> = some
+                .iter()
+                .map(|(k, (read, _))| ((*k).clone(), read.kind))
+                .collect();
+            for ((key, (was, _)), found) in some.iter().zip(from.read(&named, false)?) {
+                let same = match &found {
+                    Found::There(is, _) => {
+                        is.is_still(was, now())
+                            && match (was.until, is.until) {
+                                (None, None) => true,
+                                (Some(a), Some(b)) => a.abs_diff(b) <= SAME_TIME,
+                                _ => false,
+                            }
+                    }
+                    Found::Gone if was.is_over(now()) => true,
+                    Found::Gone => {
+                        moved.gone.push((*key).clone());
+                        continue;
+                    }
+                    Found::Changed | Found::Withheld => false,
+                };
+                if !same {
+                    moved.changed.push((*key).clone());
+                }
+            }
+        }
+        // One that came and is over again, or came between two looks, is no part of it.
+        let named: Vec<_> = moved
+            .new
+            .iter()
+            .map(|k| (k.clone(), Kind::String))
+            .collect();
+        let kinds = from.kinds(&moved.new)?;
+        moved.new = named
+            .into_iter()
+            .zip(kinds)
+            .filter(|(_, (kind, _))| kind != "none")
+            .map(|((key, _), _)| key)
+            .collect();
+        Ok(moved)
+    }
+
     fn load_some(
         &mut self,
         from: &mut Server,
@@ -656,10 +858,9 @@ impl Copy {
                 found
             };
             match found {
-                Found::There(_, value) if value.len() > BIGGEST => self.differences.push(format!(
-                    "{}: not copied, as Redis takes no value of more than 512 MB",
-                    shown(key)
-                )),
+                Found::There(_, value) if value.len() > BIGGEST => {
+                    self.leave_out(key, "Redis takes no value of more than 512 MB");
+                }
                 Found::There(mut read, value) => {
                     if read.fields.iter().any(|f| f.until.is_some()) {
                         self.by_another_clock += u64::from(from.apart > SAME_CLOCK);
@@ -671,10 +872,10 @@ impl Copy {
                     ready.push((key, read, value));
                 }
                 Found::Gone => {}
-                Found::Changed => self.differences.push(format!(
-                    "{}: not copied, as something kept changing it",
-                    shown(key)
-                )),
+                Found::Changed => self.leave_out(key, "something kept changing it"),
+                Found::Withheld => {
+                    self.leave_out(key, "the server has it and doesn't give its value away");
+                }
             }
         }
         for (key, read, value) in &ready {
@@ -710,7 +911,7 @@ impl Copy {
         for some in in_parts(made, |(_, (read, _))| read.size) {
             let some: Vec<_> = some
                 .into_iter()
-                .map(|(key, (read, _))| (key.clone(), read.kind, read.hash))
+                .map(|(key, (read, _))| (key.clone(), read.kind, read.hash, read.until))
                 .collect();
             to.take_away(&some)?;
         }
@@ -819,6 +1020,7 @@ fn verdict(was: &Read, found: &Found, now: u64, ends: Ends) -> Verdict {
         Found::Gone if was.is_over(now) => Verdict::Expired,
         Found::Gone => Verdict::Not("it isn't there"),
         Found::Changed => Verdict::Not("something keeps changing it"),
+        Found::Withheld => Verdict::Not("its value can't be read back"),
     }
 }
 
@@ -828,6 +1030,8 @@ enum Found {
     There(Read, Vec<u8>),
     Gone,
     Changed,
+    /// It is there, and the server doesn't give its value away whole.
+    Withheld,
 }
 
 fn next(answers: &mut dyn Iterator<Item = Reply>) -> Result<Reply, String> {
@@ -859,6 +1063,7 @@ fn take_key(
         (State::Is(read), Some(Reply::Bytes(value))) => Found::There(read, value),
         (State::Is(read), Some(Reply::Number(1))) => Found::There(read, Vec::new()),
         (State::Other, _) => Found::Changed,
+        (State::Is(_), Some(Reply::Nothing)) => Found::Withheld,
         _ => Found::Gone,
     })
 }
@@ -1187,6 +1392,30 @@ mod tests {
         assert!(matches!(state("none", -2), State::Gone));
         // It is there, as something else: not gone.
         assert!(matches!(state("list", -1), State::Other));
+    }
+
+    #[test]
+    fn a_key_whose_value_isnt_given_away_is_never_taken_for_one_that_is_gone() {
+        let queued = || Reply::Status("QUEUED".into());
+        let found = |exec: Reply| {
+            let answers = vec![
+                Reply::Status("OK".into()),
+                Reply::Status("string".into()),
+                Reply::Number(-1),
+                Reply::Bytes(b"v".to_vec()),
+                Reply::Status("OK".into()),
+                queued(),
+                exec,
+            ];
+            take_key(&mut answers.into_iter(), Kind::String, &[], false, 1).unwrap()
+        };
+        assert!(matches!(
+            found(Reply::Many(vec![Reply::Nothing])),
+            Found::Withheld
+        ));
+        assert!(matches!(found(Reply::Nothing), Found::Changed));
+        let value = Reply::Many(vec![Reply::Bytes(b"x".to_vec())]);
+        assert!(matches!(found(value), Found::There(..)));
     }
 
     #[test]

@@ -107,9 +107,14 @@ kiln migrate databases old redis-8.10
 - **Kiln never copies into a number that has keys in it.** Empty it yourself, or pick another one:
   `--as 0=5`, and then `REDIS_DB=5` in the project's `.env`.
 - **Keys with a time keep it.** Those that end between copying and checking are counted, and aren't a difference.
+- **Stop the old project first,** its queue worker above all. Kiln looks at the old Redis again after copying, and
+  if keys moved meanwhile it says so and doesn't call the copy verified. Then empty that number and copy again:
+  `kiln db redis-8.10 0`, then `FLUSHDB`, which deletes everything in it.
 - **Often you needn't copy it at all.** A cache fills itself again. Copy it for jobs that wait, for sessions, or for
   data your app keeps only there.
-- It has to go to the same version of Redis or a newer one.
+- It has to go to the same version of Redis or a newer one. Garnet, Microsoft's server that speaks like Redis,
+  can't be copied from.
+- Before version 7.2, being read counts as being used in the old server's own figures of which keys are old.
 
 ## MongoDB
 
@@ -126,9 +131,10 @@ may have fewer, and Kiln says why.
 There is nothing to move: the file is in the project, usually `database/database.sqlite`. Two things to know:
 
 - **You moved or copied the project's folder?** If its `.env` has `DB_DATABASE` with a full path, it still leads to
-  the old file. `kiln doctor <site>` finds that. Take the line out to use the project's own.
+  the old file. `kiln doctor <site>` finds that, and names the project's own file. Put its path there instead.
 - **You want another copy's data?** Stop both sites, then copy `database.sqlite` with the `-wal` file beside it,
-  if there is one.
+  if there is one. Delete the `-wal` and `-shm` files that belonged to the one you replace: they are no part of
+  the new one.
 
 Kiln doesn't turn an SQLite file into a MySQL database. Point the project at MySQL, run its migrations, and fill it
 with its seeders.

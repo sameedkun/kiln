@@ -167,10 +167,9 @@ fn into(
     }
 }
 
-/// Copies one database, whose numbers `item` has.
+/// Copies one database, whose numbers `item` has. `guard` is a second connection to the source.
 pub fn copy(
-    source: &mut Server,
-    dest: &mut Server,
+    (source, guard, dest): (&mut Server, &mut Server, &mut Server),
     item: &Item,
     (to, dir): (&str, &Path),
 ) -> Result<Outcome, String> {
@@ -178,7 +177,7 @@ pub fn copy(
     // Asked again now that the note is held: what was put there since the plan isn't mixed with.
     let unfinished = item.target == Target::Unfinished;
     let ready = number(&item.database.name)
-        .and_then(|n| source.select(n))
+        .and_then(|n| source.select(n).and_then(|()| guard.select(n)))
         .and_then(|()| into(source, dest, &item.to, unfinished, to));
     if let Err(why) = ready {
         // Nothing was made: a note would call the next thing there a copy of Kiln's.
@@ -204,7 +203,7 @@ pub fn copy(
         }
     };
     item.begins("loading", &loading);
-    let copy = match Copy::load(
+    let mut copy = match Copy::load(
         source,
         dest,
         item.database.bytes,
@@ -227,7 +226,10 @@ pub fn copy(
     // From here on every key is through, whatever the comparison says.
     note.done();
     item.begins("checking", &checking);
-    Ok(match copy.check(dest, &crate::stop::check, &mut progress) {
+    let checked = copy
+        .settle(source, guard, &crate::stop::check)
+        .and_then(|()| copy.check(dest, &crate::stop::check, &mut progress));
+    Ok(match checked {
         Ok(copied) => outcome(copied),
         Err(e) => Outcome::Different(
             vec![format!("it wasn't compared with the original: {e}")],

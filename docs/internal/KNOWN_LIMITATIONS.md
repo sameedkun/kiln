@@ -26,7 +26,7 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   weren't.
 - Herd's stopped servers can't be seen. A container is found by its image's name, or on
   the usual ports. Copying out of real ones is tried on Linux; with Docker Desktop on Windows it isn't.
-- Redis: only into a number without keys, and only to the same version or a newer one. Vector sets, arrays and
+- Redis: a source that is written to all the time is copied and never called verified. Only into a number without keys, and only to the same version or a newer one. Vector sets, arrays and
   the values of modules aren't copied, nor its functions. Of a stream's groups, only the numbers are compared.
 - MongoDB: from 4.2 on, no sharded clusters, no accounts. Two collections that differ only in capitals can't be
   copied. Loading shows no progress. DBngin's MongoDB wasn't tried.

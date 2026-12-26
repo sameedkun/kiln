@@ -76,6 +76,8 @@ pub struct Connection {
     /// Commands not sent yet, and how many answers are still to come.
     waiting: Vec<u8>,
     expected: usize,
+    /// It broke, or an answer didn't come: what comes next could belong to an earlier command.
+    broken: bool,
 }
 
 impl Connection {
@@ -98,6 +100,7 @@ impl Connection {
             stream: BufReader::with_capacity(1 << 16, stream),
             waiting: Vec::new(),
             expected: 0,
+            broken: false,
         };
         let named = !user.is_empty() && user != "default";
         if !password.is_empty() || named {
@@ -134,11 +137,18 @@ impl Connection {
     pub fn answers(&mut self) -> Result<Vec<Reply>, String> {
         let commands = std::mem::take(&mut self.waiting);
         let expected = std::mem::take(&mut self.expected);
-        self.stream
+        if self.broken {
+            return Err("the connection broke before".to_owned());
+        }
+        let sent = self
+            .stream
             .get_mut()
             .write_all(&commands)
-            .map_err(|e| format!("the connection broke: {e}"))?;
-        (0..expected).map(|_| read(&mut self.stream, 0)).collect()
+            .map_err(|e| format!("the connection broke: {e}"));
+        let answers =
+            sent.and_then(|()| (0..expected).map(|_| read(&mut self.stream, 0)).collect());
+        self.broken = answers.is_err();
+        answers
     }
 
     /// One command, and its answer.
