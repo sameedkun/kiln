@@ -867,11 +867,10 @@ pub fn keep_console_awake(pid: u32) -> io::Result<()> {
     let Some(process) = Process::open(pid)? else {
         return Err(io::ErrorKind::NotFound.into());
     };
-    // SAFETY: plain calls, about this process alone; without a console the first does nothing.
-    unsafe {
-        SetConsoleCtrlHandler(None, 1);
-        FreeConsole();
-    }
+    // SAFETY: plain call, about this process alone.
+    unsafe { SetConsoleCtrlHandler(None, 1) };
+    // SAFETY: plain call, about this process alone; without a console it does nothing.
+    unsafe { FreeConsole() };
     // It has its console a moment after it was started.
     let mut tries = 0;
     // SAFETY: plain call; `pid` names the process whose console is wanted.

@@ -50,8 +50,9 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 
 - [x] A project that serves itself is a site: run by Kiln, kept up, with a log and a page for when it
       isn't there ([ADR 0102](../adr/0102-sites-that-serve-themselves.md))
-- [x] Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest and Express recognised; `[app]` in `kiln.toml` for
-      the rest
+- [x] Go, Rust, Django, FastAPI, Flask, Next, Nuxt, Nest, Express and plain Node servers recognised; `[app]`
+      in `kiln.toml` for the rest
+- [x] Each of them run for real, from its own starter
 - [x] Its command shown and agreed to before it first runs, and when it changes
 - [ ] Several apps in one repository
 - [ ] Installing toolchains, if users ask for it: today the PC's own are used

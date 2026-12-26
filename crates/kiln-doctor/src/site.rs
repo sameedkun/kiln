@@ -1025,11 +1025,16 @@ fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
             start,
         ),
     });
+    remarks(app, &port, out);
+}
+
+/// What the app does that its user may not know of.
+fn remarks(app: &AppFacts, port: &str, out: &mut Vec<Finding>) {
     if let Some(advice) = &app.advice {
-        out.push(found(Area::Answer, Status::Warn, advice.clone()));
+        out.push(finding(Area::Answer, Status::Warn, advice.clone()));
     }
     if app.wide {
-        out.push(found(
+        out.push(finding(
             Area::Answer,
             Status::Warn,
             format!("its app listens for your whole network on {port}, not only for this PC: its own code decides that, and 127.0.0.1 keeps it here"),
