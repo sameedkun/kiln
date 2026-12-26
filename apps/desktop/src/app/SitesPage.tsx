@@ -82,7 +82,8 @@ function folderName(path: string): string {
 // Every site, grouped by how Kiln found it (ADR 0055): a parked folder, a link, a proxy.
 export function SitesPage({ go }: { go: (page: string) => void }) {
   const sites = useRead<SitesList>("sites.list");
-  const { run, ask, open } = useChanges();
+  const { run, ask, confirm, open } = useChanges();
+  const httpsDefault = useHttpsByDefault();
   const [filter, setFilter] = useState("");
   const [grouping, setGrouping] = useState<Site | null>(null);
   const [adding, setAdding] = useState<null | { kind: "link"; folder: string } | { kind: "init"; folder: string } | { kind: "proxy" } | { kind: "new" }>(null);
@@ -102,6 +103,11 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
   const link = async () => {
     const folder = await pickFolder("Choose a project folder to serve");
     if (folder) setAdding({ kind: "link", folder });
+  };
+  // The apps in one repository, each under a name of its own (ADR 0112): shown before they are linked.
+  const linkApps = async () => {
+    const folder = await pickFolder("Choose a repository with several apps in it");
+    if (folder) confirm(`Link the apps in ${folderName(folder)}?`, ["link", "--apps", "--path", folder, ...(httpsDefault ? ["--secure"] : [])], "Linked: each app is a site now.");
   };
   const setUp = async () => {
     const folder = await pickFolder("Choose the project you cloned");
@@ -264,6 +270,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
             { label: "New site from a template…", icon: <Add16Regular />, onSelect: () => setAdding({ kind: "new" }) },
             { label: "Set up a cloned project…", icon: <ArrowDownload16Regular />, onSelect: setUp },
             { label: "Link a folder…", icon: <Link16Regular />, groupStart: true, onSelect: link },
+            { label: "Link a repository's apps…", icon: <Link16Regular />, onSelect: linkApps },
             { label: "Park a folder of projects…", icon: <Folder16Regular />, onSelect: park },
             { label: "Proxy to a port…", icon: <Globe20Regular className="size-4" />, groupStart: true, onSelect: () => setAdding({ kind: "proxy" }) },
             { label: "Move sites in from Herd…", icon: <ArrowImport16Regular />, groupStart: true, onSelect: () => go("migrate:sites") },
@@ -405,7 +412,7 @@ function SetUpDialog({ folder, onClose }: { folder: string; onClose: () => void 
             variant="ink"
             onClick={() => {
               onClose();
-              confirm(`Set up ${folderName(folder)}?`, initArgs({ folder, db, secure, seed, build }), `${folderName(folder)} is set up.`);
+              confirm(`Set up ${folderName(folder)}?`, initArgs({ folder, db, secure, seed, build }), `${folderName(folder)} is in Kiln now.`);
             }}
           >
             Show the steps…

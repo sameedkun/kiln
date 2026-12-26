@@ -355,7 +355,8 @@ fn build(plan: &Plan, dir: &Path, made: &mut Made) -> Result<Vec<String>, String
             store.isolate(&plan.host, php).map_err(|e| e.to_string())?;
         }
         drop(store);
-        crate::web::link(
+        // As the project's own site is served, which was the user's choice.
+        crate::web::link_files(
             Some(plan.host.clone()),
             Some(plan.folder.clone()),
             plan.secure,

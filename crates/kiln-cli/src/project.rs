@@ -79,7 +79,8 @@ pub fn import_herd(folder: Option<PathBuf>, force: bool) -> Result<(), String> {
         crate::web::apply_site_change(&store)?;
     } else {
         drop(store);
-        crate::web::link(None, Some(folder), false)?;
+        // As Herd served it.
+        crate::web::link_files(None, Some(folder), false)?;
     }
     if !m.aliases.is_empty() {
         say!("Run `kiln hosts sync` so the new names resolve.");
