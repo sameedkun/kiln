@@ -340,6 +340,9 @@ pub fn new(
     }
 
     serve(&name, &tld, &project, secure)?;
+    if template.laravel {
+        crate::web::first_app_url(&project)?;
+    }
     if let Some(instance) = db.filter(|_| template.laravel) {
         wire_database(&instance, &project, &record)?;
     }

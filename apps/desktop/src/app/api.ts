@@ -432,9 +432,13 @@ export interface ServiceKind {
   versions: string[];
   ports: { role: string; usual: number; what: string }[];
   runs_in_project: boolean;
+  /** The user's own (ADR 0110). */
+  defined?: boolean;
 }
 export interface ServicesCatalog {
   kinds: ServiceKind[];
+  /** Definitions of the user's own that can't be read, and why. */
+  wrong?: { kind: string; why: string }[];
 }
 export interface ServiceLogs {
   files: { path: string; lines: string[] }[];

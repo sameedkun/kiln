@@ -14,7 +14,7 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - Loading a dump of a whole server asks first, but takes no snapshots.
 - `kiln service remove --delete-data` deletes the instance's snapshots too.
 - `kiln shutdown` and `kiln uninstall` don't wait for a database that is being loaded.
-- There is no command to run a data folder kept by `uninstall --keep-data` again.
+- Kept data runs again only on the series that wrote it, and needs its space twice for that.
 - After a Kiln with a newer state format has run, an older one refuses to start.
 
 ## Copying databases

@@ -687,7 +687,7 @@ kiln tinker [OPTIONS] <SITE> <CODE>
 ```
 
 - `<SITE>`: The site, e.g. shop
-- `<CODE>`: The PHP to run, e.g. `User::count()`
+- `<CODE>`: The PHP to run, e.g. `echo App\Models\User::count();`. Only what it prints shows
 
 ## Services and databases
 
@@ -726,6 +726,28 @@ kiln service attach [OPTIONS] --port <PORT> <KIND>
 - `--password <PASSWORD>`: Its password (default: none)
 - `--password-staged <PASSWORD_STAGED>`: Its password, staged by the app (`config.stage`), so it never shows in a job
 - `--bin <BIN>`: Its install folder (the one with bin\ in it), for its own client and dump tools (default: found from its running program, else Kiln's own)
+
+#### `kiln service define`
+
+Make a program of your own a service Kiln can run, from a small file that says how: shown first, and kept in Kiln's folder.
+
+```text
+kiln service define [OPTIONS] <FILE>
+```
+
+- `<FILE>`: The file, called after the service: nats.toml
+- `-y, --yes`: Do not ask for confirmation
+
+#### `kiln service undefine`
+
+Forget a service of your own, once none of it is left.
+
+```text
+kiln service undefine [OPTIONS] <KIND>
+```
+
+- `<KIND>`: Its name, e.g. nats
+- `-y, --yes`: Do not ask for confirmation
 
 #### `kiln service detach`
 
@@ -782,6 +804,7 @@ kiln service add [OPTIONS] <KIND>
 - `--port <ROLE=PORT>`: A port by role, e.g. smtp=2525 (default: the usual one, or the next free one)
 - `--project <PROJECT>`: For reverb: the Laravel project it runs in (default: the current folder)
 - `--data-folder <DATA_FOLDER>`: The folder it is made in, as \<folder>/\<name>, for this one service (default: the one `kiln service data-folder` set, or Kiln's own)
+- `--from-data <FOLDER>`: Begin with a copy of data that was kept: a folder in `Kiln data (<date>)`, as `kiln uninstall --keep-data` made it, or one a removed service left
 - `--stopped`: Add it without starting it (`kiln service start` runs it later)
 
 #### `kiln service list`

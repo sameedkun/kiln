@@ -492,6 +492,7 @@ fn run(dir: &Path, steps: &[Step]) -> Result<Vec<String>, String> {
                 std::fs::copy(dir.join(".env.example"), &to)
                     .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
                 say!("Wrote .env from .env.example.");
+                crate::web::first_app_url(dir)?;
             }
             Step::KeyGenerate => artisan(&php()?, dir, &["key:generate", "--force"])?,
             Step::MakeSqlite(path) => make_sqlite(path)?,

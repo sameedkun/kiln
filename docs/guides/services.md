@@ -136,3 +136,7 @@ databases, Redis, Mailpit, RustFS and Reverb. Two things have been tried less:
 - **WordPress's `wp-config.php`** was tested on sample files, not with a whole WordPress.
 
 [Snapshots and dumps](snapshots.md) covers keeping copies.
+
+## Something Kiln doesn't have
+
+A small file makes any Windows program a service: [Run a service of your own](your-own-service.md).

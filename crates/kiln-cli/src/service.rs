@@ -52,6 +52,13 @@ pub(crate) fn supervisor() -> Result<SupervisorHandle, String> {
 
 pub(crate) fn provider_of(kind: &str) -> Result<&'static dyn ServiceProvider, String> {
     kiln_services::provider(kind).ok_or_else(|| {
+        // The user's own, with something wrong in its file.
+        if let Some((_, Err(why))) = kiln_services::defined::all()
+            .into_iter()
+            .find(|(k, _)| k == kind)
+        {
+            return format!("{kind}.toml, your service of that name, can't be read: {why}");
+        }
         let known: Vec<_> = kiln_services::addable()
             .map(ServiceProvider::kind)
             .collect();
@@ -396,6 +403,92 @@ fn share_args(
     Ok(args)
 }
 
+/// What the supervisor has now, while it runs.
+fn given() -> Pools {
+    let of = || {
+        let supervisor = supervisor().ok()?;
+        matches!(supervisor.status(), Ok(ProcStatus::Running { .. }))
+            .then(|| supervisor.pools().ok().flatten())
+            .flatten()
+    };
+    of().unwrap_or_default()
+}
+
+/// The pool that runs `record` now, if it is of a kind that isn't Kiln's own and is on the ports it
+/// should be: a changed, wrong or missing file counts from its next start, not when another
+/// service's does.
+fn goes_on(current: &Pools, record: &ServiceRecord) -> Option<PoolSpec> {
+    let kilns = kiln_services::providers()
+        .iter()
+        .any(|p| p.kind() == record.kind);
+    let pool = current.pools.iter().find(|p| p.id == record.name)?;
+    let spec = pool.program_spec.as_ref()?;
+    let on: std::collections::BTreeSet<u16> = pool
+        .workers
+        .iter()
+        .map(|w| w.port)
+        .chain(spec.also_listens.iter().copied())
+        .collect();
+    (!kilns && on == record.ports.values().copied().collect()).then(|| pool.clone())
+}
+
+/// `record` with a port for each its kind has now, kept: the user's file may name others than when
+/// it was added (ADR 0110). Kiln's own kinds have what they were added with.
+fn with_its_ports(
+    store: &StateStore,
+    provider: &dyn ServiceProvider,
+    mut record: ServiceRecord,
+) -> Result<ServiceRecord, (String, String)> {
+    let roles: Vec<&str> = provider.ports().iter().map(|p| p.role).collect();
+    let same = roles.len() == record.ports.len()
+        && roles.iter().all(|role| record.ports.contains_key(*role));
+    if !provider.defined() || same {
+        return Ok(record);
+    }
+    let name = record.name.clone();
+    let fit = || -> Result<ServiceRecord, String> {
+        record
+            .ports
+            .retain(|role, _| roles.contains(&role.as_str()));
+        let mut taken = ports_of_others(store, &record.name)?;
+        for port in record.ports.values() {
+            taken.insert(*port, record.name.clone());
+        }
+        for (role, port) in free_ports_for(provider, &record.ports, &taken)? {
+            record.ports.insert(role, port);
+        }
+        crate::web::open_store()?
+            .put_service(&record)
+            .map_err(|e| e.to_string())?;
+        say!(
+            "{} has the ports its file names now: {}.",
+            record.name,
+            describe_ports(provider, &record.ports)
+        );
+        Ok(record)
+    };
+    fit().map_err(|why| (name, why))
+}
+
+/// A free port for each role of `provider` that isn't in `has`: the usual one, or the next.
+fn free_ports_for(
+    provider: &dyn ServiceProvider,
+    has: &BTreeMap<String, u16>,
+    taken: &BTreeMap<u16, String>,
+) -> Result<BTreeMap<String, u16>, String> {
+    let mut new = BTreeMap::new();
+    for role in provider.ports() {
+        if has.contains_key(role.role) {
+            continue;
+        }
+        let port = (role.usual..role.usual.saturating_add(PORT_SEARCH))
+            .find(|&p| is_free(p) && !taken.contains_key(&p) && !new.values().any(|&n| n == p))
+            .ok_or_else(|| format!("no free port from {} for {}", role.usual, role.role))?;
+        new.insert(role.role.to_owned(), port);
+    }
+    Ok(new)
+}
+
 /// What the supervisor should run: every enabled instance but projects' own apps, which have a
 /// supervisor of their own ([`crate::site_app::apply`]).
 fn desired(store: &StateStore) -> Result<Pools, String> {
@@ -404,6 +497,7 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
     // counts as all of it.
     let running = supervisor().ok().and_then(|s| s.workers().ok().flatten());
     let folders = services_dir().and_then(|s| Ok((s, processes_dir()?)));
+    let current = given();
     for record in services_of(store)? {
         if let (Some(running), Ok((services, processes))) = (&running, &folders)
             && record.project.is_some()
@@ -414,7 +508,26 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
         if !record.enabled {
             continue;
         }
-        let provider = provider_of(&record.kind)?;
+        // One of the user's own that runs goes on as it is, whatever became of its file (ADR 0110).
+        if let Some(as_it_is) = goes_on(&current, &record) {
+            pools.push(as_it_is);
+            continue;
+        }
+        // One the user defined whose file is wrong or gone (ADR 0110) is only its own trouble.
+        let provider = match provider_of(&record.kind) {
+            Ok(provider) => provider,
+            Err(why) => {
+                say!("Note: {} isn't started: {why}.", record.name);
+                continue;
+            }
+        };
+        let record = match with_its_ports(store, provider, record) {
+            Ok(record) => record,
+            Err((name, why)) => {
+                say!("Note: {name} isn't started: {why}.");
+                continue;
+            }
+        };
         let dirs = dirs_of(&record)?;
         let launch = if provider.runs_in_project() {
             // The project's PHP as it is now (ADR 0047): a site pinned to another version
@@ -436,7 +549,7 @@ fn desired(store: &StateStore) -> Result<Pools, String> {
                     .and_then(|release| install_binaries(provider, release, &dirs.bin))
             {
                 say!(
-                    "Note: {} isn't started: its files are incomplete and couldn't be unpacked again: {why}.",
+                    "Note: {} isn't started: its program is missing or incomplete, and couldn't be put back: {why}.",
                     record.name
                 );
                 continue;
@@ -679,8 +792,17 @@ fn is_free(port: u16) -> bool {
     TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok()
 }
 
-/// Whether `holder` is one of Kiln's own service programs (in `<services>/bin`).
+/// Whether `holder` is one of Kiln's own service programs (in `<services>/bin`), or one of the
+/// user's that Kiln started (ADR 0110), wherever it is.
 fn is_ours(holder: &kiln_coexist::Holder) -> bool {
+    is_our_program(holder)
+        || supervisor().is_ok_and(|s| match s.status() {
+            Ok(ProcStatus::Running { pid }) => crate::site_app::started_by(holder.pid, pid),
+            _ => false,
+        })
+}
+
+fn is_our_program(holder: &kiln_coexist::Holder) -> bool {
     let Ok(bin) = services_dir().map(|s| s.join("bin")) else {
         return false;
     };
@@ -905,7 +1027,7 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
         }
     );
     say!(
-        "Projects wired to its old ports need their .env changed (`kiln env use` comes with P3-08)."
+        "Projects wired to its old ports need their .env changed: `kiln env use {name}` in each folder does it."
     );
     Ok(())
 }
@@ -977,12 +1099,18 @@ pub(crate) fn install_binaries(
     release: &kiln_services::Release,
     bin: &Path,
 ) -> Result<(), String> {
+    let local = release.url.is_empty();
     if provider.installed(bin) {
-        say!(
-            "{} {} is already installed.",
-            provider.display_name(),
-            release.version
-        );
+        if !local {
+            say!(
+                "{} {} is already installed.",
+                provider.display_name(),
+                release.version
+            );
+        }
+    } else if local {
+        // A service of the user's own whose program is on this PC, or was.
+        return Err(format!("{} isn't there", release.executable));
     } else {
         let archive = download(release)?;
         crate::out::step(&format!(
@@ -992,8 +1120,13 @@ pub(crate) fn install_binaries(
         ));
         kiln_services::install(provider, release, &archive, bin).map_err(|e| e.to_string())?;
         say!(
-            "Verified {} (SHA-256 matches the pinned release) and installed {} {}.",
+            "Verified {} (SHA-256 matches {}) and installed {} {}.",
             release.archive,
+            if provider.defined() {
+                "your file"
+            } else {
+                "the pinned release"
+            },
             provider.display_name(),
             release.version,
         );
@@ -1102,6 +1235,8 @@ fn say_added(
             "It listens on this computer only, and runs in {} with its {runtime}.",
             dir.display()
         ),
+        // Where it listens is its own file's business.
+        None if provider.defined() => say!("It runs in {}.", dirs.data.display()),
         None => say!(
             "It listens on this computer only. Its data is in {}.",
             dirs.data.display()
@@ -1119,7 +1254,18 @@ pub fn add(
     project: Option<PathBuf>,
     chosen_folder: Option<&Path>,
 ) -> Result<String, String> {
-    add_with(kind, version, name, ports, project, chosen_folder, true)
+    let begin = Begin {
+        start: true,
+        from_data: None,
+    };
+    add_with(kind, version, name, ports, project, chosen_folder, &begin)
+}
+
+/// How a new service begins.
+pub struct Begin<'a> {
+    pub start: bool,
+    /// With a copy of this data, not empty (ADR 0111).
+    pub from_data: Option<&'a Path>,
 }
 
 /// `kiln service add`, started or (`--stopped`) not: another queue worker for a site whose
@@ -1132,7 +1278,7 @@ pub fn add_with(
     ports: &[String],
     project: Option<PathBuf>,
     chosen_folder: Option<&Path>,
-    start: bool,
+    begin: &Begin<'_>,
 ) -> Result<String, String> {
     let provider = provider_of(kind)?;
     if provider.runtime() == kiln_services::Runtime::Project {
@@ -1146,6 +1292,12 @@ pub fn add_with(
             "{kind} runs in a project and keeps only its log, in Kiln's processes folder; --data-folder is for services"
         ));
     }
+    let mut store = crate::web::open_store()?;
+    let kept = begin
+        .from_data
+        .filter(|_| !provider.runs_in_project())
+        .map(|folder| crate::kept::look(&store, provider, folder, version))
+        .transpose()?;
     let (version, series, project) = if provider.runs_in_project() {
         let (dir, version, label) = in_project(provider, project)?;
         (version, label, Some(dir))
@@ -1155,14 +1307,27 @@ pub fn add_with(
                 "{kind} doesn't run in a project; --project is for reverb, queue, scheduler and vite"
             ));
         }
-        let release = release_of(provider, version)?;
+        let release = match &kept {
+            Some(kept) => kept.release,
+            None => release_of(provider, version)?,
+        };
         (
             release.version.to_owned(),
             provider.series(release.version),
             None,
         )
     };
-    let name = name.map_or_else(|| format!("{kind}-{series}"), str::to_owned);
+    let name = name.map_or_else(
+        || {
+            // A program that is on the PC as it is: nothing to tell two versions apart by.
+            if version == kiln_services::defined::LOCAL {
+                kind.to_owned()
+            } else {
+                format!("{kind}-{series}")
+            }
+        },
+        str::to_owned,
+    );
     if name.is_empty()
         || !name
             .chars()
@@ -1175,7 +1340,6 @@ pub fn add_with(
             "{name:?} can't be a service name: use letters, digits, '.', '-' and '_'"
         ));
     }
-    let mut store = crate::web::open_store()?;
     if store.service(&name).map_err(|e| e.to_string())?.is_some() {
         return Err(format!(
             "a service called {name} already exists; pass --name to add another"
@@ -1191,7 +1355,8 @@ pub fn add_with(
     let dirs = InstanceDirs::in_folder(&services, &folder, kind, &version, &name);
     if dirs.data.exists() {
         return Err(format!(
-            "{} already holds data from an earlier {name}; remove that folder or pick another --name",
+            "{} already holds data from an earlier {name}. To use it: `kiln service add {kind} --name <another> --from-data \"{}\"`, which works on a copy. Otherwise remove that folder or pick another --name",
+            dirs.data.display(),
             dirs.data.display()
         ));
     }
@@ -1215,7 +1380,11 @@ pub fn add_with(
     }
 
     write_config(provider, &dirs, &chosen)?;
-    if let Err(e) = provider.init_data(&dirs, &chosen) {
+    let made = match &kept {
+        Some(kept) => kept.copy_into(&dirs),
+        None => provider.init_data(&dirs, &chosen),
+    };
+    if let Err(e) = made {
         // Only what was made now: an earlier instance's snapshots or settings may be there.
         let made = if existed { &dirs.data } else { dirs.instance() };
         let _ = std::fs::remove_dir_all(made);
@@ -1226,7 +1395,7 @@ pub fn add_with(
         kind: kind.to_owned(),
         version: version.clone(),
         ports: chosen,
-        enabled: start,
+        enabled: begin.start,
         project: project.clone(),
         data_root,
     };
@@ -1236,7 +1405,13 @@ pub fn add_with(
     if let Err(e) = attach_ui(provider, &record) {
         say!("Note: its web UI wasn't served as a site: {e}");
     }
-    if !start {
+    if let Some(kept) = &kept {
+        say!(
+            "{name} has a copy of {}, which stays as it is.",
+            kept.from().display()
+        );
+    }
+    if !begin.start {
         say!("Added {name}, stopped: `kiln service start {name}` runs it.");
         return Ok(name);
     }
@@ -1384,6 +1559,10 @@ pub fn catalog() {
             (p, versions)
         })
         .collect();
+    let wrong: Vec<(String, String)> = kiln_services::defined::all()
+        .into_iter()
+        .filter_map(|(kind, p)| Some((kind, p.err()?)))
+        .collect();
     if crate::out::json() {
         crate::out::data(serde_json::json!({
             "kinds": kinds.iter().map(|(p, versions)| serde_json::json!({
@@ -1397,12 +1576,16 @@ pub fn catalog() {
                     "what": port.what,
                 })).collect::<Vec<_>>(),
                 "runs_in_project": p.runs_in_project(),
+                "defined": p.defined(),
             })).collect::<Vec<_>>(),
+            "wrong": wrong.iter().map(|(kind, why)| serde_json::json!({"kind": kind, "why": why})).collect::<Vec<_>>(),
         }));
         return;
     }
     for (p, versions) in &kinds {
-        let shown = if p.runs_in_project() {
+        let shown = if p.defined() {
+            format!("{}, yours", versions.join(", "))
+        } else if p.runs_in_project() {
             "runs in its project (composer require)".to_owned()
         } else if versions.is_empty() {
             "not for this machine yet".to_owned()
@@ -1416,7 +1599,12 @@ pub fn catalog() {
             p.license()
         );
     }
-    say!("Add one with `kiln service add <kind> [--version X]`.");
+    for (kind, why) in &wrong {
+        say!("{kind:<12} your own, and its file can't be read: {why}");
+    }
+    say!(
+        "Add one with `kiln service add <kind> [--version X]`, or make a program of your own one with `kiln service define`."
+    );
 }
 
 /// The instances whose process keeps exiting soon after each start (I-94): the supervisor
@@ -1548,6 +1736,41 @@ fn state_text(record: &ServiceRecord, up: bool, crashing: bool) -> String {
     }
 }
 
+/// Which of `names` the supervisor wasn't given.
+pub(crate) fn left_out<'a>(names: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+    let given = given();
+    names
+        .map(String::as_str)
+        .filter(|name| !given.pools.iter().any(|p| p.id == *name))
+        .collect()
+}
+
+/// Those the supervisor was given: one that was left out said why, and doesn't run.
+fn were_given<'a>(names: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    let left = left_out(names);
+    if left.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("not started: {}", left.join(", ")))
+    }
+}
+
+/// Serves the web UI of each of `names` that has none yet as a site.
+fn attach_uis(store: &StateStore, names: &[String]) {
+    // A web UI an instance doesn't have yet (its first start failed before P4D-01).
+    let proxies = crate::web::proxy_specs(store).unwrap_or_default();
+    for name in names {
+        if let Ok(record) = record_of(store, name)
+            && let Ok(provider) = provider_of(&record.kind)
+            && provider.web_ui().is_some()
+            && web_host(&record, &proxies).is_none()
+            && let Err(e) = attach_ui(provider, &record)
+        {
+            say!("Note: {name}'s web UI wasn't served as a site: {e}");
+        }
+    }
+}
+
 fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
     for name in names {
         crate::external::refuse(name, if enabled { "start" } else { "stop" })?;
@@ -1616,24 +1839,34 @@ fn set_enabled(names: &[String], enabled: bool) -> Result<(), String> {
     };
     served?;
     ran?;
+    if enabled && !names.is_empty() {
+        let services = targets
+            .iter()
+            .filter(|t| !apps.iter().any(|a| a.name == **t));
+        were_given(services)?;
+    }
     if targets.is_empty() {
         return Ok(());
     }
     let verb = if enabled { "Running" } else { "Stopped" };
+    if enabled {
+        // Without names, one that was left out is no failure; it doesn't run either.
+        let left: Vec<String> = left_out(
+            targets
+                .iter()
+                .filter(|t| !apps.iter().any(|a| a.name == **t)),
+        )
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+        targets.retain(|t| !left.contains(t));
+        if targets.is_empty() {
+            return Ok(());
+        }
+    }
     say!("{verb}: {}.", targets.join(", "));
     if enabled {
-        // A web UI an instance doesn't have yet (its first start failed before P4D-01).
-        let proxies = crate::web::proxy_specs(&store).unwrap_or_default();
-        for name in &targets {
-            if let Ok(record) = record_of(&store, name)
-                && let Ok(provider) = provider_of(&record.kind)
-                && provider.web_ui().is_some()
-                && web_host(&record, &proxies).is_none()
-                && let Err(e) = attach_ui(provider, &record)
-            {
-                say!("Note: {name}'s web UI wasn't served as a site: {e}");
-            }
-        }
+        attach_uis(&store, &targets);
     }
     Ok(())
 }
@@ -1811,6 +2044,13 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
             dirs.data.display(),
             crate::uninstall::mb(crate::uninstall::dir_size(&dirs.data))
         );
+        if provider_of(&record.kind).is_ok_and(|p| !p.runs_in_project()) && has_files(&dirs.data) {
+            say!(
+                "`kiln service add {} --name <another> --from-data \"{}\"` runs a copy of it again.",
+                record.kind,
+                dirs.data.display()
+            );
+        }
     }
     // Its binaries go when no other instance uses that version.
     let shared = store

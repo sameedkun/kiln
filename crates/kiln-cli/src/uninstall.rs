@@ -325,7 +325,7 @@ fn kept_data_folder(home: &Path, date: &str) -> PathBuf {
 }
 
 /// Copies `from` into a new folder `to`, file by file; returns the bytes copied.
-fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
+pub(crate) fn copy_dir(from: &Path, to: &Path) -> std::io::Result<u64> {
     std::fs::create_dir_all(to)?;
     let mut bytes = 0;
     for entry in std::fs::read_dir(from)? {
@@ -378,6 +378,12 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
             ));
         }
         say!("  kept {} ({})", target.display(), mb(copied));
+    }
+    // Only for running it again: the data is kept all the same.
+    if let Err(e) = crate::web::open_store().and_then(|store| crate::kept::note(&store, &kept)) {
+        crate::out::warning(&format!(
+            "which service each folder was isn't written down: {e}"
+        ));
     }
     Ok(kept)
 }

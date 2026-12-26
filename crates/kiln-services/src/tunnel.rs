@@ -131,6 +131,12 @@ mod tests {
             shared_url(log).as_deref(),
             Some("https://quiet-river-1234.trycloudflare.com")
         );
+        // Since December 2026 some have another part in between.
+        let zoned = log.replace("1234.try", "1234.z1.try");
+        assert_eq!(
+            shared_url(&zoned).as_deref(),
+            Some("https://quiet-river-1234.z1.trycloudflare.com")
+        );
         assert_eq!(
             shared_url("INF see https://developers.cloudflare.com/x"),
             None

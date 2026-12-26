@@ -31,6 +31,7 @@ mod groups;
 mod herd_plan;
 mod history;
 mod init;
+mod kept;
 mod lock;
 mod logs;
 mod mcp;
@@ -40,6 +41,7 @@ mod migrate;
 mod migrate_sites;
 mod new;
 mod node;
+mod own_service;
 mod pecl;
 mod php;
 mod pool;
@@ -188,7 +190,7 @@ enum Command {
     Tinker {
         /// The site, e.g. shop.
         site: String,
-        /// The PHP to run, e.g. `User::count()`.
+        /// The PHP to run, e.g. `echo App\Models\User::count();`. Only what it prints shows.
         code: String,
     },
     /// A Laravel site's queue: how many jobs wait, and which failed (ADR 0107).
@@ -874,6 +876,23 @@ enum ServiceAction {
         #[arg(long)]
         bin: Option<PathBuf>,
     },
+    /// Make a program of your own a service Kiln can run, from a small file that says how: shown
+    /// first, and kept in Kiln's folder (ADR 0110).
+    Define {
+        /// The file, called after the service: nats.toml.
+        file: PathBuf,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
+    /// Forget a service of your own, once none of it is left.
+    Undefine {
+        /// Its name, e.g. nats.
+        kind: String,
+        /// Do not ask for confirmation.
+        #[arg(long, short)]
+        yes: bool,
+    },
     /// Forget an attached server; nothing on it changes.
     Detach { name: String },
     /// Where new services keep their data and logs (default: Kiln's own folder). Existing
@@ -924,6 +943,10 @@ enum ServiceAction {
         /// one `kiln service data-folder` set, or Kiln's own).
         #[arg(long, conflicts_with = "project")]
         data_folder: Option<PathBuf>,
+        /// Begin with a copy of data that was kept: a folder in `Kiln data (<date>)`, as
+        /// `kiln uninstall --keep-data` made it, or one a removed service left (ADR 0111).
+        #[arg(long, value_name = "FOLDER", conflicts_with = "project")]
+        from_data: Option<PathBuf>,
         /// Add it without starting it (`kiln service start` runs it later).
         #[arg(long)]
         stopped: bool,
@@ -1620,6 +1643,7 @@ fn main() -> ExitCode {
 
 fn kiln_main() -> ExitCode {
     quiet_on_closed_output();
+    own_service::look();
     let cli = Cli::parse();
     out::start(cli.json, cli.confirmed);
     if cli.confirmed && !cli.json {
@@ -1785,6 +1809,7 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             ports,
             project,
             data_folder,
+            from_data,
             stopped,
         } => service::add_with(
             &kind,
@@ -1793,7 +1818,10 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             &ports,
             project,
             data_folder.as_deref(),
-            !stopped,
+            &service::Begin {
+                start: !stopped,
+                from_data: from_data.as_deref(),
+            },
         )
         .map(|_| ()),
         ServiceAction::List => service::list(),
@@ -1823,6 +1851,8 @@ fn run_service(action: ServiceAction) -> Result<(), String> {
             bin,
         ),
         ServiceAction::Detach { name } => external::detach(&name),
+        ServiceAction::Define { file, yes } => own_service::define(&file, yes),
+        ServiceAction::Undefine { kind, yes } => own_service::undefine(&kind, yes),
         ServiceAction::DataFolder { folder, default } => {
             service::set_data_folder(folder.as_deref(), default)
         }

@@ -54,6 +54,8 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     };
     let log = Arc::new(Log::new(paths.log.clone()));
+    // The user's own services (ADR 0110), where kiln looks for them.
+    kiln_services::defined::look_in(paths.state.join("services"));
     let _lock = match lock(&paths) {
         Ok(Some(file)) => file,
         Ok(None) => {

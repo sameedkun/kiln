@@ -19,8 +19,15 @@ its databases, stays as it is.
 With **Everything** chosen, the box for keeping a copy is ticked. The copy goes in a folder named `Kiln
 data` and the date, in your home folder. It has each service's data folder and its snapshots.
 
-Kiln has no command yet to run such a folder again. If you want to use the databases in another tool,
-[write dumps](snapshots.md#write-a-dump) before you uninstall:
+After you install Kiln again, this makes a service with a copy of what was kept. The folder in your home folder
+stays as it is, so delete it yourself once you are sure:
+
+```powershell
+kiln service add mysql --from-data "$HOME\Kiln data (2026-12-26)\mysql-9.7"
+```
+
+It needs a Kiln that still offers that series, such as MySQL 9.7. If you want to use the databases in another
+tool, [write dumps](snapshots.md#write-a-dump) before you uninstall:
 
 ```powershell
 kiln db dump mysql-9.7

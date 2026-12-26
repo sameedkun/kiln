@@ -65,6 +65,7 @@ you just cloned, `kiln init --db mysql` does the installs, `.env`, database and 
 | [Go, Rust, Python and Node apps](docs/guides/other-languages.md) | Projects that serve themselves, run and kept up by Kiln |
 | [Workers, Vite and Stripe](docs/guides/dev-processes.md) | What runs beside a project |
 | [Databases and services](docs/guides/services.md) | MySQL, PostgreSQL, Redis, mail, search, storage |
+| [A service of your own](docs/guides/your-own-service.md) | Any Windows program, run like Kiln's others |
 | [Snapshots and dumps](docs/guides/snapshots.md) | Copies of a database, to go back to |
 | [See what a site does](docs/guides/debugging.md) | Requests, logs, the queue, dumps, Xdebug |
 | [Find slow queries](docs/guides/queries.md) | What a Laravel page asks the database, and from which line |

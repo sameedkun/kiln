@@ -45,6 +45,61 @@ Check 'service add mailpit: downloaded, checked, running on loopback' {
     if (-not $script:smtp -or -not $script:http) { throw "no ports in:`n$out" }
     Expect "mailpit.test proxies to http://127.0.0.1:$($script:http)" $out   # its inbox as a site (ADR 0044)
 }
+Check 'a service of the user''s own (ADR 0110): defined from a file, run from its own folder, told from a stranger, and one bad file stops no other' {
+    # Mailpit again, from a folder that isn't Kiln's: any program would do.
+    $own = Join-Path $dir 'own-tools'
+    New-Item -ItemType Directory -Force $own | Out-Null
+    Copy-Item (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mailpit" -Recurse -Filter 'kiln-mailpit.exe' | Select-Object -First 1).FullName (Join-Path $own 'postbox.exe')
+    $file = Join-Path $own 'postbox.toml'
+    $text = @"
+name = "Postbox"
+program = '$own\postbox.exe'
+args = ["--smtp", "127.0.0.1:{port}", "--listen", "127.0.0.1:{port.http}", "--database", "{data}/mail.db"]
+[ports]
+main = 26025
+http = 29025
+[dotenv]
+MAIL_PORT = "{port}"
+"@
+    [IO.File]::WriteAllText($file, $text)
+    # Shown and asked first: without a yes, nothing is kept.
+    & $Kiln --json service define $file | Out-Null
+    $global:LASTEXITCODE = 0
+    if (Test-Path "$env:APPDATA\Kiln\services\postbox.toml") { throw 'kept without a yes' }
+    Expect 'a service of your own' (Kiln service define $file --yes)
+    Expect 'postbox' (Kiln service catalog)
+    Expect 'is running as postbox' (Kiln service add postbox)
+    $web = curl.exe -sS -o NUL -w '%{http_code}' --max-time 20 http://127.0.0.1:29025/
+    if ($web -ne '200') { throw "its page answered $web" }
+    # Its port is held by a program outside Kiln's folder, and it is Kiln's all the same.
+    Expect 'Restarted postbox' (Kiln service restart postbox)
+    $row = (Kiln service list) -split "`n" | Where-Object { $_ -like 'postbox *' }
+    if ($row -notmatch 'running' -or $row -match 'not running') { throw "listed as: $row" }
+    try {
+        # A file that is wrong: what runs goes on, also when another service is started again.
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", 'name = 1')
+        $was = (Get-Process postbox).Id
+        Kiln service restart mailpit-1 | Out-Null
+        if ((Get-Process postbox).Id -ne $was) { throw 'another service''s restart touched it' }
+        # Started anew it is left out, with the reason, and the others run.
+        Kiln service stop postbox | Out-Null
+        $out = & $Kiln service start postbox 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $out -notmatch 'line 1' -or $out -notmatch 'not started: postbox') { throw "a file that can't be read: $out" }
+        $global:LASTEXITCODE = 0
+        $row = (Kiln service list) -split "`n" | Where-Object { $_ -like 'mailpit-1 *' }
+        if ($row -match 'not running') { throw "it stopped another: $row" }
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
+        Expect 'Running: postbox' (Kiln service start postbox)
+        $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        $global:LASTEXITCODE = 0
+    } finally {
+        # Left behind, it would fail the checks that count services.
+        [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
+        Kiln service remove postbox --delete-data | Out-Null
+    }
+    Expect 'Forgot postbox' (Kiln service undefine postbox --yes)
+}
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 Check 'a mail sent over SMTP is caught (Mailpit''s API counts 1)' {
     Send-MailMessage -SmtpServer 127.0.0.1 -Port $script:smtp -From app@example.test -To you@example.test `
@@ -149,6 +204,23 @@ foreach ($instance in 'mysql-8.4', 'mariadb-11.8') {
 }
 Check 'data survives a restart' {
     Kiln service restart mysql-8.4 | Out-Null
+    Expect 'kept' (Sql 'mysql-8.4' 'SELECT v FROM kiln_ci.t;')
+}
+Check 'data that was kept runs again as a new service (ADR 0111): a copy, the folder as it was, and never while it runs' {
+    $data = "$env:LOCALAPPDATA\Kiln\services\mysql-8.4\data"
+    $out = & $Kiln service add mysql --name mysql-again --from-data $data 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'which runs') { throw "a running one's data: $out" }
+    $global:LASTEXITCODE = 0
+    Kiln service stop mysql-8.4 | Out-Null
+    $before = (Get-FileHash (Join-Path $data 'ibdata1')).Hash
+    Expect 'has a copy of' (Kiln service add mysql --name mysql-again --from-data $data)
+    Expect 'kept' (Sql 'mysql-again' 'SELECT v FROM kiln_ci.t;')
+    if ((Get-FileHash (Join-Path $data 'ibdata1')).Hash -ne $before) { throw 'the kept folder changed' }
+    $out = & $Kiln service add mariadb --name wrong --from-data $data 2>&1 | Out-String
+    if ($LASTEXITCODE -eq 0 -or $out -notmatch 'data of MySQL') { throw "MySQL's data as MariaDB's: $out" }
+    $global:LASTEXITCODE = 0
+    Kiln service remove mysql-again --delete-data | Out-Null
+    Kiln service start mysql-8.4 | Out-Null
     Expect 'kept' (Sql 'mysql-8.4' 'SELECT v FROM kiln_ci.t;')
 }
 Check 'a stop shuts it down cleanly (its own log says so), and start brings it back' {
@@ -546,6 +618,9 @@ Check 'kiln new shop --db mysql-8.4: created, its .env pointed at MySQL, migrate
     Expect 'now points at mysql-8.4' $out
     $count = Client 'mysql-8.4' 'shop' 'SELECT COUNT(*) FROM migrations;'
     if ($count -notmatch '(?m)^\s*[1-9]') { throw "no migrations on mysql-8.4:`n$count" }
+    # Its own address, not artisan serve's (I-153).
+    $address = (SiteBase 'shop').TrimEnd('/')
+    if ((Get-Content (Join-Path $projects 'shop\.env') -Raw) -notmatch "(?m)^APP_URL=$([regex]::Escape($address))\s*$") { throw "APP_URL isn't $address" }
 }
 # Laravel keeps its sessions in the database by default, so a page load reads and writes it.
 function ShopPage {
@@ -697,7 +772,7 @@ Check 'kiln share shop (ADR 0076): a trycloudflare.com address that serves the s
     $before = @(Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue | Where-Object { $_.LocalAddress -notin '127.0.0.1', '::1' } | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" })
     try {
         $out = Kiln share shop
-        $url = [regex]::Match($out, 'https://[a-z0-9-]+\.trycloudflare\.com').Value
+        $url = [regex]::Match($out, 'https://[a-z0-9.-]+\.trycloudflare\.com').Value
         if (-not $url) { throw "no address in:`n$out" }
         # Kiln's side: cloudflared is connected to Cloudflare.
         $id = ((& $Kiln --json service list | Select-Object -Last 1 | ConvertFrom-Json).data.instances | Where-Object { $_.kind -eq 'tunnel' }).name
@@ -2480,6 +2555,8 @@ if ($Uninstall -eq 'delete-data') {
     if (-not (Get-ChildItem (Join-Path $script:kept 'mysql-8.4\shop') -ErrorAction SilentlyContinue)) {
         throw 'the shop database isn''t in the kept MySQL data'
     }
+    $was = Get-Content (Join-Path $script:kept 'kiln-services.json') -Raw | ConvertFrom-Json
+    if ($was.'mysql-8.4'.kind -ne 'mysql' -or $was.'mailpit-1'.version -notmatch '^\d') { throw "the list of what was kept: $($was | ConvertTo-Json)" }
 } }
 # The kept data is the one thing uninstall leaves; the test removes it before comparing.
 if ($script:kept) { Remove-Item $script:kept -Recurse -Force -ErrorAction SilentlyContinue }

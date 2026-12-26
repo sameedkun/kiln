@@ -22,8 +22,9 @@ fn numbers(version: &str) -> Vec<u64> {
 
 /// The release to update `record` to: the one Kiln pins for its series, when newer.
 fn newer(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Option<&'static str> {
-    if provider.runs_in_project() {
-        return None; // its program is the project's (queue, vite…)
+    // Its program is the project's (queue, vite…), or the user's own (ADR 0110).
+    if provider.runs_in_project() || provider.defined() {
+        return None;
     }
     let series = provider.series(&record.version);
     let release = kiln_services::release_for_this_platform(provider, Some(&series))?;
