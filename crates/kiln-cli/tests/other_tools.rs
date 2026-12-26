@@ -1,6 +1,6 @@
 //! Databases copied from servers run with another tool's own programs, on data folders of the test's
 //! own: never that tool's. They need those programs, so these tests are ignored unless asked for.
-//! With DBngin's `PostgreSQL` and `Kiln`'s:
+//! With `DBngin`'s `PostgreSQL` and Kiln's:
 //!
 //! ```powershell
 //! $env:KILN_TEST_POSTGRES = "$env:LOCALAPPDATA\Kiln\services\bin\postgres\18.6"
@@ -67,7 +67,7 @@ fn a_postgres_of_another_tool_is_found_attached_with_its_own_programs_and_copied
         &services.join(r"ours\data"),
         &["--encoding=UTF8", "--locale=C"],
     )
-    .as_kilns(&root.path().join(r"Roaming\Kiln"), &services, "ours");
+    .for_kiln(&root.path().join(r"Roaming\Kiln"), &services, "ours");
 
     let (_, scan) = kiln(&["migrate", "scan"]);
     assert!(scan.contains(&format!("on port {}", theirs.port)), "{scan}");

@@ -316,7 +316,7 @@ fn a_postgres_container_is_copied_into_a_postgres_of_kilns() {
         &services.join("ours/data"),
         &["--encoding=UTF8", "--locale=C"],
     )
-    .as_kilns(&kiln.dir.path().join("state/kiln"), &services, "ours");
+    .for_kiln(&kiln.dir.path().join("state/kiln"), &services, "ours");
     kiln.attach("postgres", &theirs);
     let out = kiln.ok(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(
