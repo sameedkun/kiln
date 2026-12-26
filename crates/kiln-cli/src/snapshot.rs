@@ -340,8 +340,8 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
     );
     crate::dump::running(name)?;
     let rounded = crate::dump::rounds_on(name, &database);
-    if let Some(what) = &rounded {
-        say!("Note: {what}, so they won't all come back as they are now.");
+    if let Some(rounded) = &rounded {
+        say!("{}", rounded.before());
     }
     if !crate::out::confirm(&format!("Roll {database} back to {file}?")) {
         say!("Nothing was changed.");

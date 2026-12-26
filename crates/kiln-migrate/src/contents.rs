@@ -388,20 +388,30 @@ fn routine(line: &[u8]) -> Option<(&'static str, String)> {
     // `MariaDB` keeps the words of a trigger as they were typed: `trigger tr before insert`.
     let words = after_create.to_ascii_uppercase();
     [
-        (" PROCEDURE ", "procedure"),
-        (" FUNCTION ", "function"),
-        (" TRIGGER ", "trigger"),
-        (" EVENT ", "event"),
+        (" PROCEDURE", "procedure"),
+        (" FUNCTION", "function"),
+        (" TRIGGER", "trigger"),
+        (" EVENT", "event"),
     ]
     .iter()
     .filter_map(|(word, what)| {
-        let at = words.find(word)?;
-        Some((at, *what, after_create[at + word.len()..].trim_start()))
+        let (at, rest) = words.match_indices(word).find_map(|(at, _)| {
+            let rest = &after_create[at + word.len()..];
+            rest.starts_with(char::is_whitespace).then_some((at, rest))
+        })?;
+        Some((at, *what, rest.trim_start()))
     })
     // `CREATE TRIGGER event …`: the first of these words is what it is.
     .min_by_key(|(at, ..)| *at)
     .map(|(_, what, rest)| {
-        let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+        let mut rest = rest;
+        for word in ["IF", "NOT", "EXISTS"] {
+            let (first, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if !first.eq_ignore_ascii_case(word) {
+                break;
+            }
+            rest = after.trim_start();
+        }
         let name = quoted(rest.as_bytes(), b'`').map_or_else(
             || {
                 rest.split(|c: char| c.is_whitespace() || c == '(')
@@ -527,6 +537,13 @@ DELIMITER ;
             event("b", "\n*/ "),
             event("c", " */")
         );
+        for typed in ["trigger if not exists tr before", "Trigger\ttr\tbefore"] {
+            let seen = contents(Engine::Mariadb, &dump.replace("trigger tr before", typed));
+            assert!(
+                seen.objects.contains(&("trigger", "tr".to_owned())),
+                "{typed}: {seen:?}"
+            );
+        }
         let seen = contents(Engine::Mariadb, &dump);
         assert_eq!(
             (seen.count("event"), seen.count("trigger")),

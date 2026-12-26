@@ -533,8 +533,8 @@ pub fn make_on_server(
             ));
             crate::dump::copy_within(&server, &main.name, &owned.name, scratch)
                 .map_err(|e| format!("cannot copy {}: {e}", main.name))?;
-            if let Some(what) = crate::dump::rounds(&server, &main.name) {
-                say!("Note: {what}, so also in the copy.");
+            if let Some(rounds) = crate::dump::rounds(&server, &main.name) {
+                say!("Note: {}. The copy is made of one.", rounds.text);
             }
         }
     }

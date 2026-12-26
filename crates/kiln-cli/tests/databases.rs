@@ -385,6 +385,14 @@ fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
     let (_, out) = server.kiln(&["--json", "db", "rollback", "theirs", file]);
     assert!(out.contains(&format!("{what} are rounded")), "{out}");
     assert!(out.contains("won't all come back"), "{out}");
+
+    // An event it can't write is left out with a warning only, those after it too.
+    server.sql(
+        "CREATE DATABASE timed; CREATE TABLE timed.t (s TEXT);
+         CREATE EVENT timed.odd ON SCHEDULE EVERY 1 DAY DO DELETE FROM timed.t WHERE s = ';;';",
+    );
+    let out = server.kiln_ok(&["db", "snapshot", "theirs", "timed"]);
+    assert!(out.contains("left out odd"), "{out}");
 }
 
 /// `mysqldump` writes `DELIMITER ;` once, after the last of several events: each of them is changed.

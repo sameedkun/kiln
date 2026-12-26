@@ -72,8 +72,8 @@ pub fn create(project: &Path, instance: &str) -> Result<(), String> {
             record.kind
         ));
     }
-    let provider = crate::service::provider_of(&record.kind)?;
-    let dirs = crate::service::dirs_of(&record)?;
+    // Before anything is downloaded: it needs the database at the end.
+    let (record, provider, dirs) = crate::dump::running(instance)?;
 
     let archive = crate::service::download(&RELEASE)?;
     crate::out::step("Unpacking WordPress");

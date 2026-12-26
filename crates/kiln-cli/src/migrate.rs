@@ -139,8 +139,16 @@ impl Note {
             .truncate(false)
             .open(&path)
             .map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-        file.try_lock()
-            .map_err(|_| format!("another copy into {database} on {to} is running"))?;
+        // One that only looks at the note has it for a moment.
+        let locked = (0..10).any(|_| {
+            file.try_lock().is_ok() || {
+                std::thread::sleep(Duration::from_millis(30));
+                false
+            }
+        });
+        if !locked {
+            return Err(format!("another copy into {database} on {to} is running"));
+        }
         let mark = marked(&mut file);
         Ok(Self { path, file, mark })
     }
@@ -165,7 +173,8 @@ impl Note {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Noted::Nothing,
             Err(_) => return Noted::Unclear,
         };
-        if file.try_lock().is_err() {
+        // Shared: two that only look aren't in each other's way.
+        if file.try_lock_shared().is_err() {
             return Noted::Running;
         }
         match marked(&mut file) {
@@ -635,6 +644,42 @@ fn copy(
     (outcome, notes)
 }
 
+/// Takes away Kiln's own unfinished copy that `note` is about, after a snapshot of it: someone may
+/// have used it since.
+fn clear_unfinished(dest: &Side, database: &str, note: Note) -> Result<Note, String> {
+    // Asked again, now that no other `kiln` can change it.
+    let now = dest.mark(database);
+    if now.is_none() {
+        return Err(format!(
+            "Kiln can't tell whether {} on {} is still the unfinished copy, so it left it alone",
+            database,
+            dest.name()
+        ));
+    }
+    if note.mark != now {
+        note.done();
+        return Err(format!(
+            "{} on {} isn't the unfinished copy it was a moment ago; Kiln left it alone",
+            database,
+            dest.name()
+        ));
+    }
+    let kept = crate::snapshot::before_replacing(dest.name(), database).map_err(|e| {
+        format!(
+            "{} on {} is Kiln's own copy that never finished, but no snapshot of it could be kept, so it wasn't replaced: `kiln db drop` it if you don't need it.\n{e}",
+            database,
+            dest.name()
+        )
+    })?;
+    say!(
+        "Kept what was in the unfinished {}: {}.",
+        database,
+        kept.display()
+    );
+    drop_copy(dest, database)?;
+    Ok(note)
+}
+
 fn copy_through(
     source: &Side,
     dest: &Side,
@@ -664,28 +709,7 @@ fn copy_through(
 
     let mut note = Note::take(dir, dest.name(), &item.to)?;
     if item.target == Target::Unfinished {
-        // Asked again, now that no other `kiln` can change it.
-        if note.mark.is_none() || note.mark != dest.mark(&item.to) {
-            note.done();
-            return Err(format!(
-                "{} on {} isn't the unfinished copy it was a moment ago; Kiln left it alone",
-                item.to,
-                dest.name()
-            ));
-        }
-        let kept = crate::snapshot::before_replacing(dest.name(), &item.to).map_err(|e| {
-            format!(
-                "{} on {} is Kiln's own copy that never finished, but no snapshot of it could be kept, so it wasn't replaced: `kiln db drop` it if you don't need it.\n{e}",
-                item.to,
-                dest.name()
-            )
-        })?;
-        say!(
-            "Kept what was in the unfinished {}: {}.",
-            item.to,
-            kept.display()
-        );
-        drop_copy(dest, &item.to)?;
+        note = clear_unfinished(dest, &item.to, note)?;
     }
     // Asked again now, by the server itself: one made since the plan isn't Kiln's to fill.
     match to.make(&item.to) {
@@ -870,7 +894,7 @@ fn undo(dest: &Side, database: &str, note: Note, error: &str) -> String {
         } else {
             // The note stays: when the server answers again, the next copy finds it by its mark.
             format!(
-                "{error}\nAn unfinished {database} may be left on {}, which didn't answer when Kiln wanted to remove it. Copying it again replaces it.",
+                "{error}\nAn unfinished {database} may be left on {}: Kiln couldn't tell what is there now, so it removed nothing. Copying it again replaces it.",
                 dest.name()
             )
         };

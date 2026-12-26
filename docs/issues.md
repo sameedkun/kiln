@@ -1973,6 +1973,13 @@ commits and PRs.
   of this day was in; that was never released.
 - **Fix:** each event is read and changed, up to where the client ends it.
 
+### I-188: a snapshot could lack scheduled events without a word (fixed: it is said)
+
+- **Found:** 2026-12-26, by a review.
+- **Cause:** `mysqldump` can't write an event with `;;` in it. It leaves that one out and every event after it,
+  warns, and ends well. Kiln only showed a tool's words when it failed.
+- **Fix:** Kiln says which event it is. The events themselves have to be kept by hand.
+
 ### I-186: the app didn't show what a copy had changed (fixed)
 
 - **Effect:** that views ran as another account, or that a collation was replaced, was only said in the terminal.

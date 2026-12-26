@@ -125,7 +125,8 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 - **`FLOAT` columns lose digits.** MySQL's and MariaDB's own dump tools write a `FLOAT` with six digits, so
   `10000.78` arrives as `10000.8`. Kiln finds such values, names their columns before it copies, and doesn't
   call that copy verified. If six digits are enough, use the copy as it is. If not, make those columns `DOUBLE`
-  in the old database and copy again. `DOUBLE` and `DECIMAL` are exact.
+  in the old database and copy again: they then show all their digits, `10000.7802734375`. `DOUBLE` and
+  `DECIMAL` are exact.
 
 ## When something goes wrong
 

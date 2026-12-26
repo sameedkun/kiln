@@ -81,3 +81,6 @@ MongoDB, Redis, RustFS and the search servers have no snapshots or dumps in Kiln
 MySQL's and MariaDB's own dump tools write a `FLOAT` with six digits: `10000.78` comes back as `10000.8`. Kiln
 says so when it takes a snapshot or a dump of a database with such values, and before it rolls one back.
 `DOUBLE` and `DECIMAL` are exact.
+
+MySQL's tool also can't write a scheduled event with `;;` in it, and leaves out that one and those after it. Kiln
+warns when that happens.
