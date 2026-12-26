@@ -2275,19 +2275,21 @@ Check 'kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the sam
     $copy = Client 'mysql-8.4' 'shop_copy' 'SELECT COUNT(*) FROM migrations;'
     if ($copy -ne $original -or $copy -notmatch '[1-9]') { throw "original:`n$original`ncopy:`n$copy" }
 }
-Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
-    $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter 'databases-*.exe' | Sort-Object LastWriteTime | Select-Object -Last 1
-    if (-not $test) { throw 'it was not built: cargo test --workspace --test databases --no-run' }
-    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
-    $out = & $test.FullName --ignored 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') { throw $out }
-}
 # A test of the real kiln, built with it, on servers of its own run with the programs named here.
 function Run-Built([string]$name) {
     $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter "$name-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $test) { throw "$name was not built: cargo test --workspace --test $name --no-run" }
     $out = & $test.FullName --ignored 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') { throw $out }
+    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') {
+        # Only a failure's last lines are shown, and a test's end doesn't say why.
+        $lines = $out -split "`r?`n"
+        $why = foreach ($n in 0..($lines.Count - 1)) { if ($lines[$n] -match 'panicked at') { $lines[$n..($n + 2)] } }
+        throw "$out`n$((@($why) | Select-Object -First 8) -join "`n")"
+    }
+}
+Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
+    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
+    Run-Built 'databases'
 }
 Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers' {
     $env:KILN_TEST_REDIS = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.10.*").FullName

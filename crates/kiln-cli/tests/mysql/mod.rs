@@ -160,30 +160,38 @@ fn serve(bin: &Path, data: &Path) -> (u16, Child) {
         "{}",
         String::from_utf8_lossy(&made.stderr)
     );
-    let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let child = Command::new(&mysqld)
-        .args([
-            "--no-defaults",
-            "--no-monitor",
-            "--mysqlx=OFF",
-            "--bind-address=127.0.0.1",
-            &datadir,
-            &format!("--port={port}"),
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(60);
-    while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-        assert!(Instant::now() < deadline, "the test's MySQL never answered");
-        std::thread::sleep(Duration::from_millis(200));
+    // A port that is free now can be somebody's before the server gets to it, such as a client's own
+    // end of a connection: then it ends, and another one is tried.
+    for _ in 0..5 {
+        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let mut child = Command::new(&mysqld)
+            .args([
+                "--no-defaults",
+                "--no-monitor",
+                "--mysqlx=OFF",
+                "--bind-address=127.0.0.1",
+                &datadir,
+                &format!("--port={port}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        // Several start at once on a slow disk.
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while child.try_wait().unwrap().is_none() {
+            if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+                return (port, child);
+            }
+            assert!(Instant::now() < deadline, "the test's MySQL never answered");
+            std::thread::sleep(Duration::from_millis(200));
+        }
     }
-    (port, child)
+    panic!("the test's MySQL ended five times as it started");
 }
 
 fn query(bin: &Path, port: u16, sql: &str) -> String {
