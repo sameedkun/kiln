@@ -20,6 +20,7 @@ import type {
   SetupStatus,
   Site,
 } from "../app/api";
+import { joinWords, toToml, type Definition } from "../app/definition";
 import { demoEnvUse, demoHistory, demoInstances, demoProxies, demoReads, demoSites } from "./demo";
 
 type Scenario = "shopchan" | "demo" | "fresh";
@@ -220,6 +221,47 @@ function world(scenario: Scenario, dns: boolean): World {
   };
 }
 
+/** A definition's file (ADR 0110), as far as the form writes it. */
+function readToml(text: string): Definition {
+  const said: Record<string, unknown> = {};
+  let into = said;
+  for (const line of text.split("\n")) {
+    const table = /^\[(\w+)\]$/.exec(line)?.[1];
+    if (table) into = said[table] = {};
+    const [, key, value] = /^([\w-]+) = (.*)$/.exec(line) ?? [];
+    if (!key) continue;
+    const words = [...value.matchAll(/'([^']*)'|"(?:[^"\\]|\\.)*"/g)].map((m) => m[1] ?? (JSON.parse(m[0]) as string));
+    into[key] = value.startsWith("[") ? words : (words[0] ?? Number(value));
+  }
+  return { version: null, args: [], dotenv: {}, variables: {}, stop: null, web: null, license: null, download: null, ...said, ports: Object.entries(said.ports ?? {}) } as unknown as Definition;
+}
+/** What the question shows of one. */
+const definitionLines = (kind: string, d: Definition): [string, string][] => {
+  const pairs = (of: Record<string, string>) => Object.entries(of).map(([k, v]) => `${k}=${v}`).join("; ");
+  return ([
+    ["Runs", joinWords([d.program, ...d.args])],
+    ["Ports", d.ports.map((p) => p.join(" ")).join(", ")],
+    ["With", pairs(d.variables)],
+    ["Stopped by", d.stop ? joinWords(d.stop) : ""],
+    [".env of a project", pairs(d.dotenv)],
+    ["Its page", d.web ? `${kind}.test, from its port ${d.web}` : ""],
+    ["Called", d.name],
+  ] as [string, string][]).filter(([, v]) => v);
+};
+const nats: Definition = {
+  name: "NATS",
+  version: null,
+  program: "D:\\Tools\\nats-server.exe",
+  args: ["--addr", "127.0.0.1", "--port", "{port}", "-m", "{port.http}", "--store_dir", "{data}"],
+  ports: [["main", 4222], ["http", 8222]],
+  dotenv: { NATS_URL: "nats://127.0.0.1:{port}" },
+  variables: {},
+  stop: ["{program}", "--signal", "quit"],
+  web: "http",
+  license: null,
+  download: null,
+};
+
 /** Every name Kiln serves: what the hosts file would need. */
 const names = (w: World) => [...w.sites.map((s) => s.host), ...w.proxies.map((p) => p.host), ...(w.migrated ?? [])];
 const resolves = (w: World, host: string) => w.settings.wildcard_dns === true || w.hosts.includes(host);
@@ -272,6 +314,11 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   let nextJob = 1;
   let nextOp = 100;
   const jobs = new Map<number, JobRecord & { events: JobEvent[] }>();
+  // The user's own kinds of service (ADR 0110), and a text the app staged. `?own`: there is one; `?own=wrong`: and a
+  // file that can't be read.
+  const own = new Map<string, Definition>(new URLSearchParams(location.search).has("own") ? [["nats", nats]] : []);
+  const wrongOwn = new Map<string, string>(new URLSearchParams(location.search).get("own") === "wrong" ? [["broker", "line 2: invalid type: integer `1`, expected a string"]] : []);
+  let staged = "";
   // A Laravel app's own queue (ADR 0107).
   let waitingJobs = 4;
   let failedJobs: FailedJob[] = [
@@ -440,6 +487,38 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       const which = args[3] === "all" ? `its ${failedJobs.length} failed jobs` : `the failed job ${failedJobs.find((f) => f.id === args[3])?.job}`;
       return { preview: { summary: `Delete ${which} of ${c}`, changes: [{ target: `${c}'s failed jobs`, before: which, after: null }] }, question: `Delete ${which}? A deleted job can't be run again.`, apply: gone };
     }
+    if (a === "service" && b === "define") {
+      const kind = flag("--kind")!;
+      const d = readToml(staged);
+      if (/\{(?!port|data|program)\w+\}/.test(d.args.join(" "))) return { fail: `"${d.args.find((x) => /\{(?!port|data|program)/.test(x))}": Kiln has nothing called that; there are {port}, {port.<name>}, {data} and {program}` };
+      const was = own.get(kind);
+      const before = was ? new Map(definitionLines(kind, was)) : null;
+      return {
+        lines: [
+          ...(d.program.includes("missing") ? [{ type: "note" as const, text: `There is no ${d.program} now: it can't be added before there is.` }] : []),
+          { type: "note", text: "It runs as you, with all you may do. Kiln knows of it only what this says." },
+        ],
+        preview: { summary: was ? `${d.name} (${kind}), changed` : `${d.name} (${kind}), a service of your own`, changes: definitionLines(kind, d).map(([target, after]) => ({ target, before: before?.get(target) ?? null, after })) },
+        question: "Keep this service?",
+        apply: () => {
+          own.set(kind, d);
+          wrongOwn.delete(kind);
+        },
+      };
+    }
+    if (a === "service" && b === "undefine") {
+      const uses = w.instances.filter((i) => i.kind === c).map((i) => i.name);
+      if (uses.length) return { fail: `${uses.join(", ")} still uses it: \`kiln service remove\` first` };
+      const d = own.get(c);
+      return {
+        preview: { summary: `Forget the service ${c}`, changes: d ? definitionLines(c, d).map(([target, before]) => ({ target, before, after: null })) : [{ target: `${DIR}\\services\\${c}.toml`, before: "its file", after: null }] },
+        question: `Delete ${DIR}\\services\\${c}.toml?`,
+        apply: () => {
+          own.delete(c);
+          wrongOwn.delete(c);
+        },
+      };
+    }
     if (a === "service" && b === "attach") {
       const name = flag("--name") ?? `${c}-${flag("--port")}`;
       if (flag("--user") === "nobody") return { fail: `Kiln couldn't log in to 127.0.0.1:${flag("--port")} as nobody: Access denied for user 'nobody'@'localhost'` };
@@ -483,11 +562,11 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
       const project = flag("--project") ?? null;
       const version = flag("--version");
       const folder = project?.split("\\").pop() ?? "";
-      const name = flag("--name") ?? (project ? `${kind}-${folder}` : `${kind}-${version}`);
+      const name = flag("--name") ?? (project ? `${kind}-${folder}` : own.has(kind) ? kind : `${kind}-${version}`);
       const inProject = ["queue", "scheduler", "vite", "dumps", "reverb"].includes(kind);
       return {
         lines: [{ type: "step", text: `Adding ${name}` }],
-        download: inProject ? undefined : { label: `Downloading ${kind}-${version}.zip`, total: 120 * 1_048_576 },
+        download: inProject || own.has(kind) ? undefined : { label: `Downloading ${kind}-${version}.zip`, total: 120 * 1_048_576 },
         apply: () => {
           w.instances.push(instance(name, kind, { version: version ?? "13.2.0", project, ports: kind === "vite" ? { http: 5173 } : {} }));
         },
@@ -704,8 +783,14 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
         { kind: "mailpit", name: "Mailpit", license: "MIT", versions: ["1.27"], ports: [], runs_in_project: false },
         { kind: "queue", name: "Queue worker", license: "", versions: [], ports: [], runs_in_project: true },
         { kind: "vite", name: "Vite", license: "", versions: [], ports: [], runs_in_project: true },
+        ...[...own].map(([kind, d]) => ({ kind, name: d.name, license: "not said", versions: ["local"], ports: [], runs_in_project: false, defined: true })),
       ],
+      wrong: [...wrongOwn].map(([kind, why]) => ({ kind, why })),
     }),
+    "services.definition": ({ kind }) => {
+      const d = own.get(String(kind)) ?? null;
+      return { kind, path: `${DIR}\\services\\${kind}.toml`, text: d ? toToml(d) : "name = 1\n", said: d, wrong: d ? null : (wrongOwn.get(String(kind)) ?? "it isn't there"), instances: w.instances.filter((i) => i.kind === kind).map((i) => i.name) };
+    },
     "services.updates": () => ({ instances: w.instances.filter((i) => !i.project).map((i) => ({ name: i.name, kind: i.kind, version: i.version, newer: query.has("update") && i.kind === "mysql" ? "9.7.9" : null, previous: i.kind === "redis" ? "8.10.1" : null })) }),
     "services.databases": ({ name }) => ({
       databases: find(String(name))?.external || name === "mysql-8.4"
@@ -817,7 +902,10 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     "site.commands": ({ host }) => ({ host, artisan: true, scripts: ["dev"], tools: ["pest", "pint"], suggested: [{ label: "Migrations", args: ["artisan", "migrate:status"] }] }),
     "env.show": ({ project }) => ({ path: `${project}\\.env`, keys: [{ key: "APP_URL", value: "https://shopchan.test", secret: false, kiln: true }, { key: "DB_PORT", value: "3306", secret: false, kiln: true }] }),
     "config.show": () => ({ label: ".env of shopchan.test", path: `${SHOP}\\.env`, exists: true, text: "APP_NAME=Shopchan\n", backups: [] }),
-    "config.stage": () => ({ token: "0123456789abcdef0123456789abcdef" }),
+    "config.stage": ({ text }) => {
+      staged = String(text);
+      return { token: "0123456789abcdef0123456789abcdef" };
+    },
     "jobs.list": () => [...jobs.values()].reverse().map((j) => ({ ...j, events: undefined })),
     "jobs.get": ({ job }) => {
       const found = jobs.get(Number(job));
@@ -857,6 +945,8 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     },
     pick_folder: () => "D:\\Code\\newshop",
     pick_sql: () => null,
+    pick_program: () => "D:\\Tools\\Odd Things\\broker.exe",
+    pick_definition: () => ({ kind: "qdrant", text: toToml({ ...nats, name: "Qdrant", program: "D:\\Tools\\qdrant.exe", args: [], ports: [["main", 6333]], dotenv: { QDRANT_HOST: "http://127.0.0.1:{port}" }, stop: null, web: null }) }),
     pick_save: () => null,
   };
 

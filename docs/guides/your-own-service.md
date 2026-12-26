@@ -1,14 +1,35 @@
 # Run a service of your own
 
 Kiln has the usual databases and tools. For anything else, such as a message broker or a vector database,
-you write a small file that says how to run it. Kiln then starts it, keeps it running, keeps its log and
-gives it a port, as it does for its own.
+you say how to run it. Kiln then starts it, keeps it running, keeps its log and gives it a port, as it does
+for its own.
 
 You need a program for Windows. Kiln doesn't run containers.
 
-## A program you have
+## In the app
 
-Say you have NATS in `D:\Tools`. Write `nats.toml`. The file's name is the service's name:
+On **Services**, press **Add a service** and choose **A program of your own…**. Say you have NATS in `D:\Tools`:
+
+![The form, filled in for NATS](../images/own-service.png)
+
+- **Program:** press **Choose…** and pick it.
+- **Arguments:** what it is started with, as you would type it. Kiln fills in `{port}` and `{data}`.
+- **Ports it opens:** the usual ones. Apps connect to the first.
+- **For a site's .env:** what a site needs to find it.
+
+**Show what it runs** shows the whole command, and asks. Kiln keeps it after your yes. Then add it like any other
+service.
+
+> **It runs as you, with all you may do.** Kiln checks that what you wrote makes sense, not what the program does.
+> Don't add one from somebody you don't trust.
+
+**To change it,** open **Add a service**, choose it, and press **Change how NATS runs…**. A service that runs has the
+same under **Tools** on its page. **Forget NATS…** is there too, and works once no service uses it.
+
+## In a file
+
+The same can be written in a file, to keep it or give it to somebody. Write `nats.toml`. The file's name is the
+service's name:
 
 ```toml
 name = "NATS"
@@ -32,8 +53,7 @@ kiln service add nats
 The first shows what the file would run, and asks. Kiln keeps its own copy of the file. The second adds the
 service and starts it. It is on the **Services** page now, with its log, and in **Add a service**.
 
-> **It runs as you, with all you may do.** Kiln checks that the file makes sense, not what the program does.
-> Don't define a file from somebody you don't trust.
+In the app, press **Have a file for it?** in the form and pick the file.
 
 ## A program Kiln downloads
 
@@ -86,8 +106,11 @@ Write `{{` for a brace that is meant as one.
 - **Let it listen on `127.0.0.1` only,** if it has a setting for that. Many programs answer your whole network
   otherwise.
 - **A database needs a `stop`.** Without one it is ended like a program that hangs, and may have to repair its files.
-- **To change it,** edit your file and run `kiln service define` again. A running one goes on as it is until you
-  restart it.
+- **To change it,** edit your file and run `kiln service define` again, or change it in the app. A running one goes
+  on as it is until you restart it. `kiln service definition nats` shows what Kiln has.
+- **The app writes the file anew,** without its comments.
+- **Its port stays** when you change the usual one in the file: `kiln service port nats main=4300` moves it.
+- **Another version** needs the service removed first. Its data stays on disk. Or define it under another name.
 - **To be rid of it:** `kiln service remove nats`, then `kiln service undefine nats`.
 - **Kiln takes no snapshots of it,** and doesn't look for its updates.
 - **A project can't bring one with it.** `kiln.toml` can't define a service, so a project you clone doesn't

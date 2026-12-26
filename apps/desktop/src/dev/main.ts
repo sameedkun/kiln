@@ -12,6 +12,7 @@
 //   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server; &two: a second MySQL of Kiln's own
 //   …&update                                       a newer Kiln, PHP and MySQL are out
 //   …&delay=2000                                   every read takes that long; &fail=sites.list: that one fails
+//   …&page=services&own                            a service of the user's own; &own=wrong: and a file that can't be read
 //   …&page=migrate:sites                           moving Herd's sites in; &herd=none: no Herd; &herd=slow: a long download
 //   …#tray                                         the tray popup
 //

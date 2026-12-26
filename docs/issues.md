@@ -1794,6 +1794,30 @@ commits and PRs.
 - **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
 - **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.
 
+### I-155: a service of your own could be left without its file or its program (fixed)
+
+- **Found:** 2026-12-26, by a review of defining one in the app. Both were in 0.1.6.
+- **Cause and effect:**
+  - `kiln service undefine NATS`, in capitals, deleted `nats.toml` though a `nats` ran: Windows finds the file by any
+    letters, and Kiln looked for instances called `NATS`.
+  - A file with another `version` was kept while an instance had the old one. It ran on until it was restarted, and then
+    couldn't start, as Kiln knows only the version the file has. The command said it would stay on its version.
+- **Fix:** names in small letters only. Another version is refused while an instance is there, with what to do.
+- A kept file that isn't UTF-8 text was taken for none, and replaced without a word. It is said now.
+
+### I-156: what a service of your own would run could be shown wrongly (fixed)
+
+- **Found:** 2026-12-26, while the question was brought into the app. In 0.1.6, only in the terminal.
+- **Cause and effect:** `kiln service define` shows what a file would run, and asks.
+  - It put the program and its arguments together with spaces, so `C:\Program Files\x.exe` and `C:\Program` with
+    the argument `Files\x.exe` looked the same.
+  - The service's name, and a reason that repeats the file's words, were printed as they are. A stranger's file could
+    hold characters there that move a terminal's cursor, and draw over the lines above.
+  - Some characters that can't be seen were left as they are in the rest.
+- **Fix:** the command is written as Windows takes it, with quotes. Such characters are written out everywhere, and a name
+  with one is refused.
+- In passing: `--json`, which the app uses, left out that the program runs as you.
+
 ### I-157: Kiln's PHP didn't start beside another copy of the same PHP (fixed)
 
 - **Found:** 2026-12-26, by running a second Kiln beside the first, both with PHP 8.5.14.

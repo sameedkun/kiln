@@ -62,7 +62,8 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 
 - [x] A file makes any Windows program a service: on the PC, or a download with its checksum
       ([ADR 0110](../adr/0110-a-service-of-your-own.md))
-- [ ] Defining one in the app
+- [x] Defining, changing and forgetting one in the app
+      ([ADR 0115](../adr/0115-defining-a-service-in-the-app.md)); a download is still written as a file
 - [ ] Definitions people share, if somebody vouches for them
 
 ## 8. Documentation site, logo, 1.0

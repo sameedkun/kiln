@@ -90,8 +90,15 @@ MAIL_PORT = "{port}"
         if ($row -match 'not running') { throw "it stopped another: $row" }
         [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
         Expect 'Running: postbox' (Kiln service start postbox)
-        $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        # In capitals too, by which Windows finds the same file (I-155).
+        foreach ($name in 'postbox', 'POSTBOX') {
+            $out = & $Kiln service undefine $name --yes 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        }
+        # Another version would leave the one that runs without its program (I-155).
+        [IO.File]::WriteAllText($file, "version = `"2`"`n$text")
+        $out = & $Kiln service define $file --yes 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $out -notmatch 'runs version local') { throw "changed under a running one: $out" }
         $global:LASTEXITCODE = 0
     } finally {
         # Left behind, it would fail the checks that count services.
@@ -1909,6 +1916,61 @@ Check 'jobs: a preview stops at its confirmation, an apply runs, uninstall is re
     $refused = (& $Kiln daemon call jobs.start '{\"args\":[\"php\",\"install\",\"8.4\"],\"mode\":\"preview\"}' 2>&1 | Out-String)
     if ($refused -notmatch 'without asking') { throw "a preview of a change that doesn't ask went through:`n$refused" }
     $global:LASTEXITCODE = 0
+}
+Check 'a service defined through the API (ADR 0115): only from staged text, and kept only as the question showed it' {
+    # The program from the check further up again, in a folder with a space in its name.
+    $own = Join-Path $dir 'own tools'
+    New-Item -ItemType Directory -Force $own | Out-Null
+    Copy-Item (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mailpit" -Recurse -Filter 'kiln-mailpit.exe' | Select-Object -First 1).FullName (Join-Path $own 'post office.exe')
+    # Windows PowerShell passes neither quotes nor the spaces between them on as they are.
+    function AsArgument($params) { ($params | ConvertTo-Json -Compress -Depth 5).Replace(' ', '\u0020') -replace '(\\*)"', '$1$1\"' }
+    function Api($method, $params) { Kiln daemon call $method (AsArgument $params) | ConvertFrom-Json }
+    function Stage($name) {
+        $text = "name = '$name'`nprogram = '$own\post office.exe'`nargs = ['--smtp', '127.0.0.1:{port}', '--listen', '127.0.0.1:{port.http}', '--database', '{data}/mail.db']`n[ports]`nmain = 26026`nhttp = 29026`n"
+        (Api 'config.stage' @{ text = $text }).token
+    }
+    function Job($jobArgs, $mode) { WaitJob (Api 'jobs.start' @{ args = @($jobArgs); mode = $mode }).job }
+    $kept = "$env:APPDATA\Kiln\services\post-office.toml"
+    try {
+        $token = Stage 'Post office'
+        $define = 'service', 'define', '--staged', $token, '--kind', 'post-office'
+        $asked = Job $define 'preview'
+        if (-not $asked.finished.needs_confirmation) { throw "it didn't ask: $($asked | ConvertTo-Json -Depth 6)" }
+        # All of it is shown, the space in its path in quotes.
+        $runs = ($asked.events | Where-Object { $_.type -eq 'preview' }).changes | Where-Object { $_.target -eq 'Runs' }
+        if (-not $runs.after.StartsWith("`"$own\post office.exe`" --smtp")) { throw "shown as: $($runs.after)" }
+        if (-not ($asked.events | Where-Object { $_.text -like 'It runs as you*' })) { throw 'it does not say that it runs as you' }
+        $shown = ($asked.events | Where-Object { $_.type -eq 'confirm' }).with
+        # A yes to nothing, and a yes to another text, keep nothing.
+        $other = 'service', 'define', '--staged', (Stage 'Something else'), '--kind', 'post-office'
+        foreach ($try in $define, ($other + $shown)) {
+            $job = Job $try 'apply'
+            if ($job.finished.ok -or $job.finished.last.message -notmatch "isn't what was shown") { throw "kept all the same: $($job | ConvertTo-Json -Depth 6)" }
+        }
+        # Nor does a file: it isn't even read.
+        $params = AsArgument @{ args = @('service', 'define', "$own\x.toml"); mode = 'preview' }
+        $refused = & $Kiln daemon call jobs.start $params 2>&1 | Out-String
+        $global:LASTEXITCODE = 0
+        if ($refused -notmatch 'staged text') { throw "a file went through: $refused" }
+        if (Test-Path $kept) { throw 'kept without a yes to it' }
+        $job = Job ($define + $shown) 'apply'
+        if (-not $job.finished.ok -or -not (Test-Path $kept)) { throw "not kept: $($job | ConvertTo-Json -Depth 6)" }
+        if (Test-Path "$env:LOCALAPPDATA\Kiln\staged\$token.txt") { throw 'the staged text is still there' }
+        # The form is filled from this.
+        $said = (Api 'services.definition' @{ kind = 'post-office' }).said
+        if ($said.program -ne "$own\post office.exe" -or $said.args.Count -ne 6 -or $said.ports[0][0] -ne 'main') { throw "read back as: $($said | ConvertTo-Json -Depth 5)" }
+        $job = Job ('service', 'add', 'post-office') 'apply'
+        if (-not $job.finished.ok) { throw "not added: $($job | ConvertTo-Json -Depth 6)" }
+        $web = curl.exe -sS -o NUL -w '%{http_code}' --max-time 20 http://127.0.0.1:29026/
+        if ($web -ne '200') { throw "its page answered $web" }
+    } finally {
+        if (Test-Path $kept) {
+            & $Kiln service remove post-office --delete-data 2>&1 | Out-Null
+            & $Kiln service undefine post-office --yes 2>&1 | Out-Null
+            $global:LASTEXITCODE = 0
+        }
+    }
+    if (Test-Path $kept) { throw 'not forgotten' }
 }
 Check 'kiln run (ADR 0084): a site''s artisan with its PHP, nothing but its own tools, a failure fails; a run job stops with the php it started, and only run jobs stop' {
     Expect 'Laravel Version' (Kiln run shop artisan about)

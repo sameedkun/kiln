@@ -177,6 +177,52 @@ test("high contrast: no glass, and the selected page and focus still show", asyn
   expect(await sites.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
 });
 
+for (const theme of ["light", "dark"] as const) {
+  test(`a program of your own, from the form to the question, then changed, ${theme}`, async ({ page }) => {
+    const look = async (what: string) => {
+      for (const size of [usual, smallest]) {
+        await page.setViewportSize(size);
+        await passes(page, `${what}, ${size.width} wide`);
+        expect(await tooWide(page), what).toEqual([]);
+      }
+    };
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await open(page, "services&own=wrong");
+    await page.getByRole("button", { name: "Add a service" }).click();
+    await page.getByRole("menuitem", { name: "A program of your own…" }).click();
+    const go = page.getByRole("button", { name: "Show what it runs" });
+    await expect(go).toBeDisabled();
+    // What is wrong is said once its field was left.
+    await page.getByLabel("Name", { exact: true }).fill("NATS");
+    await page.getByLabel("Program", { exact: true }).fill("broker.exe");
+    await page.getByLabel("Port 1", { exact: true }).fill("80");
+    await page.getByLabel("Arguments", { exact: true }).click();
+    await expect(page.getByText("A number from 1024 to 65535.")).toBeVisible();
+    await page.getByText("Web page, stopping, environment").click();
+    await look("with mistakes");
+    await page.getByLabel("Name", { exact: true }).fill("Message Broker");
+    await page.getByRole("button", { name: "Choose…" }).click();
+    await page.getByLabel("Arguments", { exact: true }).fill('--listen 127.0.0.1:{port} --title "my broker"');
+    await page.getByLabel("Port 1", { exact: true }).fill("4300");
+    await go.click();
+    await expect(page.getByText("Keep this service?")).toBeVisible();
+    await expect(page.getByText('"D:\\Tools\\Odd Things\\broker.exe" --listen 127.0.0.1:{port} --title "my broker"')).toBeVisible();
+    await look("the question");
+    await page.getByRole("button", { name: "Confirm" }).click();
+    // Kept, it is there to be added, and to be changed.
+    await expect(page.getByRole("button", { name: "Add Message Broker" })).toBeVisible();
+    await expect(page.getByText(/Your own broker isn't offered/)).toBeVisible();
+    await look("kept");
+    await page.getByRole("button", { name: "Change how Message Broker runs…" }).click();
+    await expect(page.getByLabel("Arguments", { exact: true })).toHaveValue('--listen 127.0.0.1:{port} --title "my broker"');
+    await page.getByLabel("Port 1", { exact: true }).fill("4301");
+    await go.click();
+    await expect(page.getByText("main 4301")).toBeVisible();
+    await expect(page.getByText("as before").first()).toBeVisible();
+    await look("the question about a change");
+  });
+}
+
 test("adding a service: the list of what Kiln has", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
   await open(page, "services");
