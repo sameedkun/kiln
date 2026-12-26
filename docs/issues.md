@@ -2007,5 +2007,6 @@ commits and PRs.
 - **Found:** 2026-12-26, while bringing [I-181](#i-181)'s check together with ADR 0113; then in a test.
 - **Cause:** Docker can publish a port on every address while Kiln's server has it on 127.0.0.1. The scan took the
   port for the container's, but a login sent there reaches Kiln's.
-- **Effect:** in 0.1.7. The scan named the container as a server to attach, which Kiln then refused.
+- **Effect:** in 0.1.7. The scan named the container, or another tool's server on that port, as one to attach, which
+  Kiln then refused.
 - **Fix:** such a container is listed as one that can't be reached, with what to do about it.

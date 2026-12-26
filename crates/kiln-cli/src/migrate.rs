@@ -1058,6 +1058,20 @@ fn drop_copy(dest: &Side, database: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", dest.provider.display_name()))?
 }
 
+/// Why a copy that failed isn't taken away, by whether it has tables the original doesn't: only when
+/// it is known to have none may it go.
+fn why_kept(others: Result<bool, String>, dest: &str, database: &str) -> Option<String> {
+    match others {
+        Ok(false) => None,
+        Ok(true) => Some(format!(
+            "Something else made tables in {database} on {dest} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a snapshot of it, and makes it anew."
+        )),
+        Err(e) => Some(format!(
+            "An unfinished {database} is left on {dest}: Kiln couldn't tell what is in it now, so it removed nothing: {e}. Copying it again replaces it."
+        )),
+    }
+}
+
 /// Takes away the database Kiln made for a copy that failed; the error, for the user. If it
 /// can't, the note stays, and the next try replaces it. So does one that isn't what Kiln made any
 /// more, that has a table the original doesn't have, or of which neither can be told.
@@ -1091,20 +1105,8 @@ fn undo(dest: &Side, item: &Item, note: Note, error: &str) -> String {
             .iter()
             .any(|t| !known.contains(&t.to_lowercase()))
     });
-    match others {
-        Ok(false) => {}
-        Ok(true) => {
-            return format!(
-                "{error}\nSomething else made tables in {database} on {} meanwhile, so Kiln left it there, unfinished. Copying it again keeps a snapshot of it, and makes it anew.",
-                dest.name()
-            );
-        }
-        Err(e) => {
-            return format!(
-                "{error}\nAn unfinished {database} is left on {}: Kiln couldn't tell what is in it now, so it removed nothing: {e}. Copying it again replaces it.",
-                dest.name()
-            );
-        }
+    if let Some(why) = why_kept(others, dest.name(), database) {
+        return format!("{error}\n{why}");
     }
     match drop_copy(dest, database) {
         Ok(()) => {
@@ -1813,6 +1815,19 @@ pub fn scan() -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_failed_copy_only_goes_when_nothing_else_is_known_to_be_in_it() {
+        let why = |others| why_kept(others, "mysql-9.7", "shop");
+        assert_eq!(why(Ok(false)), None);
+        assert!(
+            why(Ok(true))
+                .unwrap()
+                .contains("Something else made tables")
+        );
+        let unknown = why(Err("gone".into())).unwrap();
+        assert!(unknown.contains("removed nothing: gone"), "{unknown}");
+    }
 
     /// The same answer twice is one server, and no answer is none to go on with (I-181).
     #[test]

@@ -435,6 +435,25 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     // As Docker publishes a port: on every address, where Kiln's has 127.0.0.1 and is reached.
     let docker = std::net::TcpListener::bind(("0.0.0.0", server.kilns_port())).unwrap();
     server.kiln_ok(&["db", "list", "mysql-9.7"]);
+    drop(docker);
+    // Another tool's server there, by its program's name, isn't what answers either.
+    let programs = server.root().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    let theirs = programs.join("mysqld.exe");
+    let shell =
+        std::env::var("SystemRoot").unwrap() + r"\System32\WindowsPowerShell\v1.0\powershell.exe";
+    std::fs::copy(shell, &theirs).unwrap();
+    let listen = format!(
+        "$l = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Any, {}); $l.Start(); 'ready'; Start-Sleep 120",
+        server.kilns_port()
+    );
+    let mut docker = std::process::Command::new(&theirs)
+        .args(["-NoProfile", "-Command", &listen])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut ready = [0_u8; 5];
+    std::io::Read::read_exact(docker.stdout.as_mut().unwrap(), &mut ready).unwrap();
     // Nor is what such a container has offered: its login would go to Kiln's. One on another port is.
     let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
     let free = other.local_addr().unwrap().port();
@@ -446,8 +465,6 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
         line("hidden", server.kilns_port()) + &line("seen", free),
     )
     .unwrap();
-    let programs = server.root().join("programs");
-    std::fs::create_dir(&programs).unwrap();
     std::fs::write(
         programs.join("docker.cmd"),
         format!("@type \"{}\"\r\n", listed.display()),
@@ -460,10 +477,17 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
         .env("PATH", &programs)
         .output()
         .unwrap();
+    docker.kill().unwrap();
+    docker.wait().unwrap();
     let scan = String::from_utf8_lossy(&scan.stdout).into_owned();
     assert!(scan.contains(r#"the container \"seen\""#), "{scan}");
     assert!(!scan.contains(r#"the container \"hidden\""#), "{scan}");
-    drop((docker, other));
+    let scan: serde_json::Value = serde_json::from_str(&scan).unwrap();
+    let servers = scan["data"]["servers"].as_array().unwrap();
+    assert!(servers.iter().any(|s| s["port"] == server.port()), "{scan}");
+    let kilns = |s: &serde_json::Value| s["port"] == server.kilns_port();
+    assert!(!servers.iter().any(kilns), "{scan}");
+    drop(other);
     let ours = |port: u16| {
         let state = server.root().join("Roaming").join("Kiln");
         let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
