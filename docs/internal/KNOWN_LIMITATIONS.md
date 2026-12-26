@@ -76,7 +76,7 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - Run for real on 2026-12-26, each as its own starter or tutorial makes it, on Windows: Django 6.1, FastAPI
   0.168, Flask 3.1, Next 16.5, Nuxt 4 and Nest with npm, Express 4, a plain Node server, axum, actix-web and Go.
   Each over HTTPS at its name, killed, stopped, and edited where it reloads. Not tried: Bun, Deno, Yarn, uv
-  and Pipenv (not on the PC), and any of them on Linux.
+  and Pipenv (not on the PC), pnpm, and any of them on Linux.
 - Nest's watcher stays up when its server dies, and waits for an edit or `kiln app restart`.
 - Next 16 doesn't reload edited pages at the site's name before its configuration allows it. Kiln says so.
 - Each app on Windows has a small process of Kiln's beside it, for reloaders that use Ctrl+C.

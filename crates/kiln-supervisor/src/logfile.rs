@@ -176,7 +176,9 @@ fn plain(text: &[u8]) -> Vec<u8> {
                             _ => long,
                         }
                     }
-                    Some(0x20..=0x2f) => 1,
+                    Some(0x20..=0x2f) => {
+                        usize::from(rest.first().is_some_and(|b| (0x30..0x7f).contains(b)))
+                    }
                     Some(0x30..=0x7e) => 0,
                     // Not the start of anything.
                     _ => {
@@ -281,6 +283,7 @@ mod tests {
             // Broken ones take nothing of the lines after them.
             ("\x1b]0;no end\nnext\n", "\nnext\n"),
             ("\x1b[31\nnext\n", "\nnext\n"),
+            ("\x1b(\nnext\n", "\nnext\n"),
             ("cut \x1b", "cut "),
             ("cut \x1b[", "cut "),
             ("tab\tgrün ✓\n", "tab\tgrün ✓\n"),

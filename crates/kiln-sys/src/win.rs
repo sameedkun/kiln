@@ -431,8 +431,8 @@ impl Process {
         Ok((memory.WorkingSetSize as u64, cpu))
     }
 
-    /// When it was started, as a number that only grows. Query rights are enough. Tells a process
-    /// from an earlier one that had its ID.
+    /// When it was started, by the PC's clock, in 100-nanosecond intervals (a `FILETIME`). Query
+    /// rights are enough. Tells a process from an earlier one that had its ID.
     pub fn started(&self) -> io::Result<u64> {
         self.times().map(|[created, ..]| created)
     }

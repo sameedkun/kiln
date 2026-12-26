@@ -37,7 +37,7 @@ come from the project, and running one runs whatever the project says.
    | Django | `manage.py` | `python manage.py runserver 127.0.0.1:{port}` |
    | FastAPI, Flask | their name in `requirements.txt`, `pyproject.toml` or `Pipfile`, or their app in the code, as their tutorials leave it: one `app = FastAPI()` in the usual files, or a package with Flask's `create_app` | `python -m uvicorn …`, `python -m flask … run`, both with `--reload` |
    | Next, Nuxt, Nest, Express | `package.json` | the `dev` or `start` script (Nest: `start:dev`), with the package manager of the lock file |
-   | Another Node server | a `dev` or `start` script that runs a file with Node (`node server.js`, `tsx watch …`), and no other app beside it | that script |
+   | Another Node server | a `dev` or `start` script that runs a server's file with Node (`node server.js`, `tsx watch src/index.ts`; not `node build.js`), and no other app beside it | that script |
 
    - **What can't be told is said**, with the line to write: several programs, two kinds at once, an app
      that isn't where it usually is. A `kiln.toml` that can't be read is never guessed around.

@@ -505,7 +505,7 @@ fn parents() -> Option<HashMap<u32, u32>> {
     }
 }
 
-/// When a process was started, as a number that only grows; `None` where that can't be told.
+/// When a process was started, in 100-nanosecond intervals; `None` where that can't be told.
 #[cfg(windows)]
 fn born(pid: u32) -> Option<u64> {
     kiln_sys::win::Process::open_for_query(pid)
@@ -520,6 +520,10 @@ fn born(pid: u32) -> Option<u64> {
 fn born(_: u32) -> Option<u64> {
     Some(0)
 }
+
+/// How much older than its parent a child may seem: the PC's clock may have been set right between
+/// the two starts.
+const CLOCK_SET: u64 = 5 * 10_000_000;
 
 /// Whether `pid` is `root` or was started by it, however far down.
 ///
@@ -541,7 +545,7 @@ fn descends(
     }
     // Asked only of those that seem to be the app's: most programs on the PC aren't.
     line.windows(2)
-        .all(|pair| matches!((born(pair[0]), born(pair[1])), (Some(child), Some(parent)) if parent <= child))
+        .all(|pair| matches!((born(pair[0]), born(pair[1])), (Some(child), Some(parent)) if parent <= child + CLOCK_SET))
 }
 
 /// Whether `pid` was started by `root`, however far down. False where that can't be told.
@@ -821,15 +825,15 @@ pub fn start(
         say!("{host} already runs.");
         return Ok(());
     };
+    if let Some(advice) = advice(host, &site.project, site.driver, &plan) {
+        say!("Note: {advice}");
+    }
     if no_wait {
         say!("{host} is starting: its page opens once it answers.");
         return Ok(());
     }
     // Without the lock: a first build takes minutes, and nothing of Kiln's changes meanwhile.
     wait(&site, &record)?;
-    if let Some(advice) = advice(host, &site.project, site.driver) {
-        say!("Note: {advice}");
-    }
     let url = crate::web::site_urls(&crate::web::open_store()?)
         .get(host)
         .cloned()
@@ -839,8 +843,8 @@ pub fn start(
 }
 
 /// What the project's own configuration is missing to work in full at its name.
-fn advice(host: &str, project: &Path, driver: Driver) -> Option<String> {
-    app::next_refuses_reload(project, driver).then(|| {
+fn advice(host: &str, project: &Path, driver: Driver, plan: &Plan) -> Option<String> {
+    app::next_refuses_reload(project, driver, plan).then(|| {
         format!(
             "Next doesn't reload changed pages at {host} until its next.config has `allowedDevOrigins: [\"{host}\"]`"
         )
@@ -1235,7 +1239,7 @@ pub(crate) fn doctor_facts(
         .map_or_else(|| "PORT".to_owned(), |p| p.to_string());
     facts.command = Some(join_command(&with_port(&plan.command, &port)));
     facts.install = app::missing_packages(project, &plan);
-    facts.advice = advice(host, project, driver);
+    facts.advice = advice(host, project, driver, &plan);
     match crate::toolchain::find(&plan.command[0], project) {
         Err(why) => facts.problem = Some(why),
         Ok(tool) => {
@@ -1408,7 +1412,13 @@ mod tests {
             assert!(!descends(&parents, pid, 10, in_order), "{pid}");
         }
         // 11 ran before 10: its parent was another process, whose number 10 has now.
-        let older = |pid| Some(if pid == 10 { 50 } else { u64::from(pid) });
+        let older = |pid| {
+            Some(if pid == 10 {
+                2 * CLOCK_SET
+            } else {
+                u64::from(pid)
+            })
+        };
         assert!(!descends(&parents, 11, 10, older));
         assert!(!descends(&parents, 12, 10, older));
         assert!(!descends(&parents, 11, 10, |_| None));

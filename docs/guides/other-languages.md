@@ -39,9 +39,9 @@ A project in a parked folder is a site already: leave out `kiln link`. Nothing r
 | Rust, with one program | `cargo run` |
 | Django | `python manage.py runserver` |
 | FastAPI | `python -m uvicorn main:app --reload` |
-| Flask, also with `create_app` | `python -m flask --app app:app run --reload` |
+| Flask | `python -m flask --app app:app run --reload`, or `--app flaskr` for a package with `create_app` |
 | Next, Nuxt, Nest, Express | its `dev` or `start` script |
-| Another Node server | its `dev` or `start` script, when that runs a file: `node server.js` |
+| Another Node server | its `dev` or `start` script, when that runs a server's file: `node server.js` |
 
 Python is the project's `.venv` when it has one, or `uv run` in a project with a `uv.lock`.
 
@@ -115,7 +115,7 @@ CSRF_TRUSTED_ORIGINS = ["https://shop.test"]
 ```
 
 **Next shows its pages and doesn't reload them** when you edit. It takes that connection only from names
-it knows, and Kiln reminds you after a start. Allow the name in `next.config.ts`:
+it knows, and `kiln doctor shop` says so. Allow the name in `next.config.ts`:
 
 ```ts
 allowedDevOrigins: ["shop.test"],

@@ -51,11 +51,15 @@ fn kinds(project: &Path) -> Vec<Driver> {
         .into_iter()
         .flatten()
         .collect();
-    // Beside another app, a script that runs Node is one of its tools.
-    if found.is_empty() && plain_node(project).is_some() {
-        return vec![Driver::Node];
+    if !found.is_empty() {
+        return found;
     }
-    found
+    // Beside another app these are its tools: a script that runs Node, a server in Python. And a
+    // project Kiln already ran must not become two kinds at once.
+    python_by_code(project)
+        .or_else(|| plain_node(project).map(|_| Driver::Node))
+        .into_iter()
+        .collect()
 }
 
 /// The command that runs `project`'s app: `kiln.toml`'s, else what its kind usually runs.
@@ -298,14 +302,35 @@ fn python(project: &Path) -> Option<Driver> {
         Some(Driver::FastApi)
     } else if names_package(&needs, "flask") {
         Some(Driver::Flask)
-    } else if !python_objects(project, "FastAPI").is_empty() {
-        // The frameworks' own tutorials write the app and no list of what it needs.
+    } else {
+        None
+    }
+}
+
+/// A project whose code has the app and which has no list of what it needs: so the frameworks' own
+/// tutorials leave it.
+fn python_by_code(project: &Path) -> Option<Driver> {
+    if !python_objects(project, "FastAPI").is_empty() {
         Some(Driver::FastApi)
-    } else if !python_objects(project, "Flask").is_empty() || !flask_factories(project).is_empty() {
+    } else if !flask_objects(project).is_empty() {
         Some(Driver::Flask)
     } else {
         None
     }
+}
+
+/// Flask's apps: in the usual files, else as its quickstart (`hello.py`) or its tutorial has it. Those
+/// two only without another, as they may be left from a first try.
+fn flask_objects(project: &Path) -> Vec<String> {
+    let usual = python_objects(project, "Flask");
+    if !usual.is_empty() {
+        return usual;
+    }
+    let first_try = objects_in(project, &["hello.py"], "Flask");
+    if !first_try.is_empty() {
+        return first_try;
+    }
+    flask_factories(project)
 }
 
 /// The packages with a `create_app` of Flask's, as in its tutorial (`flaskr/__init__.py`):
@@ -329,7 +354,6 @@ const PYTHON_FILES: &[&str] = &[
     "wsgi.py",
     "asgi.py",
     "server.py",
-    "hello.py",
     "app/main.py",
     "app/__init__.py",
     "src/main.py",
@@ -345,7 +369,11 @@ fn module(file: &str) -> String {
 
 /// The variables assigned `<class>(…)` at the top level of the usual files, as `module:name`.
 fn python_objects(project: &Path, class: &str) -> Vec<String> {
-    PYTHON_FILES
+    objects_in(project, PYTHON_FILES, class)
+}
+
+fn objects_in(project: &Path, files: &[&str], class: &str) -> Vec<String> {
+    files
         .iter()
         .filter_map(|file| Some((file, read(&project.join(file))?)))
         .flat_map(|(file, text)| {
@@ -410,10 +438,11 @@ fn python_command(project: &Path, kind: Driver) -> Result<Vec<String>, String> {
             "python -m flask --app package.module run --host 127.0.0.1 --port {port} --reload",
         )
     };
-    let mut found = python_objects(project, class);
-    if found.is_empty() && kind == Driver::Flask {
-        found = flask_factories(project);
-    }
+    let found = if kind == Driver::Flask {
+        flask_objects(project)
+    } else {
+        python_objects(project, class)
+    };
     let object = match found.as_slice() {
         [one] => one,
         [] => {
@@ -582,28 +611,47 @@ fn node(project: &Path) -> Option<Driver> {
     }
 }
 
-/// The script that serves a project without a framework Kiln knows: `dev` or `start`, if it runs a
-/// file with Node (`node server.js`, `tsx watch src/index.ts`), and not a bundler or a test.
+/// Whether a script runs a server's file with Node: `node server.js`, `tsx watch src/index.ts`. Only
+/// with a name servers have, as a build or a test is run the same way (`node build.js`).
+fn runs_a_server(script: &str) -> bool {
+    let mut words = own_words(script);
+    match words.next() {
+        Some("fastify") => words.next() == Some("start"),
+        Some("node" | "nodemon" | "tsx" | "ts-node" | "ts-node-dev") => {
+            let words: Vec<&str> = words.collect();
+            let named = |word: &&str| {
+                let file = word.rsplit(['/', '\\']).next().unwrap_or_default();
+                let stem = file.split('.').next().unwrap_or_default();
+                *word == "."
+                    || matches!(stem, "app" | "index" | "main" | "www" | "api" | "web")
+                    || stem.ends_with("server")
+            };
+            !words.iter().any(|w| w.starts_with("--test")) && words.iter().any(named)
+        }
+        _ => false,
+    }
+}
+
+/// The script that serves a project without a framework Kiln knows: `dev` or `start`.
 fn plain_node(project: &Path) -> Option<&'static str> {
     let package = package_json(project)?;
     ["dev", "start"].into_iter().find(|name| {
-        let runs = |script: &str| {
-            let mut words = own_words(script);
-            words.next().is_some_and(|w| {
-                matches!(
-                    w,
-                    "node" | "nodemon" | "tsx" | "ts-node" | "ts-node-dev" | "fastify"
-                )
-            }) && words.next().is_some()
-        };
-        package["scripts"][*name].as_str().is_some_and(runs)
+        package["scripts"][*name]
+            .as_str()
+            .is_some_and(runs_a_server)
     })
 }
 
 /// Whether Next refuses its hot reload at the site's name: since 16 it does for every name its
 /// configuration doesn't allow. Its pages show all the same, so nothing else says it.
 #[must_use]
-pub fn next_refuses_reload(project: &Path, driver: Driver) -> bool {
+pub fn next_refuses_reload(project: &Path, driver: Driver, plan: &Plan) -> bool {
+    // `next start` reloads nothing anyway.
+    let reloads = plan
+        .scripts
+        .iter()
+        .any(|(_, text)| text.contains("next dev"))
+        || manifest::join_command(&plan.command).contains("next dev");
     let major = || {
         version(project, driver)?
             .split('.')
@@ -612,6 +660,7 @@ pub fn next_refuses_reload(project: &Path, driver: Driver) -> bool {
             .ok()
     };
     driver == Driver::Next
+        && reloads
         && major().is_some_and(|major| major >= 16)
         && !["js", "mjs", "ts", "mts"]
             .iter()
@@ -916,6 +965,20 @@ mod tests {
         assert_eq!(kind, Some(Driver::Flask));
         assert!(command.unwrap().contains("--app flaskr run"));
         assert_eq!(runs(&[("main.py", "print('hello')\n")]).0, None);
+        // What a first try left, and what another app has beside it, change nothing.
+        let (needs, app) = (("requirements.txt", "flask\n"), "app = Flask(__name__)\n");
+        assert!(
+            runs(&[needs, ("app.py", app), ("hello.py", app)])
+                .1
+                .unwrap()
+                .contains("--app app:app run")
+        );
+        let beside = [
+            ("go.mod", "module x\n"),
+            ("main.go", "package main\n"),
+            ("main.py", "app = FastAPI()\n"),
+        ];
+        assert_eq!(runs(&beside), (Some(Driver::Go), Ok("go run .".into())));
         // Not the package itself, or only in a comment.
         assert_eq!(
             runs(&[("requirements.txt", "flask-login\n# flask\n")]).0,
@@ -997,9 +1060,13 @@ mod tests {
                 "{scripts}"
             );
         }
-        // A bundler's, a test, Node alone, and nothing.
+        // A bundler's, builds, tests, Node alone, and nothing.
         for scripts in [
             r#""dev": "vite""#,
+            r#""dev": "node esbuild.config.mjs""#,
+            r#""start": "node build.js""#,
+            r#""start": "node --test server.js""#,
+            r#""start": "tsx scripts/seed.ts""#,
             r#""test": "node test.js""#,
             r#""start": "node""#,
             "",
@@ -1026,7 +1093,7 @@ mod tests {
                 ("node_modules/next/package.json", &installed),
                 ("next.config.ts", config),
             ]);
-            next_refuses_reload(dir.path(), Driver::Next)
+            next_refuses_reload(dir.path(), Driver::Next, &plan(dir.path()).unwrap())
         };
         assert!(with("16.5.3", "export default {}"));
         assert!(!with(
