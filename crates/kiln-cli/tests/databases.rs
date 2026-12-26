@@ -457,17 +457,17 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     // Nor is what such a container has offered: its login would go to Kiln's. One on another port is.
     let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
     let free = other.local_addr().unwrap().port();
-    let listed = server.root().join("listed.txt");
+    let printed = server.root().join("listed.txt");
     let line =
         |name: &str, port: u16| format!("{name}\tmysql:8.4\trunning\t0.0.0.0:{port}->3306/tcp\n");
     std::fs::write(
-        &listed,
+        &printed,
         line("hidden", server.kilns_port()) + &line("seen", free),
     )
     .unwrap();
     std::fs::write(
         programs.join("docker.cmd"),
-        format!("@type \"{}\"\r\n", listed.display()),
+        format!("@type \"{}\"\r\n", printed.display()),
     )
     .unwrap();
     let scan = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
@@ -485,8 +485,8 @@ fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     let scan: serde_json::Value = serde_json::from_str(&scan).unwrap();
     let servers = scan["data"]["servers"].as_array().unwrap();
     assert!(servers.iter().any(|s| s["port"] == server.port()), "{scan}");
-    let kilns = |s: &serde_json::Value| s["port"] == server.kilns_port();
-    assert!(!servers.iter().any(kilns), "{scan}");
+    let on_kilns = |s: &serde_json::Value| s["port"] == server.kilns_port();
+    assert!(!servers.iter().any(on_kilns), "{scan}");
     drop(other);
     let ours = |port: u16| {
         let state = server.root().join("Roaming").join("Kiln");
