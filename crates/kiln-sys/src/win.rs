@@ -867,8 +867,6 @@ pub fn keep_console_awake(pid: u32) -> io::Result<()> {
     let Some(process) = Process::open(pid)? else {
         return Err(io::ErrorKind::NotFound.into());
     };
-    // SAFETY: plain call, about this process alone.
-    unsafe { SetConsoleCtrlHandler(None, 1) };
     // SAFETY: plain call, about this process alone; without a console it does nothing.
     unsafe { FreeConsole() };
     // It has its console a moment after it was started.
@@ -880,6 +878,11 @@ pub fn keep_console_awake(pid: u32) -> io::Result<()> {
         if tries > 40 || process.wait(TOUCH)?.is_some() {
             return Err(error);
         }
+    }
+    // Ctrl+C and Ctrl+Break there are the app's: ended by one, nothing would start this again.
+    // SAFETY: the handler is a plain function that lives as long as the process.
+    if unsafe { SetConsoleCtrlHandler(Some(swallow_ctrl_event), 1) } == 0 {
+        return Err(io::Error::last_os_error());
     }
     while process.wait(TOUCH)?.is_none() {
         // SAFETY: plain call. It asks the console something harmless: that is the touch.

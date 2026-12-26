@@ -1630,7 +1630,7 @@ http.server.ThreadingHTTPServer((host, int(port)), Page).serve_forever()
         Expect 'menu.test runs' (Kiln app start menu --yes)
         $url = [regex]::Match((Kiln sites), 'https://menu\.test[^\s]*').Value
         Expect 'as written' (SecurePage $url)
-        # Twice: uvicorn's second worker used to wait for a Ctrl+C that never reached it (I-161).
+        # Twice: uvicorn's second worker used to wait for a Ctrl+C that never reached it (I-171).
         foreach ($edit in 'edited once', 'edited twice') {
             PlainFile (Join-Path $folder 'main.py') $code.Replace('EDIT', $edit)
             $deadline = (Get-Date).AddSeconds(30)

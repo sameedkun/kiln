@@ -79,11 +79,11 @@ come from the project, and running one runs whatever the project says.
 7. **Whose port it is, is told by who started whom.** `go run` serves from a program in the temp folder,
    npm from a Node of its own: their paths say nothing. An app runs when the process holding its port
    descends from the one the supervisor started. Windows gives the number of a parent that has ended to
-   the next process, so each parent has to be older than its child (I-160).
+   the next process, so each parent has to be older than its child (I-170).
    **Reloaders** restart their worker as they do in a terminal. Uvicorn does it with Ctrl+C, which Kiln's
    background programs ignore, and which Windows holds back until somebody uses the console. So the apps'
    supervisor heeds Ctrl+C before it starts one, and a small companion process touches the app's hidden
-   console four times a second and ends with it (I-161).
+   console four times a second and ends with it (I-171).
 8. **The web server** forwards the site's name to it, as for a proxy (ADR 0032 §3).
    - **Not running,** or not started because its command changed: Kiln's page says so and how to start it,
      with status 503. Nothing is forwarded, as another program may have the port by now. For the same

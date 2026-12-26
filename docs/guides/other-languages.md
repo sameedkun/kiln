@@ -121,6 +121,9 @@ it knows, and `kiln doctor shop` says so. Allow the name in `next.config.ts`:
 allowedDevOrigins: ["shop.test"],
 ```
 
+**A site of plain files says "isn't running"**, as its `package.json` has a script like `node server.js`.
+Link the folder with the pages: `kiln link docs --path D:\Code\docs\dist`.
+
 **Nest's page says it isn't answering**, and nothing starts it again. Nest's own watcher waits for an edit
 after its server has ended. Save a file, or run `kiln app restart shop`.
 

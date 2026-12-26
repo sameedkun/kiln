@@ -528,7 +528,7 @@ const CLOCK_SET: u64 = 5 * 10_000_000;
 /// Whether `pid` is `root` or was started by it, however far down.
 ///
 /// Windows goes on naming a parent that has ended, and gives its number to the next process: a
-/// parent younger than its child is a stranger (I-160).
+/// parent younger than its child is a stranger (I-170).
 fn descends(
     parents: &HashMap<u32, u32>,
     mut pid: u32,
@@ -844,7 +844,7 @@ pub fn start(
 
 /// What the project's own configuration is missing to work in full at its name.
 fn advice(host: &str, project: &Path, driver: Driver, plan: &Plan) -> Option<String> {
-    app::next_refuses_reload(project, driver, plan).then(|| {
+    app::next_refuses_reload(project, driver, plan, host).then(|| {
         format!(
             "Next doesn't reload changed pages at {host} until its next.config has `allowedDevOrigins: [\"{host}\"]`"
         )

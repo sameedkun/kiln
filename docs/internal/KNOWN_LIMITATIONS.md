@@ -78,7 +78,10 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   Each over HTTPS at its name, killed, stopped, and edited where it reloads. Not tried: Bun, Deno, Yarn, uv
   and Pipenv (not on the PC), pnpm, and any of them on Linux.
 - Nest's watcher stays up when its server dies, and waits for an edit or `kiln app restart`.
-- Next 16 doesn't reload edited pages at the site's name before its configuration allows it. Kiln says so.
+- Next 16.2 and later don't reload edited pages at the site's name before their configuration allows it, nor
+  does an older one with a list that lacks the name. Kiln says so.
+- A project of files with a script like `node server.js` is taken for a server. The folder with its pages can
+  be linked instead.
 - Each app on Windows has a small process of Kiln's beside it, for reloaders that use Ctrl+C.
 
 ## AI assistants

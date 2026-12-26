@@ -549,7 +549,7 @@ fn nothing_runs_or_shows_before_it_was_agreed_to() {
 
 /// Sends Ctrl+C to itself and all it shares a console with, and serves only once it was heeded: how
 /// uvicorn tells its worker to make room for the changed code. `kiln-supervisor` ignores Ctrl+C,
-/// and what a program ignores, those it starts ignore too (I-161).
+/// and what a program ignores, those it starts ignore too (I-171).
 const HEEDS_CTRL_C: &str = r#"
 Add-Type -ReferencedAssemblies System -TypeDefinition @'
 using System; using System.Runtime.InteropServices; using System.Threading;

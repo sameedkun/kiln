@@ -1825,7 +1825,7 @@ commits and PRs.
 - In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
   looked at the wrong element, so it had passed.
 
-### I-160: another program's port was taken for an app's own (fixed)
+### I-170: another program's port was taken for an app's own (fixed)
 
 - **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.
 - **Cause:** whose port it is, is told by who started whom. Windows keeps naming a parent that has ended,
@@ -1834,7 +1834,7 @@ commits and PRs.
   app's port could have been shown under the project's name.
 - **Fix:** a parent that is younger than its child isn't one.
 
-### I-161: FastAPI didn't show an edit (fixed)
+### I-171: FastAPI didn't show an edit (fixed)
 
 - **Found:** 2026-12-26, with FastAPI's own tutorial: "Reloading…" in the log, and the old page for ever.
 - **Cause:** on Windows uvicorn ends its worker with Ctrl+C. What Kiln starts in the background ignores
@@ -1844,14 +1844,14 @@ commits and PRs.
 - **Fix:** the apps' supervisor heeds Ctrl+C, and a companion process of an app touches its console. The
   Scenario edits a real FastAPI project twice.
 
-### I-162: projects made by the tutorials were served as files, source included (fixed)
+### I-172: projects made by the tutorials were served as files, source included (fixed)
 
 - **Found:** 2026-12-26, with the frameworks' own first steps.
 - **Cause:** FastAPI's and Flask's tutorials write no list of what they need, and a Node server without a
   framework has only its `start` script. Kiln knew neither.
 - **Fix:** the app in the code, and a script that runs a file with Node, are enough.
 
-### I-163: logs held colour codes, and the Doctor gave Node npm's version (fixed)
+### I-173: logs held colour codes, and the Doctor gave Node npm's version (fixed)
 
 - **Found:** 2026-12-26, with Express and Nuxt, which colour what they write to a pipe too.
 - **Effect:** `[32m200` in the app's log and in an editor. In a terminal, a program's output could have
