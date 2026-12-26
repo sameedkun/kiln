@@ -4,7 +4,7 @@ members = ["crates/kiln-core", "crates/kiln-ops", "crates/kiln-platform", "crate
 exclude = ["spikes", "apps/desktop/src-tauri"]
 
 [workspace.package]
-version = "0.1.7"
+version = "0.1.8"
 edition = "2024"
 rust-version = "1.99"
 license = "Apache-2.0"

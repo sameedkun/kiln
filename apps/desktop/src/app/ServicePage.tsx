@@ -188,7 +188,7 @@ function ServiceOverview({ instance: i, go }: { instance: Instance; go: (page: s
     ["Kind", i.kind],
     ...Object.entries(i.ports).map(([role, port]): [string, string] => [`Port (${role})`, `127.0.0.1:${port}`]),
     ...(i.project ? [["Runs in", i.project] as [string, string]] : []),
-    ["Starts", i.enabled ? "with Kiln's services" : "only when started"],
+    ["Starts", i.external ? "in its own app: Kiln doesn't run it" : i.enabled ? "with Kiln's services" : "only when started"],
     // RustFS's console asks for its keys, which were only .env values (P4G-09).
     ...signIn(i.env),
   ];
@@ -475,7 +475,7 @@ function ServiceTools({
     <>
     <Section title="Tools">
       {!i.project && item("Wire a site to it", "Points a site's .env at it; shows the old and new values first.", "Choose a site…", () => onOpen("wire"))}
-      {Object.keys(i.ports).length > 0 && item("Change a port", "Moves it to another port. Sites wired to it keep the old one until you wire them again.", "Change…", () => onOpen("ports"))}
+      {!i.external && Object.keys(i.ports).length > 0 && item("Change a port", "Moves it to another port. Sites wired to it keep the old one until you wire them again.", "Change…", () => onOpen("ports"))}
       {own && item("Change how it runs", "Its program, arguments, ports and .env keys, as you wrote them.", "Change…", () => setDefine(true))}
 
       {["mysql", "mariadb", "postgres"].includes(i.kind) && !i.external && item("Edit its settings", "Its own configuration file, checked before it's saved.", "Edit…", onEdit)}
@@ -500,8 +500,10 @@ function ServiceTools({
           () => (pgadmin ? visit(pgadmin.web ?? "pgadmin.test") : onOpen("pgadmin")),
         )}
       {previous && item("Undo the last update", `Puts it back on ${previous}.`, `Back to ${previous}…`, () => confirm(`Put ${i.name} back on ${previous}?`, ["service", "rollback", i.name], `${i.name} runs ${previous} again.`))}
-      {item("Restart", "Stops it and starts it again.", "Restart", () => run(["service", "restart", i.name], `Restarted ${i.name}.`))}
-      {item("Remove", "Removes it from Kiln; you choose whether its data stays.", "Remove…", () => onOpen("remove"), true)}
+      {!i.external && item("Restart", "Stops it and starts it again.", "Restart", () => run(["service", "restart", i.name], `Restarted ${i.name}.`))}
+      {i.external
+        ? item("Detach", "Kiln forgets how to reach it. The server and its data stay as they are.", "Detach", () => run(["service", "detach", i.name], `Kiln forgot ${i.name}; the server is as it was.`), true)
+        : item("Remove", "Removes it from Kiln; you choose whether its data stays.", "Remove…", () => onOpen("remove"), true)}
     </Section>
     {define && <DefineDialog of={i.kind} onClose={() => setDefine(false)} />}
     </>

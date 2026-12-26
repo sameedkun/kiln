@@ -90,6 +90,25 @@ describe("runJob", () => {
     await expect(away(() => ({ running: false, started: "11:00", finished, events: [] }))).rejects.toThrow("started again");
   });
 
+  it("asks now and then, so a lost event leaves nothing waiting (I-193)", async () => {
+    const finished = { job: 3, ok: true, exit: 0, needs_confirmation: false, last: { type: "result" } };
+    answers["jobs.start"] = () => ({ job: 3 });
+    let asks = 0;
+    answers["jobs.get"] = () => (++asks < 3 ? { running: true, started: "10:00", finished: null, events: [] } : { running: false, started: "10:00", finished, events: [{ type: "note", text: "Attached." }] });
+    vi.useFakeTimers();
+    try {
+      const lines: string[] = [];
+      const end = runJob(["service", "attach", "mysql"], "apply", (e) => lines.push(e.text ?? ""));
+      await vi.advanceTimersByTimeAsync(6100);
+      expect(await end).toEqual(finished);
+      expect(lines).toEqual(["Attached."]);
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(asks).toBe(3);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("stops listening when the daemon refuses the job", async () => {
     answers["jobs.start"] = () => {
       throw "`kiln uninstall` can't be run through the API";

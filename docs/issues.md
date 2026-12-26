@@ -2015,3 +2015,20 @@ commits and PRs.
 - **Effect:** in 0.1.7. The scan named the container, or another tool's server on that port, as one to attach, which
   Kiln then refused.
 - **Fix:** such a container is listed as one that can't be reached, with what to do about it.
+
+### I-192: the app couldn't list the databases of an attached server (fixed)
+
+- **Found:** 2026-12-26, by moving a real Redis and a MySQL of DBngin's in through the built app.
+- **Cause:** kilnd only let names of Kiln's own services through to `kiln db list`.
+- **Effect:** "no service called mysql-3390" right after connecting. Moving databases in from DBngin, Herd or a
+  container never worked in the app, from 0.1.5 to 0.1.7, though `kiln migrate databases` did. The app's tests ran
+  on a made-up kilnd, and the Scenario began after this step.
+- **Fix:** attached servers count. The Scenario asks kilnd for their databases, as the app does.
+- The page of an attached server also said that it starts with Kiln's services, and offered to move its port and to
+  restart it.
+
+### I-193: a change in the app could wait for ever for its end (fixed)
+
+- **Found:** 2026-12-26, when kilnd was ended while it was starting under the open app.
+- **Cause:** the app learnt of a job's end from one event only. If that was lost, "Working…" stayed.
+- **Fix:** it also asks every three seconds whether the job has ended.

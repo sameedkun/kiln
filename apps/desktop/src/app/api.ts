@@ -536,6 +536,9 @@ interface Notification {
 export const onEvent = (handler: (note: Notification) => void): Promise<UnlistenFn> =>
   listen<Notification>("kiln-event", (e) => handler(e.payload));
 
+/** How often a job that goes on is asked whether it has ended. */
+const ASK_AGAIN_MS = 3000;
+
 /**
  * Runs a change as a job and waits for it to end, passing each line it prints to `onLine`.
  * `preview` stops at the command's confirmation (ADR 0053 §4).
@@ -562,15 +565,22 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
   const unlisten = await onEvent((note) => (id === null ? early.push(note) : seen(note)));
   let started: string | null = null;
   // Its end isn't told again: a kilnd that was away is asked, and one started anew doesn't know it.
-  const unconnect = await onReconnected(() => {
+  const ask = () => {
     if (id === null || started === null) return;
     call<JobRecord>("jobs.get", { job: id })
       .then((record) => {
         if (record.started !== started) throw new Error(`no job ${id}`);
-        if (record.finished) settle(record.finished);
+        if (!record.finished) return;
+        // The lines that never came, too.
+        (record.events ?? []).slice(delivered).forEach((e) => onLine?.(e));
+        delivered = Math.max(delivered, record.events?.length ?? 0);
+        settle(record.finished);
       })
       .catch((e) => message(e).includes(`no job ${id}`) && lose(new Error("Kiln's daemon was started again meanwhile, so how this ended isn't known.")));
-  });
+  };
+  const unconnect = await onReconnected(ask);
+  // And now and then, should an event be lost: nothing waits for ever on one (I-193).
+  const asking = setInterval(ask, ASK_AGAIN_MS);
   try {
     id = (await call<{ job: number }>("jobs.start", { args, mode })).job;
     onStart?.(id);
@@ -585,6 +595,7 @@ export async function runJob(args: string[], mode: "preview" | "apply", onLine?:
     }
     return await finished;
   } finally {
+    clearInterval(asking);
     unlisten();
     unconnect();
   }
@@ -604,7 +615,12 @@ export function followJob(id: number, on: { onRecord: (job: JobRecord) => void; 
   const seen = (note: Notification) => {
     if (note.params.job !== id) return;
     if (note.method === "job.event") on.onLine(note.params.event as JobEvent);
-    if (note.method === "job.finished") on.onEnd(note.params as unknown as JobFinished);
+    if (note.method === "job.finished") end(note.params as unknown as JobFinished);
+  };
+  let ended = false;
+  const end = (how: JobFinished) => {
+    if (!ended) on.onEnd(how);
+    ended = true;
   };
   const read = async () => {
     early = [];
@@ -617,7 +633,7 @@ export function followJob(id: number, on: { onRecord: (job: JobRecord) => void; 
       on.onRecord(record);
       const waited = early ?? [];
       early = null;
-      if (record.finished) on.onEnd(record.finished);
+      if (record.finished) end(record.finished);
       else waited.forEach(seen);
     } catch (e) {
       if (!live) return;
@@ -633,6 +649,14 @@ export function followJob(id: number, on: { onRecord: (job: JobRecord) => void; 
     if (live) void read();
   });
   onReconnected(() => live && void read()).then(keep);
+  // Now and then, should its last event be lost (I-193).
+  const asking = setInterval(() => {
+    if (early) return;
+    call<JobRecord>("jobs.get", { job: id })
+      .then((record) => live && !ended && record.finished && void read())
+      .catch(() => {});
+  }, ASK_AGAIN_MS);
+  keep(() => clearInterval(asking));
   return () => {
     live = false;
     stops.forEach((stop) => stop());

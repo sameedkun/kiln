@@ -12,7 +12,7 @@ use kiln_state::{ServiceRecord, StateStore};
 use serde_json::{Value, json};
 
 /// The setting holding them, as JSON by name.
-pub const KEY: &str = "services.external";
+pub const KEY: &str = kiln_services::ATTACHED_KEY;
 /// The version an attached server's record carries.
 pub const VERSION: &str = "external";
 const KINDS: &[&str] = &["mysql", "mariadb", "postgres", "redis", "mongodb"];
