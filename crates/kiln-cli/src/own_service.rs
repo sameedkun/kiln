@@ -263,6 +263,7 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
             "Kiln's {kind} was changed while you were asked: look at it again"
         ));
     }
+    crate::service::remember_pages(&kind)?;
     std::fs::create_dir_all(folder()?)
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     crate::config::write(&to, &text)?;

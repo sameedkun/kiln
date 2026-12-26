@@ -143,6 +143,21 @@ Check 'the page of a service of the user''s own (I-160): it takes no site''s nam
         SayHow 'postroom' '' "main = 26027`ninbox = 29127" | Out-Null
         Kiln service restart postroom | Out-Null
         if (Page 'postroom') { throw "a page it has no more: $(Page 'postroom')" }
+        # A proxy of the user's own under that name, to another port of it, is theirs.
+        Kiln proxy postroom http://127.0.0.1:26027 | Out-Null
+        Kiln service restart postroom | Out-Null
+        Kiln service port postroom main=26127 | Out-Null
+        if ((Page 'postroom') -notlike '*:26027*') { throw "the user's own proxy was touched: $(Page 'postroom')" }
+        Kiln unproxy postroom | Out-Null
+        # A restart of everything counts as its next start too, whatever is asked for by name.
+        SayHow 'postroom' "web = 'inbox'" "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service restart postroom | Out-Null
+        SayHow 'postroom' "web = 'mails'" "main = 26027`nmails = 29227" | Out-Null
+        Kiln services down | Out-Null
+        Kiln services up | Out-Null
+        if ((Page 'postroom') -notlike '*:29227*') { throw "its page after all were started: $(Page 'postroom')" }
+        SayHow 'postroom' '' "main = 26027`ninbox = 29127" | Out-Null
+        Kiln service restart postroom | Out-Null
         # And without a start in between, when it is removed.
         SayHow 'postroom' "web = 'inbox'" "main = 26027`ninbox = 29127" | Out-Null
         Kiln service restart postroom | Out-Null

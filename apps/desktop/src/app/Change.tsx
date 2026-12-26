@@ -103,8 +103,13 @@ export const oneSided = (changes: Preview[]): boolean => changes.length > 1 && c
 
 /** Breaks where a word ends, and inside one only when it has to; two spaces stay two. */
 const wraps = "whitespace-pre-wrap [overflow-wrap:anywhere]";
-/** What a value says, letter after letter: Hebrew or Arabic ones in it don't turn a path round. */
-const Exact = ({ children }: { children: string | null }) => (children === null ? "(none)" : <bdo dir="ltr">{children}</bdo>);
+/** Whether values are shown letter after letter, so that Hebrew or Arabic ones in a path don't turn it
+ * round: for a program somebody else may have written the file of. Elsewhere it would only be hard to read. */
+const ExactContext = createContext(false);
+const Exact = ({ children }: { children: string | null }) => {
+  const exact = useContext(ExactContext);
+  return children === null ? "(none)" : exact ? <bdo dir="ltr">{children}</bdo> : children;
+};
 
 function OneSided({ changes }: { changes: Preview[] }) {
   return (
@@ -411,12 +416,14 @@ export function ChangeProvider({ children }: { children: ReactNode }) {
             {n.text}
           </p>
         ))}
-        {!stopped && previews.map((p, i) => (
-          <div key={i} className="mt-3">
-            <p className="m-0 mb-2 font-medium text-text">{p.summary}</p>
-            {p.changes && oneSided(p.changes) ? <OneSided changes={p.changes} /> : p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
-          </div>
-        ))}
+        <ExactContext value={ask?.args[0] === "service" && ask.args[1] === "define"}>
+          {!stopped && previews.map((p, i) => (
+            <div key={i} className="mt-3">
+              <p className="m-0 mb-2 font-medium text-text">{p.summary}</p>
+              {p.changes && oneSided(p.changes) ? <OneSided changes={p.changes} /> : p.changes?.map((c, j) => <ChangeView key={j} c={c} />)}
+            </div>
+          ))}
+        </ExactContext>
         {question && !stopped && <p className="m-0 mt-3 text-text">{question}</p>}
       </Dialog>
       <Dialog

@@ -89,7 +89,7 @@ Kiln doesn't use a download whose checksum is another one.
 | `[dotenv]` | What `kiln env use` writes into a project's `.env` |
 | `[variables]` | Environment variables for the program |
 | `stop` | A command that ends it cleanly. It begins with `{program}` or a program's whole path. Without it, Kiln ends the program |
-| `web` | The name of the port that has a web page. Kiln serves it as `nats.test`, unless a site of yours has that name |
+| `web` | The name of the port that has a web page. Kiln serves it as `nats.test`, unless a site or a proxy of yours has that name |
 | `version`, `license` | For you to see. A download needs its version |
 
 In `args`, `[variables]` and `stop`, these are filled in. In `[dotenv]`, the first two:

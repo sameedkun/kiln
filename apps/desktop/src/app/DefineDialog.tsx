@@ -46,7 +46,8 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
   const set = (more: Partial<Draft>) => setTyped({ ...draft, ...more });
   const taken = of ? [] : [...(catalog.data?.kinds ?? []), ...(catalog.data?.wrong ?? [])].map((k) => k.kind);
   const wrong = wrongWith(draft, Boolean(was?.download), taken);
-  const shown = (field: string, why?: string) => (left[field] ? why : undefined);
+  // One that Kiln has may be wrong as it is: said at once, or the button would be off without a word.
+  const shown = (field: string, why?: string) => (left[field] || was ? why : undefined);
   const leave = (field: string) => () => setLeft((l) => ({ ...l, [field]: true }));
   const next = isRight(wrong) ? definitionOf(draft, was) : null;
   const same = was !== null && next !== null && toToml(next) === toToml(was);

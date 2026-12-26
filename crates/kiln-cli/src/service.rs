@@ -447,8 +447,6 @@ fn with_its_ports(
     }
     let name = record.name.clone();
     let fit = || -> Result<ServiceRecord, String> {
-        // Its page's address is one of the ports it has until now.
-        remember_page(&record)?;
         record
             .ports
             .retain(|role, _| roles.contains(&role.as_str()));
@@ -640,7 +638,9 @@ pub(crate) fn apply(store: &StateStore) -> Result<(), String> {
     } else {
         check_ports(store)?;
         let log_from = std::fs::metadata(supervisor.log_path()).map_or(0, |m| m.len());
+        let ran = given();
         supervisor.start(&pools).map_err(|e| e.to_string())?;
+        settle_pages(store, pools.pools.iter().filter(|p| !ran.pools.contains(p)));
         // A process on no port can't be seen listening: the supervisor's log says when one
         // started or stopped (ADR 0060 §2).
         let missing = wait_logged(
@@ -1770,9 +1770,6 @@ fn attach_uis(store: &StateStore, names: &[String]) {
     // A web UI an instance doesn't have yet (its first start failed before P4D-01).
     let proxies = crate::web::proxy_specs(store).unwrap_or_default();
     for name in names {
-        if let Err(e) = settle_page(name) {
-            say!("Note: {name}'s web page has its old address still: {e}");
-        }
         if let Ok(record) = record_of(store, name)
             && let Ok(provider) = provider_of(&record.kind)
             && provider.web_ui().is_some()
@@ -1901,11 +1898,7 @@ pub fn resume() -> Result<(), String> {
     let served = apply(&store);
     crate::site_app::resume()?;
     served?;
-    for name in &running {
-        if let Err(e) = settle_page(name) {
-            say!("Note: {name}'s web page has its old address still: {e}");
-        }
-    }
+
     if running.is_empty() {
         say!("No services should be running.");
     } else {
@@ -2256,40 +2249,72 @@ fn page_key(name: &str) -> String {
     format!("services.page.{name}")
 }
 
-/// The proxy Kiln made for `record`'s web page, and the site's name: the one called after its kind, if
-/// it leads to where Kiln put it or to a port the instance has.
+/// The name of the site Kiln serves an instance's page as: one the user defined is called after its
+/// kind, whether its file has a page now or not.
+fn page_site(record: &ServiceRecord) -> Option<String> {
+    let kilns = kiln_services::providers()
+        .iter()
+        .find(|p| p.kind() == record.kind);
+    match kilns {
+        Some(provider) => provider.web_ui().map(|(site, _)| site.to_owned()),
+        None => Some(record.kind.clone()),
+    }
+}
+
+/// The proxy Kiln made for `record`'s web page, and the site's name: only the one that leads to where
+/// Kiln put it. Any other, also one to another port of the instance, is the user's own. An instance
+/// from an older Kiln, which didn't keep that, has it where its page is.
 fn own_page(
     store: &StateStore,
     record: &ServiceRecord,
 ) -> Result<Option<(String, kiln_state::ProxyRecord)>, String> {
-    let at = |port: &u16| format!("http://127.0.0.1:{port}");
-    let kilns = kiln_services::providers()
-        .iter()
-        .find(|p| p.kind() == record.kind);
-    let (site, mut targets) = match kilns {
-        Some(provider) => match ui_target(*provider, &record.ports) {
-            Some((site, target)) => (site.to_owned(), vec![target]),
-            None => return Ok(None),
-        },
-        None => (
-            record.kind.clone(),
-            record.ports.values().map(at).collect::<Vec<_>>(),
-        ),
+    let Some(site) = page_site(record) else {
+        return Ok(None);
     };
-    targets.extend(
-        store
-            .setting(&page_key(&record.name))
-            .map_err(|e| e.to_string())?,
-    );
+    let kept = store
+        .setting(&page_key(&record.name))
+        .map_err(|e| e.to_string())?;
+    let Some(target) = kept.or_else(|| {
+        let provider = kiln_services::provider(&record.kind)?;
+        ui_target(provider, &record.ports).map(|(_, target)| target)
+    }) else {
+        return Ok(None);
+    };
     let host = crate::web::host_name(&site)?;
     let normal = |t: &str| kiln_web::ProxyTarget::parse(t).map(|t| t.to_string()).ok();
     let proxy = store.proxy(host.as_str()).map_err(|e| e.to_string())?;
     Ok(proxy
-        .filter(|p| {
-            let to = normal(&p.target);
-            to.is_some() && targets.iter().any(|t| normal(t) == to)
-        })
+        .filter(|p| normal(&p.target).is_some() && normal(&p.target) == normal(&target))
         .map(|p| (site, p)))
+}
+
+/// Somebody made or took away the proxy `host`: no instance's page is kept as being there. Kiln keeps
+/// it again after, where it was Kiln.
+pub(crate) fn forget_page(
+    store: &mut StateStore,
+    host: &kiln_core::HostName,
+) -> Result<(), String> {
+    for record in store.services().map_err(|e| e.to_string())? {
+        let here = page_site(&record)
+            .and_then(|site| crate::web::host_name(&site).ok())
+            .is_some_and(|h| h == *host);
+        if here {
+            store
+                .remove_setting(&page_key(&record.name))
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
+/// Keeps where the pages of `kind`'s instances are, before its file says something else.
+pub(crate) fn remember_pages(kind: &str) -> Result<(), String> {
+    let all = crate::web::open_store()?
+        .services()
+        .map_err(|e| e.to_string())?;
+    all.iter()
+        .filter(|record| record.kind == kind)
+        .try_for_each(remember_page)
 }
 
 /// Keeps where `record`'s own proxy leads, before its ports change.
@@ -2301,6 +2326,22 @@ fn remember_page(record: &ServiceRecord) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// The pages of those of `started` that the user defined: each was started as its file says now, for
+/// whatever reason, and may have its page on another port, or none.
+fn settle_pages<'a>(store: &StateStore, started: impl Iterator<Item = &'a PoolSpec>) {
+    for pool in started {
+        let own = record_of(store, &pool.id)
+            .and_then(|record| provider_of(&record.kind))
+            .is_ok_and(ServiceProvider::defined);
+        if own && let Err(e) = settle_page(&pool.id) {
+            say!(
+                "Note: {}'s web page has its old address still: {e}",
+                pool.id
+            );
+        }
+    }
 }
 
 /// Brings `name`'s own proxy to where its page is now, or takes it away when it has none any more.

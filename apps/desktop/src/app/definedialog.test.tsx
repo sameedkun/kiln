@@ -171,6 +171,13 @@ describe("a program of your own", () => {
     expect(screen.getByText(/It begins with \{program\}/)).toBeTruthy();
   });
 
+  it("says at once what is wrong with one that was kept, whatever part of it is changed", async () => {
+    const said = { ...nats, stop: ["nats", "stop"] };
+    answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(said), said, wrong: null, instances: [] });
+    shell(<DefineDialog of="nats" onClose={() => {}} />);
+    expect(await screen.findByText(/It begins with \{program\}/)).toBeTruthy();
+  });
+
   it("says that a service has to go before another version of a download can come", async () => {
     const pinned: Definition = { ...nats, version: "2.1", program: "nats/nats.exe", download: { url: "https://example.com/nats.zip", sha256: "ab".repeat(32), folder: null } };
     answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(pinned), said: pinned, wrong: null, instances: ["nats-2"] });
