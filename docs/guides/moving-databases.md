@@ -141,7 +141,7 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
 | The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
 | `Kiln can't tell that this is it` | A copy of that name was cut off once, and the database there may be another one. Copy under another name, or `kiln db drop` it if you don't need it |
-| `port …, where … was, is one of Kiln's own services now` | Kiln's server took the port of the old one while that was off. Give Kiln's another port with `kiln service port`, then start the old server |
+| `port …, where … was, is Kiln's own …'s now` | Kiln's server took the port of the old one while that was off. Give Kiln's another port with `kiln service port`, then start the old server |
 | `… are the same server under two names` | It is attached twice. Copy from another one |
 | `port … is …'s, not …'s, so Kiln leaves it alone` | Another program took the port of Kiln's server. Stop it, or move Kiln's with `kiln service port` |
 | `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

@@ -292,13 +292,22 @@ pub(crate) fn on_its_port(
     let name = &record.name;
     let kilns = crate::service::is_ours(&holder);
     if record.version == crate::external::VERSION {
-        return if kilns {
-            Err(format!(
-                "port {port}, where {name} was, is one of Kiln's own services now: give Kiln's another one with `kiln service port`, or start {name} on another port, then `kiln service detach {name}` and attach it again"
-            ))
+        // One of Kiln's services, not merely its program: that can be run by hand on data of its own.
+        let service = if kilns {
+            crate::web::open_store()?
+                .services()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .find(|s| s.enabled && s.ports.values().any(|&p| p == port))
         } else {
-            Ok(())
+            None
         };
+        return service.map_or(Ok(()), |s| {
+            Err(format!(
+                "port {port}, where {name} was, is Kiln's own {}'s now: give that another one with `kiln service port`, or start {name} on another port, then `kiln service detach {name}` and attach it again",
+                s.name
+            ))
+        });
     }
     // Its programs may be in a folder that is a link to another.
     let from_its_folder = || {
