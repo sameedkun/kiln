@@ -44,6 +44,7 @@ describe("the file the form writes", () => {
 describe("what is typed", () => {
   it("takes a command line apart as Windows does, and puts it together again", () => {
     expect(splitWords(String.raw`-a "b c" D:\x\y "D:\my files\\" "say \"hi\"" ""  x`)).toEqual(["-a", "b c", String.raw`D:\x\y`, "D:\\my files\\", 'say "hi"', "", "x"]);
+    expect(splitWords('"say ""hi""" ""')).toEqual(['say "hi"', ""]);
     expect(splitWords('one\n two\t"three')).toBeNull();
     expect(splitWords("one\n two")).toEqual(["one", "two"]);
     expect(splitWords("  ")).toEqual([]);
@@ -55,6 +56,7 @@ describe("what is typed", () => {
     expect(readPairs("A=1\nB C=2").wrong).toContain("B C=2");
     expect(readPairs("=2").wrong).toBeDefined();
     expect(readPairs("A=1\nA=2").wrong).toBe("A is there twice.");
+    expect(readPairs("toString=1\n__proto__=2")).toEqual({ pairs: Object.fromEntries([["toString", "1"], ["__proto__", "2"]]), wrong: undefined });
   });
 
   it("makes a short name of the name", () => {
@@ -79,6 +81,7 @@ describe("what is typed", () => {
     expect(fitsForm({ ...odd, stop: [] })).toBe(false);
     expect(hasComments('name = "x" # mine\n')).toBe(true);
     expect(hasComments("# mine\n")).toBe(true);
-    expect(hasComments('url = "http://x/#a"\n')).toBe(false);
+    expect(hasComments("port = 1#mine\n")).toBe(true);
+    expect(hasComments('url = "http://x/#a"\nb = "a \\" #b"\nc = \'C:\\ #\'\n')).toBe(false);
   });
 });

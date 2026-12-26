@@ -49,8 +49,12 @@ export function splitWords(text: string): string[] | null {
         i++;
       }
     } else if (c === '"') {
-      quoted = !quoted;
       word ??= "";
+      // Twice inside quotes, it is meant as one.
+      if (quoted && text[i + 1] === '"') {
+        word += '"';
+        i++;
+      } else quoted = !quoted;
     } else if (!quoted && /[ \t\r\n]/.test(c)) {
       if (word !== null) words.push(word);
       word = null;
@@ -70,16 +74,17 @@ export function joinWords(words: string[]): string {
 
 /** `KEY=value` lines, as in a `.env`; the value is what stands after the first `=`. */
 export function readPairs(text: string): { pairs: Record<string, string>; wrong?: string } {
-  const pairs: Record<string, string> = {};
+  const read = new Map<string, string>();
+  let wrong: string | undefined;
   for (const line of text.split("\n").map((l) => l.trim())) {
-    if (!line) continue;
+    if (!line || wrong) continue;
     const at = line.indexOf("=");
     const key = line.slice(0, at).trim();
-    if (at < 1 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) return { pairs, wrong: `"${line}" isn't KEY=value.` };
-    if (key in pairs) return { pairs, wrong: `${key} is there twice.` };
-    pairs[key] = line.slice(at + 1).trim();
+    if (at < 1 || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key)) wrong = `"${line}" isn't KEY=value.`;
+    else if (read.has(key)) wrong = `${key} is there twice.`;
+    else read.set(key, line.slice(at + 1).trim());
   }
-  return { pairs };
+  return { pairs: Object.fromEntries(read), wrong };
 }
 
 const pairsText = (pairs: Record<string, string>) =>
@@ -190,4 +195,4 @@ export function toToml(d: Definition): string {
 }
 
 /** Whether the file has words of its own beside the settings, which saving from the form loses. */
-export const hasComments = (text: string) => /(^|\s)#/m.test(text);
+export const hasComments = (text: string) => text.replace(/"(?:[^"\\\n]|\\.)*"|'[^'\n]*'/g, "").includes("#");

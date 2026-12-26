@@ -24,7 +24,7 @@ service.
 > Don't add one from somebody you don't trust.
 
 **To change it,** open **Add a service**, choose it, and press **Change how NATS runs…**. A service that runs has the
-same under **Tools** on its page. **Forget NATS…** is there too, once no service uses it.
+same under **Tools** on its page. **Forget NATS…** is there too, and works once no service uses it.
 
 ## In a file
 
@@ -109,6 +109,8 @@ Write `{{` for a brace that is meant as one.
 - **To change it,** edit your file and run `kiln service define` again, or change it in the app. A running one goes
   on as it is until you restart it. `kiln service definition nats` shows what Kiln has.
 - **The app writes the file anew,** without its comments.
+- **Its port stays** when you change the usual one in the file: `kiln service port nats main=4300` moves it.
+- **Another version** needs the service removed first. Its data stays on disk. Or define it under another name.
 - **To be rid of it:** `kiln service remove nats`, then `kiln service undefine nats`.
 - **Kiln takes no snapshots of it,** and doesn't look for its updates.
 - **A project can't bring one with it.** `kiln.toml` can't define a service, so a project you clone doesn't

@@ -13,7 +13,7 @@ purpose: it is the one command that lets Kiln run a program nobody at Kiln has l
 use it have the app open.
 
 Bringing it into the app makes the page a way to a new program. The page is a web view. So far it names things Kiln
-knows, and never hands over a file to read or a program to run.
+knows, and never hands over a program to run. The one file it names is a `.sql` dump to restore.
 
 ## Decision
 
@@ -67,7 +67,8 @@ An AI assistant can't define a service through `kiln mcp`.
 - The form's writer and Kiln's reader are kept in step by one file, `apps/desktop/src/app/definition.toml`: the page's
   tests write it, Kiln's read it.
 - `kiln service definition <name>` shows what Kiln keeps, in the terminal too.
-- Every preview in the app whose lines are all new, or all go, is a plain list now, without "before (none)".
+- Every preview in the app whose lines are all new, or all go, is a plain list now that says which, without
+  "before (none)".
 
 ## Alternatives considered
 

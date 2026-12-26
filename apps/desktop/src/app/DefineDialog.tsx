@@ -68,7 +68,9 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
   const fromFile = async () => {
     try {
       const file = await pickDefinition("Choose a service's .toml file");
-      if (file && (await keep(file.kind, file.kind, file.text, kept.data?.instances ?? [])) && !onKept) onClose();
+      // Changing one, the file is that one's, whatever a copy of it was called.
+      const kind = of ?? file?.kind;
+      if (file && kind && (await keep(kind, was?.name ?? kind, file.text, kept.data?.instances ?? [])) && !onKept) onClose();
     } catch (e) {
       toast({ message: message(e), error: true });
     }
@@ -159,7 +161,7 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
             <legend className="mb-1.5 p-0 text-[13px] font-medium">Ports it opens</legend>
             <div className="flex flex-col gap-2">
               {draft.ports.map((p, i) => {
-                const change = (to: Partial<typeof p>) => set({ ports: draft.ports.map((o, n) => (n === i ? { ...o, ...to } : o)), ...(to.role !== undefined && draft.web === p.role ? { web: to.role } : {}) });
+                const change = (to: Partial<typeof p>) => set({ ports: draft.ports.map((o, n) => (n === i ? { ...o, ...to } : o)), ...(to.role !== undefined && draft.web && draft.web === p.role ? { web: to.role } : {}) });
                 const why = shown(`port ${i}`, wrong.ports[i]);
                 return (
                   <div key={i}>
@@ -167,7 +169,7 @@ export function DefineDialog({ of, onKept, onClose }: { /** One that Kiln has; a
                       <Plain label={`Name of port ${i + 1}`} className="w-[120px]" placeholder="main" value={p.role} wrong={Boolean(why)} onChange={(role) => change({ role })} />
                       <Plain label={`Port ${i + 1}`} className="w-[92px]" placeholder="4222" value={p.port} wrong={Boolean(why)} onChange={(port) => change({ port })} onBlur={leave(`port ${i}`)} />
                       {draft.ports.length > 1 && <Button variant="quiet" aria-label={`Remove port ${i + 1}`} icon={<Dismiss16Regular />} onClick={() => set({ ports: draft.ports.filter((_, n) => n !== i), ...(draft.web === p.role ? { web: "" } : {}) })} />}
-                      {i === 0 && <span className="min-w-0 text-xs text-text-2">{draft.ports.length > 1 ? "The one apps connect to: {port}" : "The one it usually has. Taken? Then the next free one."}</span>}
+                      {i === 0 && <span className="min-w-0 text-xs text-text-2">{kept.data?.instances.length ? `${fewNames(kept.data.instances)} ${kept.data.instances.length === 1 ? "keeps" : "keep"} the port it has: its own page changes that.` : draft.ports.length > 1 ? "The one apps connect to: {port}" : "The one it usually has. Taken? Then the next free one."}</span>}
                       {i > 0 && p.role.trim() && <span className="min-w-0 truncate font-mono text-xs text-text-2">{`{port.${p.role.trim()}}`}</span>}
                     </div>
                     {why && (

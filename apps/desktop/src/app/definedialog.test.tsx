@@ -78,6 +78,8 @@ describe("a program of your own", () => {
     expect(screen.getByLabelText<HTMLInputElement>("Short name").value).toBe("nats");
     await userEvent.click(button("Show what it runs"));
     expect(await screen.findByText("D:\\Tools\\nats.exe --port {port}")).toBeTruthy();
+    // Lines that go look the same as lines that come: the list says which these are.
+    expect(screen.getByText("All of this is new:")).toBeTruthy();
     expect(screen.getByText("It runs as you, with all you may do.")).toBeTruthy();
     expect(staged).toEqual([toToml(nats)]);
     const args = ["service", "define", "--staged", "ab", "--kind", "nats"];
@@ -139,6 +141,31 @@ describe("a program of your own", () => {
     expect((await screen.findByRole("alert")).textContent).toContain("can't hold");
     expect(screen.queryByLabelText("Name")).toBeNull();
     expect(button("Show what it runs").disabled).toBe(true);
+  });
+
+  it("has no web page unless one was chosen, and it follows its port's name", async () => {
+    shell(<DefineDialog onClose={() => {}} />);
+    await type();
+    await userEvent.clear(screen.getByLabelText("Name of port 1"));
+    await userEvent.type(screen.getByLabelText("Name of port 1"), "client");
+    const page = screen.getByLabelText<HTMLSelectElement>("Web page");
+    expect(page.value).toBe("");
+    await userEvent.selectOptions(page, "client");
+    await userEvent.type(screen.getByLabelText("Name of port 1"), "s");
+    expect(page.value).toBe("clients");
+    await userEvent.click(button("Show what it runs"));
+    await screen.findByText("Keep this service?");
+    expect(staged[0]).toContain('web = "clients"');
+  });
+
+  it("changes the one that is open from a file, whatever the file is called", async () => {
+    answers["services.definition"] = ({ kind }) => ({ kind, path: "C:\\k\\nats.toml", text: toToml(nats), said: nats, wrong: null, instances: [] });
+    answers.pick_definition = () => ({ kind: "nats-copy", text: "name = \"NATS\"\n" });
+    shell(<DefineDialog of="nats" onClose={() => {}} />);
+    await screen.findByLabelText("Arguments");
+    await userEvent.click(button("Take it from a file…"));
+    await screen.findByText("Keep this service?");
+    expect(jobs[0].args.slice(-2)).toEqual(["--kind", "nats"]);
   });
 
   it("takes a file the user picked, under the file's own name", async () => {

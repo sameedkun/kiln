@@ -6,7 +6,7 @@
 
 use std::path::{Path, PathBuf};
 
-use kiln_services::defined::{Definition, LOCAL};
+use kiln_services::defined::Definition;
 
 /// A definition is some lines; a file of another kind isn't read into memory.
 const MOST: u64 = 64 * 1024;
@@ -26,15 +26,24 @@ fn kept(kind: &str) -> Result<PathBuf, String> {
     Ok(folder()?.join(format!("{kind}.toml")))
 }
 
-/// The instances of `kind`.
-fn instances(kind: &str) -> Result<Vec<String>, String> {
+/// The instances of `kind`, and the version each has.
+fn instances(kind: &str) -> Result<Vec<(String, String)>, String> {
     Ok(crate::web::open_store()?
         .services()
         .map_err(|e| e.to_string())?
         .into_iter()
         .filter(|s| s.kind == kind)
-        .map(|s| s.name)
+        .map(|s| (s.name, s.version))
         .collect())
+}
+
+/// What Kiln keeps for a kind, whatever it says; `None` only when there is no such file.
+fn now(file: &Path) -> Result<Option<String>, String> {
+    match std::fs::read(file) {
+        Ok(bytes) => Ok(Some(String::from_utf8_lossy(&bytes).into_owned())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("cannot read {}: {e}", file.display())),
+    }
 }
 
 /// Where a definition comes from.
@@ -126,23 +135,41 @@ fn show_change(summary: &str, before: &[(String, String)], mut said: Vec<(String
 }
 
 /// What to do with it, once it is kept.
-fn say_next(new: &Definition, there: Vec<String>) {
-    let kind = new.kind();
+fn say_next(kind: &str, there: &[(String, String)]) {
     if there.is_empty() {
         say!("`kiln service add {kind}` runs one.");
-    } else {
-        for name in there {
-            say!(
-                "{name} goes on as it is; `kiln service restart {name}` starts it as the file says now."
-            );
-        }
-        if new.version() != LOCAL {
-            say!(
-                "An instance stays on the version it was added with: `kiln service add {kind} --name …` runs {}.",
-                new.version()
-            );
-        }
     }
+    for (name, _) in there {
+        say!(
+            "{name} goes on as it is; `kiln service restart {name}` starts it as the file says now, on the ports it has."
+        );
+    }
+}
+
+/// Whether `there` can be started again with `new`: Kiln knows only the version the file has.
+fn fits(
+    new: &Definition,
+    before: Option<&Definition>,
+    there: &[(String, String)],
+) -> Result<(), String> {
+    if there.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&str> = there.iter().map(|(name, _)| name.as_str()).collect();
+    if let Some((name, has)) = there.iter().find(|(_, v)| v != new.version()) {
+        return Err(format!(
+            "{name} runs version {has}, and couldn't be started again with {}: remove it first (its data stays), or give this one another name",
+            new.version()
+        ));
+    }
+    if before.is_some_and(|before| new.clashes_with(before)) {
+        return Err(format!(
+            "{} runs version {} with another program: remove it first (its data stays), or give this one another name",
+            names.join(", "),
+            new.version()
+        ));
+    }
+    Ok(())
 }
 
 /// `kiln service define <file>`: keeps the definition, once the user has seen what it runs. `shown`:
@@ -166,7 +193,7 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
         ));
     }
     let to = kept(&kind)?;
-    let old = std::fs::read_to_string(&to).ok();
+    let old = now(&to)?;
     if old.as_deref() == Some(text.as_str()) {
         say!("Kiln has {kind} as this file says: `kiln service add {kind}` runs one.");
         used();
@@ -183,16 +210,7 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
         .as_deref()
         .and_then(|old| Definition::read(&kind, old).ok());
     let there = instances(&kind)?;
-    if let Some(before) = &before
-        && new.clashes_with(before)
-        && !there.is_empty()
-    {
-        return Err(format!(
-            "{} runs version {} with another program: give this one another `version`",
-            there.join(", "),
-            new.version()
-        ));
-    }
+    fits(&new, before.as_ref(), &there)?;
     let before = before.map(|d| d.describe()).unwrap_or_default();
     let what_for = match (&old, before.is_empty()) {
         (None, _) => "a service of your own",
@@ -221,7 +239,7 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
         return Ok(());
     }
     // Something else may have changed it while the question was open.
-    if std::fs::read_to_string(&to).ok() != old {
+    if now(&to)? != old {
         return Err(format!(
             "Kiln's {kind} was changed while you were asked: look at it again"
         ));
@@ -231,15 +249,19 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
     used();
     say!("Kept as {}.", to.display());
-    say_next(&new, there);
+    say_next(&kind, &there);
     Ok(())
 }
 
 /// The file Kiln keeps for `kind`.
 fn found(kind: &str) -> Result<PathBuf, String> {
-    // Only a name, as it becomes a file's.
-    if kind.is_empty() || !kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
-        return Err(format!("{kind:?} isn't a service's name"));
+    // Only a name, as it becomes a file's; and in small letters, as Windows finds the file by any,
+    // and what runs of it is known by its own.
+    let plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+    if kind.is_empty() || !kind.chars().all(plain) {
+        return Err(format!(
+            "{kind:?} isn't a service's name: small letters, digits and '-'"
+        ));
     }
     let file = kept(kind)?;
     if file.is_file() {
@@ -257,7 +279,7 @@ pub fn show(kind: &str) -> Result<(), String> {
     if std::fs::metadata(&file).map_err(cannot)?.len() > MOST {
         return Err(format!("{} is too big for a definition", file.display()));
     }
-    let text = std::fs::read_to_string(&file).map_err(cannot)?;
+    let text = now(&file)?.unwrap_or_default();
     if !crate::out::json() {
         say!("# {}", file.display());
         say!("{}", text.trim_end());
@@ -270,7 +292,7 @@ pub fn show(kind: &str) -> Result<(), String> {
         "text": text,
         "said": read.as_ref().ok().map(Definition::said),
         "wrong": read.as_ref().err(),
-        "instances": instances(kind)?,
+        "instances": instances(kind)?.into_iter().map(|(name, _)| name).collect::<Vec<_>>(),
     }));
     Ok(())
 }
@@ -282,7 +304,11 @@ pub fn undefine(kind: &str, yes: bool) -> Result<(), String> {
     if !there.is_empty() {
         return Err(format!(
             "{} still uses it: `kiln service remove` first",
-            there.join(", ")
+            there
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
     // What it said, as it can't be brought back: a file that can't be read has only its place.
@@ -314,4 +340,47 @@ pub fn undefine(kind: &str, yes: bool) -> Result<(), String> {
     std::fs::remove_file(&file).map_err(|e| format!("cannot delete {}: {e}", file.display()))?;
     say!("Forgot {kind}. The program itself, if it was on this PC, is as it was.");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn a(version: &str, args: &str) -> Definition {
+        let program = if cfg!(windows) { r"C:\x.exe" } else { "/x" };
+        let text = format!(
+            "name = \"X\"\nversion = \"{version}\"\nprogram = '{program}'\nargs = [{args}]\n[ports]\nmain = 4222\n"
+        );
+        Definition::read("x", &text).unwrap()
+    }
+
+    #[test]
+    fn one_that_runs_is_never_left_without_its_version() {
+        let there = [("x-1".to_owned(), "1".to_owned())];
+        let was = a("1", "");
+        assert_eq!(fits(&a("1", "'-v'"), Some(&was), &there), Ok(()));
+        assert_eq!(fits(&a("2", ""), Some(&was), &[]), Ok(()));
+        // Also when what was there can't be read any more.
+        for before in [Some(&was), None] {
+            let why = fits(&a("2", ""), before, &there).unwrap_err();
+            assert!(why.contains("x-1 runs version 1"), "{why}");
+        }
+    }
+
+    #[test]
+    fn a_kind_is_only_its_own_name() {
+        // Windows would find x.toml by each of these.
+        for name in ["X", "x.toml", "x ", "../x", "x\\y", ""] {
+            assert!(found(name).unwrap_err().contains("small letters"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_that_isnt_text_is_there_all_the_same() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("x.toml");
+        assert_eq!(now(&file), Ok(None));
+        std::fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(now(&file).unwrap().is_some());
+    }
 }

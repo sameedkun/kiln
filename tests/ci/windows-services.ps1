@@ -90,8 +90,15 @@ MAIL_PORT = "{port}"
         if ($row -match 'not running') { throw "it stopped another: $row" }
         [IO.File]::WriteAllText("$env:APPDATA\Kiln\services\postbox.toml", $text)
         Expect 'Running: postbox' (Kiln service start postbox)
-        $out = & $Kiln service undefine postbox --yes 2>&1 | Out-String
-        if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        # In capitals too, by which Windows finds the same file (I-155).
+        foreach ($name in 'postbox', 'POSTBOX') {
+            $out = & $Kiln service undefine $name --yes 2>&1 | Out-String
+            if ($LASTEXITCODE -eq 0) { throw "forgotten while one is there: $out" }
+        }
+        # Another version would leave the one that runs without its program (I-155).
+        [IO.File]::WriteAllText($file, "version = `"2`"`n$text")
+        $out = & $Kiln service define $file --yes 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0 -or $out -notmatch 'runs version local') { throw "changed under a running one: $out" }
         $global:LASTEXITCODE = 0
     } finally {
         # Left behind, it would fail the checks that count services.

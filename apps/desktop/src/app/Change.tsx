@@ -101,19 +101,23 @@ export function listChange(c: Preview): { added: string[]; removed: string[]; mo
 /** Whether all of it is new, or all of it goes: one value for each, and nothing to compare. */
 export const oneSided = (changes: Preview[]): boolean => changes.length > 1 && changes.every((c) => listOf(c) === null) && (changes.every((c) => c.before === null && c.after !== null) || changes.every((c) => c.after === null && c.before !== null));
 
-/** Breaks where a word ends, and inside one only when it has to. */
-const wraps = "[overflow-wrap:anywhere]";
+/** Breaks where a word ends, and inside one only when it has to; two spaces stay two. */
+const wraps = "whitespace-pre-wrap [overflow-wrap:anywhere]";
 
 function OneSided({ changes }: { changes: Preview[] }) {
   return (
-    <dl className="m-0 grid grid-cols-[minmax(90px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2 rounded-lg border border-line p-3 text-xs">
-      {changes.map((c) => (
-        <Fragment key={c.target}>
-          <dt className={`text-text-2 ${wraps}`}>{c.target}</dt>
-          <dd className={`m-0 font-mono text-text ${wraps}`}>{c.after ?? c.before}</dd>
-        </Fragment>
-      ))}
-    </dl>
+    <div className="rounded-lg border border-line p-3 text-xs">
+      {/* The same list for both, so it says which. */}
+      <p className="m-0 mb-2 text-text-3">{changes[0].before === null ? "All of this is new:" : "All of this goes away:"}</p>
+      <dl className="m-0 grid grid-cols-[minmax(90px,max-content)_minmax(0,1fr)] gap-x-4 gap-y-2">
+        {changes.map((c, i) => (
+          <Fragment key={i}>
+            <dt className={`text-text-2 ${wraps}`}>{c.target}</dt>
+            <dd className={`m-0 font-mono text-text ${wraps}`}>{c.after ?? c.before}</dd>
+          </Fragment>
+        ))}
+      </dl>
+    </div>
   );
 }
 

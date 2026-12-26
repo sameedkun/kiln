@@ -1427,7 +1427,9 @@ fn own_kind(params: &Value) -> Result<&str, RpcError> {
         .ok_or_else(|| RpcError::kiln("params.kind is missing"))?;
     let plain = !kind.is_empty()
         && !kind.starts_with('-')
-        && kind.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+        && kind
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
     if plain {
         Ok(kind)
     } else {

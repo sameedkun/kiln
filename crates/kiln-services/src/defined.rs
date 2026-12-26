@@ -91,7 +91,8 @@ fn is_odd(c: char) -> bool {
         || matches!(c,
             '\u{ad}' | '\u{61c}' | '\u{115f}' | '\u{1160}' | '\u{180b}'..='\u{180f}'
             | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}'
-            | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}' | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}' | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e0fff}')
 }
 
@@ -185,7 +186,7 @@ impl Definition {
             let line = line.map_or_else(String::new, |n| format!("line {n}: "));
             format!("{line}{}", e.message().trim_end().replace('\n', " "))
         })?;
-        if file.name.trim().is_empty() || file.name.len() > 40 {
+        if file.name.trim().is_empty() || file.name.chars().count() > 40 {
             return Err("`name` is what the service is called, in up to 40 letters".into());
         }
         // It stands in the question itself.
@@ -695,7 +696,13 @@ fn load(folder: &Path, kind: &str) -> Option<Result<&'static dyn ServiceProvider
     if !is_name(kind) {
         return None;
     }
-    let text = fs::read_to_string(folder.join(format!("{kind}.toml"))).ok()?;
+    let text = match fs::read_to_string(folder.join(format!("{kind}.toml"))) {
+        Ok(text) => text,
+        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
+            return Some(Err("it isn't text in UTF-8".into()));
+        }
+        Err(_) => return None,
+    };
     let mut known = KNOWN.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some((from, provider)) = known.get(kind)
         && *from == text
@@ -944,9 +951,12 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
             "{said:?}"
         );
         // A letter that can't be seen isn't left out, and none is in the name.
-        let text = nats().replace("--store_dir", "--store\u{a0}dir\u{e0041}");
+        let text = nats().replace("--store_dir", "--store\u{a0}dir\u{e0041}\u{2800}");
         let said = Definition::read("nats", &text).unwrap().describe();
-        assert!(said[0].1.contains(r"--store\u{a0}dir\u{e0041}"), "{said:?}");
+        assert!(
+            said[0].1.contains(r"--store\u{a0}dir\u{e0041}\u{2800}"),
+            "{said:?}"
+        );
         let text = nats().replace("name = \"NATS\"", "name = \"NA\\u001b[2KTS\"");
         assert!(Definition::read("nats", &text).is_err());
         // Nor does a reason carry one to the terminal.
@@ -961,13 +971,18 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
     #[test]
     fn what_the_apps_form_writes_is_read_as_it_was_typed() {
         let text = include_str!("../../../apps/desktop/src/app/definition.toml");
-        let read = Definition::read("odd-words", text).unwrap();
+        // Elsewhere that path isn't a whole one.
+        let written = r"C:\Program Files\Odd\new\tool.exe";
+        assert!(text.contains(written));
+        let program = if cfg!(windows) { written } else { "/opt/odd" };
+        let text = text.replace(written, program);
+        let read = Definition::read("odd-words", &text).unwrap();
         assert_eq!(
             serde_json::to_value(read.said()).unwrap(),
             serde_json::json!({
                 "name": "Odd \"words\"",
                 "version": null,
-                "program": r"C:\Program Files\Odd\new\tool.exe",
+                "program": program,
                 "args": ["--port", "{port}", "a b", "", r"C:\x\", "say \"hi\"", "{{as it is}}", "tab\there", "é \u{1f600}", "\u{7f}"],
                 "ports": [["main", 4222], ["http", 8222]],
                 "dotenv": { "ODD_URL": "x://127.0.0.1:{port}/?a=b#c" },
@@ -1008,5 +1023,7 @@ NATS_URL = "nats://127.0.0.1:{{port}}"
         fs::write(&file, "name = 1").unwrap();
         assert!(load(dir.path(), "mine").unwrap().is_err());
         assert!(load(dir.path(), "../mine").is_none());
+        fs::write(&file, [0xff, 0xfe]).unwrap();
+        assert!(load(dir.path(), "mine").unwrap().is_err());
     }
 }
