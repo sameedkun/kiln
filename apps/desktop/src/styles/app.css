@@ -48,6 +48,11 @@
     -webkit-font-smoothing: antialiased;
     font-feature-settings: "cv11", "ss01";
   }
+  /* Thin, on no track of its own: the browser's is a white strip on a dialog's glass. */
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--text-3) transparent;
+  }
   button {
     cursor: default;
   }

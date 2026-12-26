@@ -6,6 +6,7 @@ import { call, message } from "./api";
 import { useChanges } from "./Change";
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { stampTime } from "./words";
 
 /** Unsaved edits by target, for the session: a save the check refuses can be fixed and tried again. */
 const drafts = new Map<string, string>();
@@ -19,10 +20,9 @@ export interface ConfigShow {
   backups: string[];
 }
 
-/** A backup's name as a time: `20261115-093000.bak` → `2026-11-15 09:30:00 UTC`. */
+/** A backup's name as a time: `20261115-093000.bak` → the time then, on this PC's clock. */
 export function backupTime(name: string): string {
-  const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})/.exec(name);
-  return m ? `${m[1]}-${m[2]}-${m[3]} ${m[4]}:${m[5]}:${m[6]} UTC` : name;
+  return stampTime(name) ?? name;
 }
 
 // A config file edited whole (ADR 0089 §5): php.ini, a site's .env, a service's settings.

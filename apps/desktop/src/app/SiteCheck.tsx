@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Button } from "../components/Button";
+import { Hint } from "../components/Hint";
 import { Row, Section } from "../components/Rows";
 import { Status } from "../components/Status";
 import { Switch } from "../components/Switch";
@@ -10,6 +11,7 @@ import { byArea, fixWay, statusOf, statusWord, worstFirst } from "./HistoryDocto
 export { fixWay, worstFirst };
 import { useRead } from "./hooks";
 import { ReadState } from "./ReadState";
+import { sentence } from "./words";
 
 const areaTitles: Record<string, string> = {
   project: "Project",
@@ -62,12 +64,8 @@ export function SiteCheck({ site }: { site: Site }) {
             <Row key={`${area}-${i}`} columns="110px 1fr auto">
               <Status state={statusOf[f.status]} label={statusWord[f.status]} />
               <span>
-                <span className="whitespace-pre-line text-[13px]">{f.message}</span>
-                {f.fix && (
-                  <span className="mt-1 block text-xs text-text-2">
-                    Fix: <code className="font-mono text-xs text-text">{f.fix}</code>
-                  </span>
-                )}
+                <span className="whitespace-pre-line text-[13px]">{sentence(f.message)}</span>
+                {f.fix && <Hint fix={f.fix} />}
               </span>
               {f.run && f.status !== "ok" ? (
                 <Button size="sm" onClick={() => fix(f)}>

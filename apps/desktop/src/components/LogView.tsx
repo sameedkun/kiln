@@ -34,7 +34,7 @@ export function LogView({ lines, label, follow = false, tall = false, onPath }: 
   const atEnd = useRef(true);
   const times = lines.some((l) => l.time);
   const levels = lines.some((l) => l.level === "warn" || l.level === "error");
-  const columns = [times && "64px", levels && "52px", "1fr"].filter(Boolean).join(" ");
+  const columns = [times && "64px", levels && "52px", "minmax(0,1fr)"].filter(Boolean).join(" ");
   useLayoutEffect(() => {
     const el = box.current;
     if (el && follow && atEnd.current) el.scrollTop = el.scrollHeight;
@@ -58,7 +58,7 @@ export function LogView({ lines, label, follow = false, tall = false, onPath }: 
         <div key={i} className="grid px-3 hover:bg-hover" style={{ gridTemplateColumns: columns }}>
           {times && <span className="figures text-text-3">{l.time}</span>}
           {levels && <span className={level[l.level]}>{l.level === "warn" || l.level === "error" ? l.level.toUpperCase() : ""}</span>}
-          <span className="whitespace-pre-wrap break-words">
+          <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">
             {onPath
               ? linkPaths(l.text).map((piece, j) =>
                   "path" in piece ? (

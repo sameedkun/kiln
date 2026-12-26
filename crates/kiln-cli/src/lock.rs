@@ -100,6 +100,17 @@ fn set_up_in(dir: &std::path::Path, project: &std::path::Path) -> Result<File, S
 mod tests {
     use super::*;
 
+    /// Whether it comes true within two seconds. On Linux a program another test starts holds a copy
+    /// of the lock until it runs, so a lock just let go can be held for a moment more.
+    fn soon(is: impl Fn() -> bool) -> bool {
+        (0..100).any(|_| {
+            is() || {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+                false
+            }
+        })
+    }
+
     #[test]
     fn a_folder_is_set_up_by_one_at_a_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -109,7 +120,7 @@ mod tests {
         assert!(again.contains("another kiln command"), "{again}");
         assert!(set_up_in(dir.path(), path("D:/Code/blog")).is_ok());
         drop(first);
-        assert!(set_up_in(dir.path(), path("D:/Code/shop")).is_ok());
+        assert!(soon(|| set_up_in(dir.path(), path("D:/Code/shop")).is_ok()));
     }
 
     #[test]
@@ -129,7 +140,7 @@ mod tests {
         let had = held().take();
         assert!(had.is_some());
         drop(had);
-        assert!(free(), "gone with the file");
+        assert!(soon(free), "gone with the file");
         // Without it, nothing is taken.
         assert_eq!(without_lock(|| 7), Ok(7));
         assert!(held().is_none());

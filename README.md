@@ -51,6 +51,8 @@ you just cloned, `kiln init --db mysql` does the installs, `.env`, database and 
 
 ## Guides
 
+Also online, with search: <https://sameedkun.github.io/kiln/>.
+
 | Start | |
 |---|---|
 | [What Kiln is](docs/guides/introduction.md) | What it does, what it's made of, and what it isn't |

@@ -148,7 +148,7 @@ describe("Logs", () => {
     const log = await screen.findByRole("log", { name: "queue-shop log" });
     expect(await screen.findByText("Waiting for jobs")).toBeTruthy();
     // Text only: no time and no level column, as nothing fills them.
-    expect((log.firstElementChild as HTMLElement).style.gridTemplateColumns).toBe("1fr");
+    expect((log.firstElementChild as HTMLElement).style.gridTemplateColumns).toBe("minmax(0px, 1fr)");
     expect(screen.getByRole("navigation", { name: "Logs" }).textContent).toContain("Dev processes");
     expect(screen.getByText("Older lines are in queue-shop.log.1.")).toBeTruthy();
     await userEvent.click(screen.getByRole("button", { name: "Open the folder" }));
