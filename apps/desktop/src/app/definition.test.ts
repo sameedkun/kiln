@@ -70,6 +70,8 @@ describe("what is typed", () => {
     expect(wrongWith({ ...draft, program: "x/nats.exe" }, true).program).toBeUndefined();
     expect(wrongWith(draft, false, ["nats"]).kind).toContain("already");
     expect(wrongWith({ ...draft, args: '"open' }, false).args).toBeDefined();
+    for (const stop of ["", "{program} --signal quit", "C:\\nats\\stop.exe", '"C:\\my tools\\stop.exe" now']) expect(wrongWith({ ...draft, stop }, false).stop).toBeUndefined();
+    for (const stop of ["nats-server --stop", "stop.cmd", '"open', '""']) expect(wrongWith({ ...draft, stop }, false).stop).toBeDefined();
     for (const port of ["80", "", "x", "70000"]) expect(isRight(wrongWith({ ...draft, ports: [{ role: "main", port }] }, false))).toBe(false);
     expect(wrongWith({ ...draft, ports: [{ role: "main", port: "4222" }, { role: "main", port: "4223" }] }, false).ports[1]).toContain("twice");
   });

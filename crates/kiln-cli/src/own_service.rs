@@ -169,6 +169,18 @@ fn fits(
             new.version()
         ));
     }
+    // Nothing to compare it with: what is there under that version has to be it.
+    if before.is_none() && new.is_download() {
+        for (name, version) in there {
+            let store = crate::web::open_store()?;
+            let dirs = crate::service::dirs_at(&crate::service::record_of(&store, name)?, version)?;
+            if !new.installed(&dirs.bin) {
+                return Err(format!(
+                    "{name} may run version {version} of another program, as Kiln can't read what it was defined with: remove it first (its data stays), or give this one another name"
+                ));
+            }
+        }
+    }
     Ok(())
 }
 
@@ -211,7 +223,9 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
         .and_then(|old| Definition::read(&kind, old).ok());
     let there = instances(&kind)?;
     fits(&new, before.as_ref(), &there)?;
-    let before = before.map(|d| d.describe()).unwrap_or_default();
+    new.check_stop()?;
+    let tld = crate::web::current_tld()?.to_string();
+    let before = before.map(|d| d.describe(&tld)).unwrap_or_default();
     let what_for = match (&old, before.is_empty()) {
         (None, _) => "a service of your own",
         (Some(_), true) => "in place of a file that can't be read",
@@ -220,8 +234,13 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
     show_change(
         &format!("{} ({kind}), {what_for}", new.name()),
         &before,
-        new.describe(),
+        new.describe(&tld),
     );
+    if new.has_page()
+        && let Some(taken) = crate::service::page_taken(&kind)?
+    {
+        say!("{taken}, so its page gets no name: `kiln proxy` gives it another.");
+    }
     if let Some(program) = new.missing() {
         say!("There is no {program} now: it can't be added before there is.");
     }
@@ -244,9 +263,10 @@ pub fn define(from: From, yes: bool, shown: Option<&str>) -> Result<(), String> 
             "Kiln's {kind} was changed while you were asked: look at it again"
         ));
     }
+    crate::service::remember_pages(&kind)?;
     std::fs::create_dir_all(folder()?)
-        .and_then(|()| std::fs::write(&to, &text))
         .map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    crate::config::write(&to, &text)?;
     used();
     say!("Kept as {}.", to.display());
     say_next(&kind, &there);
@@ -311,10 +331,11 @@ pub fn undefine(kind: &str, yes: bool) -> Result<(), String> {
                 .join(", ")
         ));
     }
+    let tld = crate::web::current_tld()?.to_string();
     // What it said, as it can't be brought back: a file that can't be read has only its place.
     let said = std::fs::read_to_string(&file)
         .ok()
-        .and_then(|text| Some(Definition::read(kind, &text).ok()?.describe()))
+        .and_then(|text| Some(Definition::read(kind, &text).ok()?.describe(&tld)))
         .unwrap_or_else(|| vec![(file.display().to_string(), "its file".into())]);
     if crate::out::json() {
         crate::out::preview(&kiln_ops::Preview {
