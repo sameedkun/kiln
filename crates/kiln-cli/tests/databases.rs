@@ -370,7 +370,12 @@ fn a_copy_can_be_stopped_at_any_step_and_leaves_nothing_half_made() {
             .unwrap()
             .map(|f| f.unwrap().file_name())
             .collect();
-        assert_eq!(left.len(), usize::from(whole || used), "{step}: {left:?}");
+        // The dump of the one that wasn't compared stays, from that step on; the last leaves its note.
+        assert_eq!(
+            left.len(),
+            usize::from(whole) + 2 * usize::from(used),
+            "{step}: {left:?}"
+        );
         server.kilns_sql("DROP DATABASE a_small; DROP DATABASE IF EXISTS big;");
         assert_eq!(server.sql("SELECT COUNT(*) FROM big.t"), "128");
     }
