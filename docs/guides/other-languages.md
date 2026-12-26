@@ -45,6 +45,39 @@ A project in a parked folder is a site already: leave out `kiln link`. Nothing r
 
 Python is the project's `.venv` when it has one, or `uv run` in a project with a `uv.lock`.
 
+## Several apps in one repository
+
+```powershell
+cd D:\Code\market
+kiln link --apps --secure
+```
+
+```text
+2 apps in D:\Code\market:
+  api.market.test    laravel    apps/api
+  web.market.test    next       apps/web
+Link them? [y/N]
+```
+
+Each is a site of its own from then on: `kiln init apps/api` sets the Laravel project up, `kiln app start
+web.market` starts the Next app. In the app: **Add a site**, **Link a repository's apps…**.
+
+- **Kiln looks** in the root's folders, in `apps` and `services`, and at the members of npm, pnpm, Cargo and Go
+  workspaces. `kiln link --apps apps/web` takes only that one.
+- **Each app keeps a `kiln.toml` of its own,** with its PHP, its services and its command. `[site] name` in it
+  gives it another name.
+- **They can share a login.** A cookie for `.market.test` reaches both. For Laravel's Sanctum, set
+  `SESSION_DOMAIN=.market.test` and `SANCTUM_STATEFUL_DOMAINS=web.market.test` in the API's `.env`.
+- **A Vite front end** (React, Vue, Svelte) has a page Kiln would serve as a file. To run its development server,
+  with changes shown as you save, write in its `kiln.toml`:
+
+  ```toml
+  [app]
+  command = "npm run dev -- --host 127.0.0.1 --port {port}"
+  ```
+
+  Leave out the `--` in the middle with pnpm.
+
 ## Your own command
 
 Write it in the project's `kiln.toml`. It comes before anything Kiln finds, in any project:

@@ -20,7 +20,7 @@ Windows itself.
 | A project file | part: no workers or document root | `kiln-sites/src/manifest.rs` | yes | yes |
 | A cloned project set up | yes | `init.rs` | yes | yes |
 | Brought over from Herd | yes, in the app and the terminal, and taken back | `kiln-coexist/src/herd.rs`, `herd_plan.rs`, `migrate_sites.rs`, `MigrateSites.tsx` | ? | |
-| Several apps in a repository | no | | ? | ? |
+| Several apps in a repository | yes: each a site, linked in one go | `link_apps.rs`, `kiln-sites/src/repository.rs` | ? | ? |
 | **Services** | | | | |
 | Databases, search, mail, storage | yes: 13 | `kiln-services` | about 40 | 9, in Pro |
 | Valkey, RabbitMQ, Memcached, Typesense and others | no | | yes | some |
