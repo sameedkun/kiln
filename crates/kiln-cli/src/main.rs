@@ -33,6 +33,7 @@ mod history;
 mod init;
 mod kept;
 mod link_apps;
+mod loading;
 mod lock;
 mod logs;
 mod mcp;

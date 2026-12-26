@@ -11,6 +11,7 @@
 | The real binary on other real servers | Redis 8.8 into 8.10 and MongoDB, copied and compared; PostgreSQL run with DBngin's programs | `redis.rs`, `mongodb.rs` in the Scenario; `other_tools.rs` by hand |
 | Containers | Copies out of real MySQL, MariaDB, PostgreSQL, Redis and MongoDB containers, by name | `containers.rs`, on Linux in `ci.yml` |
 | A service moved to a newer patch and back | Real servers with data: the version, the data, the port, asked first, stopped stays stopped; a patch that doesn't start | `service_update.rs`: Redis and MariaDB in the Scenario, MySQL and PostgreSQL by hand (1.3 GB of downloads) |
+| Two changes to one database, and one that is cut off | On a real MySQL that Kiln runs: snapshots and dumps during a rollback, two rollbacks, a shutdown, a `kiln` that is ended, a snapshot that is ended | `database_changes.rs`, in the Scenario |
 | Older states | Every format from 1 to 9 with data in every table; several programs that find an old one at once | `crates/kiln-state/src/schema.rs` |
 | Scenario | Real services end to end, crash and reboot, both ways to uninstall, the PC the same after | `tests/ci/windows-services.ps1`, on pull requests that touch what it tests |
 | Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused; the first public Kiln with sites, a service and a changed `.env`, this one over it, back, and forward again | `tests/ci/windows-installer.ps1`, same |
@@ -37,10 +38,6 @@ After 0.1.8, 2026-12-26, on Windows: 850 passed, 0 failed, 46 ignored (they need
 
 ## Not covered, most important first
 
-1. A snapshot or dump while the same database is being loaded. Tried on 2026-12-26 for the first time, and it is a
-   fault: it can keep a part of the database and say it worked. The fix comes with its test.
-2. A shutdown, or a `kiln` that is ended, during a rollback.
-3. A database of several gigabytes.
-4. Copying from Herd's own database servers and from XAMPP's. Herd's come with Herd Pro, which isn't at hand. DBngin's
+1. Copying from Herd's own database servers and from XAMPP's. Herd's come with Herd Pro, which isn't at hand. DBngin's
    MySQL, PostgreSQL and Redis were tried by hand, with their programs on data of the test's own.
-5. Containers with Docker Desktop on Windows: CI's Windows machines run no Linux containers.
+2. Containers with Docker Desktop on Windows: CI's Windows machines run no Linux containers.

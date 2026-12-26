@@ -531,8 +531,18 @@ pub fn make_on_server(
                 crate::uninstall::mb(facts.bytes),
                 owned.name
             ));
+            let from = crate::loading::to_read(&main.on, Some(&main.name))?;
+            crate::loading::whole(&main.on, &main.name)?;
+            let filling = crate::loading::begin(
+                &owned.on,
+                &owned.name,
+                &format!("the copy of {}", main.name),
+                None,
+            )?;
             crate::dump::copy_within(&server, &main.name, &owned.name, scratch)
                 .map_err(|e| format!("cannot copy {}: {e}", main.name))?;
+            filling.done();
+            drop(from);
             if let Some(rounds) = crate::dump::rounds(&server, &main.name) {
                 say!("Note: {}. The copy is made of one.", rounds.text);
             }
@@ -610,6 +620,7 @@ pub fn drop_on_server(database: &Database) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot delete {database}: {e}"))?;
     crate::migrate::forget(&database.on, &database.name);
+    crate::loading::forget(&database.on, &database.name);
     forget(&database.on, Some(&database.name))
 }
 

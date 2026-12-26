@@ -400,6 +400,8 @@ pub fn shutdown() -> Result<(), String> {
 
 /// Stops what Kiln runs: the daemon first, so it doesn't restart what is stopped next.
 fn stop_everything() -> Result<(), String> {
+    // An installer comes this way too: a rollback cut off is a database that has lost a part.
+    crate::loading::wait_for_all();
     // The app first: it would start the daemon again (ADR 0054 §2).
     if let Some(pid) = crate::app::stop_quietly()? {
         say!("Stopped Kiln's app (PID {pid}).");

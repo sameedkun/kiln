@@ -2356,6 +2356,9 @@ Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
     $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
     Run-Built 'databases'
 }
+Check 'tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs' {
+    Run-Built 'database_changes'
+}
 Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers' {
     $env:KILN_TEST_REDIS = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.10.*").FullName
     $env:KILN_TEST_REDIS_SOURCE = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.8.*").FullName

@@ -234,7 +234,7 @@ function ServiceDatabasesTab({
   onDump: (db: string) => void;
 }) {
   const list = useRead<ServiceDatabases>(running ? "services.databases" : null, { name: i.name });
-  const { run } = useChanges();
+  const { ask, run } = useChanges();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const valid = name ? databaseName(name) : null;
@@ -267,6 +267,40 @@ function ServiceDatabasesTab({
           }
         />
       </form>
+      {list.data?.databases.map(({ name: db, left }) => {
+        if (!left) return null;
+        const before = left.before;
+        return (
+          <Notice
+            key={db}
+            tone="attention"
+            title={`${db} may be only partly there`}
+            actions={
+              before && (
+                <>
+                  <Button onClick={() => run(["db", "keep", i.name, before], `Kept the snapshot of ${db} from before.`)}>It's right as it is</Button>
+                  <Button
+                    variant="ink"
+                    onClick={() =>
+                      ask(
+                        `Put ${db} back?`,
+                        `Everything in ${db} on ${i.name} is replaced by what it held before the load that was cut off. Kiln keeps a snapshot of it as it is now first.`,
+                        "Put it back",
+                        ["db", "rollback", i.name, before],
+                        `${db} is back as it was before.`,
+                      )
+                    }
+                  >
+                    Put it back…
+                  </Button>
+                </>
+              )
+            }
+          >
+            {before ? "Loading it was cut off. Kiln has a snapshot of what it held before." : "Loading it was cut off. Load it again, or delete it."}
+          </Notice>
+        );
+      })}
       <Section
         title="Databases"
         meta={list.data ? `${list.data.databases.length} · ${size(total)}` : undefined}

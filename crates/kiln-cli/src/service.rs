@@ -2090,6 +2090,7 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
     apply(&store)?;
     store.remove_service(name).map_err(|e| e.to_string())?;
     crate::migrate::forget_service(name);
+    crate::loading::forget_service(name);
 
     if delete_data {
         crate::worktree_db::forget(name, None)?;
@@ -2208,7 +2209,15 @@ pub(crate) fn doctor_facts(
             }
         })
         .collect();
-    kiln_doctor::ServicesFacts { instances, kinds }
+    let left = crate::loading::all_left()
+        .iter()
+        .map(|left| (left.says(), left.way_out()))
+        .collect();
+    kiln_doctor::ServicesFacts {
+        instances,
+        kinds,
+        left,
+    }
 }
 
 /// Whether `pid` runs one of Kiln's own service programs.

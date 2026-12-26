@@ -873,11 +873,15 @@ fn copy_through(
     let engine = kiln_migrate::Engine::of_kind(&source.record.kind).ok_or("not a database")?;
     let dest_engine = kiln_migrate::Engine::of_kind(&dest.record.kind).ok_or("not a database")?;
 
-    // Before anything is made: a source that can't be dumped changes nothing.
+    // Before anything is made: a source that can't be dumped changes nothing. Neither does one of
+    // Kiln's own that lacks a part.
+    let reading = crate::loading::to_read(source.name(), Some(name))?;
+    crate::loading::whole(source.name(), name)?;
     item.begins("reading", &format!("Reading {name}"));
     dump_to(&from.dump(name)?, file, name, item.database.bytes)?;
     let unreadable = |e: std::io::Error| format!("cannot read {}: {e}", file.display());
     let open = || File::open(file).map(|f| BufReader::with_capacity(1 << 20, Heeding(f)));
+    drop(reading);
     let loaded = contents::read(engine, open().map_err(unreadable)?);
     crate::stop::check()?;
     let loaded = loaded.map_err(unreadable)?;
@@ -893,6 +897,14 @@ fn copy_through(
     if item.target == Target::Unfinished {
         note = clear_unfinished(dest, &item.to, note)?;
     }
+    // Nothing reads it before it is whole. That it was cut off, the note above says.
+    let _filling = match crate::loading::to_fill(dest.name(), Some(&item.to)) {
+        Ok(turn) => turn,
+        Err(e) => {
+            note.done();
+            return Err(e);
+        }
+    };
     // Asked again now, by the server itself: one made since the plan isn't Kiln's to fill.
     match to.make(&item.to) {
         Ok(true) => {

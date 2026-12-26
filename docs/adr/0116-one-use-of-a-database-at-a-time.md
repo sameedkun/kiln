@@ -1,0 +1,61 @@
+# 0116. One use of a database at a time
+
+- **Status:** accepted
+- **Date:** 2026-12-26
+- **Task:** [I-194](../issues.md#i-194), [I-195](../issues.md#i-195), [I-196](../issues.md#i-196) · Builds on
+  [ADR 0079](0079-snapshots-and-tinker.md), [0086](0086-automatic-snapshots.md) and
+  [0097](0097-copying-databases.md)
+
+## Context
+
+Dumps and snapshots don't take the change lock: a big database takes minutes, and nothing of Kiln's changes. So one
+could be made while a rollback, a restore or a copy was filling the same database. It then had the tables that were
+there at that moment, and Kiln called it a snapshot. In the test 80,000 of 400,000 rows were kept that way.
+
+And a filling can be cut off: `kiln shutdown`, which every update of Kiln runs, stopped the server under it; a PC goes
+off; a terminal is closed. What was left looked like a database.
+
+## Decision
+
+1. **A lock for each database**, held while Kiln fills or reads it, and let go however the program ends. Readers share
+   it. A filling has it alone.
+   - What reads waits for the filling: `dump`, `snapshot`, copying from it, a snapshot before a step. The daily one comes
+     an hour later instead.
+   - What fills waits for readers at most half a minute, then says so and has changed nothing. It holds the change
+     lock, and a dump of many gigabytes mustn't hold up everything else.
+   - A dump or restore of a whole server has a lock of the server's alone; every use of one database has a share of that.
+   - Locks are files in `%APPDATA%\Kiln\locks`. They say nothing and are never deleted: a deleted one that somebody still
+     holds would be no lock.
+2. **A note for each filling**: `%LOCALAPPDATA%\Kiln\loading\<service>--<database>.json`, with what fills it and the
+   snapshot of what was there before. It is on the disk before anything is dropped, and deleted when the database is
+   whole. A note whose lock nobody holds is of a filling that was cut off.
+   - `kiln db list`, `kiln doctor` and the service's page say so, and how to put it right.
+   - That snapshot isn't deleted by the limit on automatic ones, as long as the note is there. If the next filling is
+     cut off too, the note keeps the first snapshot: the second is of a part.
+   - Such a database isn't copied, neither to a worktree nor to another server. A snapshot or dump of it is made,
+     with a warning: refusing would leave it without daily ones.
+   - A filling that ends well, `kiln db drop`, and `kiln db keep` of that snapshot ("it's right as it is") end it.
+3. **`kiln shutdown` and `kiln uninstall` wait** until nothing is being filled, at most half an hour. They say for what.
+4. **A dump gets its name when it is whole.** Until then it is `<name>.<number>.part`. In the snapshots folder, parts a
+   day old are deleted.
+5. **A rollback makes a database that is gone.** It used to fail, as there was nothing to take a snapshot of first; that
+   is what a rollback cut off at the wrong moment leaves.
+
+An older Kiln knows neither locks nor notes and isn't disturbed by them.
+
+## Consequences
+
+- What other programs do to a database isn't seen: an app, or a client of the user's own.
+- Copying databases from another tool's server keeps its own note (ADR 0097 §5), which means something else: the next copy
+  replaces that database. It takes the locks of this one.
+- Redis and MongoDB have no snapshots, and their copies keep their own rules (ADR 0113).
+- When Windows shuts down it doesn't wait. The note says it afterwards.
+
+## Alternatives considered
+
+- **The change lock for dumps and snapshots.** A daily snapshot of a big database would hold up every other change for
+  minutes.
+- **Loading into a new name, then renaming.** It would never leave half a database. MySQL and MariaDB have no rename for
+  a database, only for each table, without its triggers and views.
+- **Refusing a snapshot instead of waiting.** The daily one and those before a step would fail for a reason that is gone
+  a moment later.

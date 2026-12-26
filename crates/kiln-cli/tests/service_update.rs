@@ -14,18 +14,13 @@
 
 #![cfg(windows)]
 
-use std::collections::BTreeMap;
-use std::io::Write;
+mod supervised;
+
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
-use kiln_services::{InstanceDirs, Release, ServiceProvider, provider};
-
-/// A `kiln` with folders of its own, and one instance on an older patch.
-struct Kiln {
-    dir: tempfile::TempDir,
-    name: String,
-}
+use kiln_services::{InstanceDirs, Release, provider};
+use supervised::Kiln;
 
 /// An older patch of the series `Release` is of, with what differs.
 struct Older {
@@ -98,146 +93,55 @@ fn fetch(downloads: &Path, archive: &str, url: &str) -> PathBuf {
     to
 }
 
-impl Kiln {
-    /// An instance of the older patch, running, as `kiln service add` of that time left it.
-    fn with(older: &Older) -> Self {
-        let dir = tempfile::tempdir().unwrap();
-        let local = dir.path().join("Local").join("Kiln");
-        let provider: &dyn ServiceProvider = provider(older.kind).unwrap();
-        let pin = pinned(older);
-        assert_ne!(pin.version, older.version);
-        // The old one's, checked and unpacked as Kiln does it.
-        let release: &'static Release = Box::leak(Box::new(Release {
-            version: older.version,
-            archive: older.archive,
-            url: older.url,
-            sha256: older.sha256,
-            tree: Some(older.tree),
-            ..*pin
-        }));
-        let archive = fetch(&local.join("downloads"), older.archive, older.url);
+/// An instance of the older patch, running, as `kiln service add` of that time left it.
+fn with(older: &Older) -> Kiln {
+    let pin = pinned(older);
+    assert_ne!(pin.version, older.version);
+    // The old one's, checked and unpacked as Kiln does it.
+    let release: &'static Release = Box::leak(Box::new(Release {
+        version: older.version,
+        archive: older.archive,
+        url: older.url,
+        sha256: older.sha256,
+        tree: Some(older.tree),
+        ..*pin
+    }));
+    Kiln::with(older.kind, older.version, |bin, downloads| {
+        let archive = fetch(downloads, older.archive, older.url);
         // The new one's is where Kiln looks before it downloads, if there is one to save the time.
         if std::env::var_os("KILN_TEST_DOWNLOADS").is_some() {
-            fetch(&local.join("downloads"), pin.archive, pin.url);
+            fetch(downloads, pin.archive, pin.url);
         }
-        let name = format!("{}-{}", older.kind, provider.series(older.version));
-        let services = local.join("services");
-        let dirs = InstanceDirs::new(&services, older.kind, older.version, &name);
-        kiln_services::install(provider, release, &archive, &dirs.bin).unwrap();
-        provider.check(&dirs.bin).unwrap();
-        let ports: BTreeMap<String, u16> = provider
-            .ports()
-            .iter()
-            .map(|role| {
-                let free = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-                (role.role.to_owned(), free.local_addr().unwrap().port())
-            })
-            .collect();
-        std::fs::create_dir_all(dirs.instance()).unwrap();
-        if let Some(text) = provider.config(&dirs, &ports) {
-            std::fs::write(dirs.config(), text).unwrap();
-            if let Some(user) = provider.user_config(&dirs)
-                && user.parent() == Some(dirs.instance())
-            {
-                // What a user may have in it.
-                std::fs::write(user, "[mysqld]\nmax_connections=77\n").unwrap();
-            }
-        }
-        provider.init_data(&dirs, &ports).unwrap();
-        let state = dir.path().join("Roaming").join("Kiln");
-        let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
-        store
-            .put_service(&kiln_state::ServiceRecord {
-                name: name.clone(),
-                kind: older.kind.to_owned(),
-                version: older.version.to_owned(),
-                ports,
-                enabled: true,
-                project: None,
-                data_root: None,
-            })
-            .unwrap();
-        drop(store);
-        let kiln = Self { dir, name };
-        kiln.ok(&["services", "up"]);
-        kiln
-    }
-
-    fn run(&self, args: &[&str], input: &str) -> (bool, String) {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_kiln"))
-            .args(args)
-            .env("APPDATA", self.dir.path().join("Roaming"))
-            .env("LOCALAPPDATA", self.dir.path().join("Local"))
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(input.as_bytes())
-            .unwrap();
-        let output = child.wait_with_output().unwrap();
-        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
-        text.push_str(&String::from_utf8_lossy(&output.stderr));
-        (output.status.success(), text)
-    }
-
-    fn ok(&self, args: &[&str]) -> String {
-        let (ok, text) = self.run(args, "");
-        assert!(ok, "kiln {args:?}:\n{text}");
-        text
-    }
-
-    /// What the server's own client answers.
-    fn ask(&self, sql: &str) -> String {
-        let (ok, text) = self.run(&["db", &self.name], sql);
-        assert!(ok, "{sql}:\n{text}");
-        text
-    }
-
-    /// The instance as `kiln service updates` has it: its version, the newer one, the one before.
-    fn versions(&self) -> (String, Option<String>, Option<String>) {
-        let text = self.ok(&["--json", "service", "updates"]);
-        let last: serde_json::Value =
-            serde_json::from_str(text.trim().lines().last().unwrap()).unwrap();
-        let it = &last["data"]["instances"][0];
-        assert_eq!(it["name"], self.name.as_str());
-        let word = |key: &str| it[key].as_str().map(str::to_owned);
-        (word("version").unwrap(), word("newer"), word("previous"))
-    }
-
-    fn port(&self) -> u16 {
-        let state = self.dir.path().join("Roaming").join("Kiln");
-        let (store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
-        *store
-            .service(&self.name)
-            .unwrap()
-            .unwrap()
-            .ports
-            .values()
-            .next()
-            .unwrap()
-    }
+        kiln_services::install(provider(older.kind).unwrap(), release, &archive, bin).unwrap();
+    })
 }
 
-impl Drop for Kiln {
-    fn drop(&mut self) {
-        let _ = self.run(&["service", "stop", &self.name], "");
-        let _ = self.run(&["shutdown"], "");
-    }
+/// What the server's own client answers, as `kiln db` runs it.
+fn ask(kiln: &Kiln, sql: &str) -> String {
+    let (ok, text) = kiln.run(&["db", &kiln.name], sql);
+    assert!(ok, "{sql}:\n{text}");
+    text
+}
+
+/// The instance as `kiln service updates` has it: its version, the newer one, the one before.
+fn versions(kiln: &Kiln) -> (String, Option<String>, Option<String>) {
+    let text = kiln.ok(&["--json", "service", "updates"]);
+    let last: serde_json::Value =
+        serde_json::from_str(text.trim().lines().last().unwrap()).unwrap();
+    let it = &last["data"]["instances"][0];
+    assert_eq!(it["name"], kiln.name.as_str());
+    let word = |key: &str| it[key].as_str().map(str::to_owned);
+    (word("version").unwrap(), word("newer"), word("previous"))
 }
 
 /// Updated, used, taken back, used, updated again: `write(n)` adds a row, `read` gives all of them
 /// and the version the server says it is.
 fn there_and_back(older: &Older, prepare: &str, write: &dyn Fn(u32) -> String, read: &str) {
-    let kiln = Kiln::with(older);
+    let kiln = with(older);
     let new = pinned(older).version;
     let port = kiln.port();
     let holds = |version: &str, rows: &[u32]| {
-        let said = kiln.ask(read);
+        let said = ask(&kiln, read);
         assert!(said.contains(version), "not {version}: {said}");
         for n in 1..=9 {
             let there = said.contains(&format!("row-{n}"));
@@ -245,16 +149,16 @@ fn there_and_back(older: &Older, prepare: &str, write: &dyn Fn(u32) -> String, r
         }
         assert_eq!(kiln.port(), port);
     };
-    kiln.ask(prepare);
-    kiln.ask(&write(1));
+    ask(&kiln, prepare);
+    ask(&kiln, &write(1));
     holds(older.version, &[1]);
     let old = older.version.to_owned();
-    assert_eq!(kiln.versions(), (old.clone(), Some(new.to_owned()), None));
+    assert_eq!(versions(&kiln), (old.clone(), Some(new.to_owned()), None));
 
     // Asked first; without an answer it stays as it is.
     let (_, out) = kiln.run(&["--json", "service", "update", &kiln.name], "");
     assert!(out.contains("needs_confirmation"), "{out}");
-    assert_eq!(kiln.versions().0, old);
+    assert_eq!(versions(&kiln).0, old);
 
     let out = kiln.ok(&["service", "update", &kiln.name, "--yes"]);
     assert!(
@@ -265,17 +169,17 @@ fn there_and_back(older: &Older, prepare: &str, write: &dyn Fn(u32) -> String, r
         "{out}"
     );
     holds(new, &[1]);
-    assert_eq!(kiln.versions(), (new.to_owned(), None, Some(old.clone())));
-    kiln.ask(&write(2));
+    assert_eq!(versions(&kiln), (new.to_owned(), None, Some(old.clone())));
+    ask(&kiln, &write(2));
 
     // Back, with what was written on the newer one.
     let out = kiln.ok(&["service", "rollback", &kiln.name, "--yes"]);
     assert!(out.contains(&format!("runs {old} again")), "{out}");
     holds(&old, &[1, 2]);
-    assert_eq!(kiln.versions(), (old.clone(), Some(new.to_owned()), None));
+    assert_eq!(versions(&kiln), (old.clone(), Some(new.to_owned()), None));
     let (ok, out) = kiln.run(&["service", "rollback", &kiln.name, "--yes"], "");
     assert!(!ok && out.contains("no earlier version"), "{out}");
-    kiln.ask(&write(3));
+    ask(&kiln, &write(3));
 
     kiln.ok(&["service", "update", "--all", "--yes"]);
     holds(new, &[1, 2, 3]);
@@ -283,7 +187,7 @@ fn there_and_back(older: &Older, prepare: &str, write: &dyn Fn(u32) -> String, r
     // Stopped, it is moved and stays stopped.
     kiln.ok(&["service", "stop", &kiln.name]);
     kiln.ok(&["service", "rollback", &kiln.name, "--yes"]);
-    assert_eq!(kiln.versions().0, old);
+    assert_eq!(versions(&kiln).0, old);
     assert!(
         std::net::TcpStream::connect(("127.0.0.1", port)).is_err(),
         "it was started"
@@ -346,13 +250,13 @@ fn postgres_there_and_back() {
 #[test]
 #[ignore = "downloads two patches of MySQL: see the top of this file"]
 fn snapshots_come_first_and_a_patch_that_does_not_start_is_taken_back() {
-    let kiln = Kiln::with(&MYSQL);
+    let kiln = with(&MYSQL);
     let new = pinned(&MYSQL).version;
-    kiln.ask(TABLE);
-    kiln.ask(&row(1));
+    ask(&kiln, TABLE);
+    ask(&kiln, &row(1));
     // The new patch's folder is there and answers `--version`, as a broken one can; it doesn't serve.
     let bin = |version: &str| {
-        let services = kiln.dir.path().join("Local").join("Kiln").join("services");
+        let services = kiln.local().join("services");
         InstanceDirs::new(&services, "mysql", version, "x").bin
     };
     let (old_bin, new_bin) = (bin(MYSQL.version), bin(new));
@@ -366,10 +270,10 @@ fn snapshots_come_first_and_a_patch_that_does_not_start_is_taken_back() {
         "{out}"
     );
     assert_eq!(
-        kiln.versions(),
+        versions(&kiln),
         (MYSQL.version.to_owned(), Some(new.to_owned()), None)
     );
-    let said = kiln.ask("SELECT v FROM shop.t; SELECT VERSION();\n");
+    let said = ask(&kiln, "SELECT v FROM shop.t; SELECT VERSION();\n");
     assert!(
         said.contains("row-1") && said.contains(MYSQL.version),
         "{said}"

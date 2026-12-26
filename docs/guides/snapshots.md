@@ -52,6 +52,19 @@ kiln db snapshot-settings --daily on --keep 20
 
 Kiln doesn't take snapshots by itself of a [server it doesn't run](services.md#a-server-you-already-have).
 
+## If a rollback was cut off
+
+Going back to a snapshot, or loading a dump, empties the database and fills it again. If the PC goes off in the middle,
+only a part of it is there. Kiln then says so on the service's page, in `kiln db list` and in `kiln doctor`, and has kept a
+snapshot of what the database held before:
+
+- **Put it back…** on the service's **Databases** goes back to that one. In a terminal, `kiln db list mysql-9.7` shows the
+  command.
+- **It's right as it is** keeps that snapshot and ends the message.
+
+Updating Kiln, `kiln shutdown` and stopping the service wait until the database is loaded. So does a snapshot or a dump
+of it.
+
 ## Write a dump
 
 ```powershell
