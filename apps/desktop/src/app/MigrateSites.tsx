@@ -10,7 +10,7 @@ import { Detail, Row, RowName, Section } from "../components/Rows";
 import { Status } from "../components/Status";
 import { call, followJob, message, runJob, type HerdItem, type HerdPlan, type HerdReport, type JobEvent, type JobFinished, type JobRecord, type SetupStatus } from "./api";
 import { useChanges } from "./Change";
-import { fewNames, useRead } from "./hooks";
+import { fewNames, useOnce, useRead } from "./hooks";
 import { empty, lead, Notes } from "./Migrate";
 import { ReadState } from "./ReadState";
 
@@ -58,19 +58,13 @@ export function importVerdict(items: HerdItem[]): string {
 const put = new Set<string>();
 
 export function MigrateSitesPage({ go }: { go: (page: string) => void }) {
-  const [job, setJob] = useState<number | "none" | null>(null);
-  useEffect(() => {
-    let live = true;
-    call<JobRecord[]>("jobs.list")
-      .then((jobs) => jobs.find((j) => isImport(j) && (j.running || !put.has(j.started))))
-      .catch(() => undefined)
-      .then((found) => live && setJob(found ? found.job : "none"));
-    return () => {
-      live = false;
-    };
-  }, []);
+  const [chosen, setJob] = useState<number | "none" | null>(null);
+  // One that runs, or ended unseen, comes first; when kilnd can't say, the page says that.
+  const first = useOnce<number | "none">("", async () => (await call<JobRecord[]>("jobs.list")).find((j) => isImport(j) && (j.running || !put.has(j.started)))?.job ?? "none");
+  const job = chosen ?? first.data;
   return (
     <Page title="Move sites in from Herd" leading={<Button variant="quiet" aria-label="Back to Sites" icon={<ArrowLeft16Regular />} onClick={() => go("sites")} />}>
+      {job === undefined && <ReadState read={first} what="whether sites are being moved in" />}
       {job === "none" && <Choose go={go} onStart={setJob} />}
       {typeof job === "number" && <Import key={job} job={job} onMore={() => setJob("none")} go={go} />}
     </Page>
@@ -95,7 +89,7 @@ function Choose({ go, onStart }: { go: (page: string) => void; onStart: (job: nu
       Take back what came over…
     </Button>
   );
-  if (plan.error || !plan.data) return <ReadState read={plan} what="Herd's sites" />;
+  if (!plan.data) return <ReadState read={plan} what="Herd's sites" />;
   if (!plan.data.herd) {
     return (
       <>
@@ -156,6 +150,7 @@ function Choose({ go, onStart }: { go: (page: string) => void; onStart: (job: nu
 
   return (
     <>
+      <ReadState read={plan} what="Herd's sites" />
       <p className={lead}>Kiln read what Herd serves, and can set up the same here. Herd and your projects stay as they are, and both can run side by side while you try it.</p>
       {error && (
         <p role="alert" className="m-0 mb-5 max-w-[68ch] text-[13px] text-bad">
@@ -378,6 +373,7 @@ function Import({ job, onMore, go }: { job: number; onMore: () => void; go: (pag
           {end.last.message}
         </p>
       )}
+      {setup.error && <ReadState read={setup} what="which names browsers can't find" />}
       {unnamed.length > 0 && (
         <Notice tone="attention" title={`Browsers can't find ${unnamed.length === 1 ? unnamed[0] : `${unnamed.length} names`} yet`} actions={<Button onClick={names}>Set up their names…</Button>}>
           One approval, and Kiln answers for all of them.

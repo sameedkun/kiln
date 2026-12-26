@@ -1,24 +1,42 @@
 import { expect, test, type Page } from "@playwright/test";
 import { scan } from "./scan";
 
-// The app's own pages, on the dev harness's made-up projects (dev.html, src/dev/): what the
-// gallery's mock screens can't tell. axe looks at each in light and dark, and at the smallest
-// window nothing may run out of the page's side.
+// The app's own pages, on the dev harness's made-up projects (dev.html, src/dev/). axe looks at each
+// in light and dark, and at the smallest window nothing may run out of the page's side.
 const HARNESS = "http://localhost:4174";
 test.describe.configure({ timeout: 90_000 });
 
+/** `at` may carry the harness's own switches: "migrate&blank". */
 async function open(page: Page, at: string, scenario = "demo") {
-  await page.goto(`${HARNESS}/dev.html?scenario=${scenario}&dns=on&page=${encodeURIComponent(at)}`);
+  const [name, ...more] = at.split("&");
+  await page.goto(`${HARNESS}/dev.html?scenario=${scenario}&dns=on&page=${encodeURIComponent(name)}${more.map((m) => `&${m}`).join("")}`);
   // Vite compiles the app when its first page is asked for.
   await expect(page.locator("main h1")).toBeVisible({ timeout: 60_000 });
   await page.evaluate(() => document.fonts.ready);
 }
+
+async function passes(page: Page, what: string) {
+  const { violations, unexplained } = await scan(page);
+  expect(violations, what).toEqual([]);
+  expect(unexplained, what).toEqual([]);
+}
+
+/** What runs out of the page's right side. */
+const tooWide = (page: Page) =>
+  page.locator("main").evaluate((main) => {
+    const right = main.getBoundingClientRect().right;
+    return [...main.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent?.trim().slice(0, 40));
+  });
 
 const pages: { at: string; tabs?: string[]; ready: string }[] = [
   { at: "site:shop.test", tabs: ["Overview", "Requests", "Queue", "Commands"], ready: "mysql-9.7" },
   { at: "home", ready: "Everything's running" },
   { at: "sites", ready: "shop.test" },
   { at: "migrate:sites", ready: "Set up 6 in Kiln" },
+  { at: "migrate:sites&herd=none", ready: "Go to Sites" },
+  { at: "migrate", ready: "Not reachable now" },
+  { at: "migrate&blank", ready: "None but Kiln's own" },
+  { at: "migrate&copying", ready: "of 4" },
   { at: "services", ready: "mysql-9.7" },
   { at: "service:mysql-9.7", tabs: ["Overview", "Databases", "Snapshots", "Logs", ".env", "Tools"], ready: "Sites that use it" },
   { at: "php", ready: "PHP 8.5.1" },
@@ -38,13 +56,121 @@ for (const theme of ["light", "dark"] as const) {
       await expect(page.locator("main").getByText(ready).first()).toBeVisible();
       for (const tab of tabs ?? [""]) {
         if (tab) await page.getByRole("tab", { name: tab, exact: true }).click();
-        const { violations, unexplained } = await scan(page);
-        expect(violations, `${at} ${tab}`).toEqual([]);
-        expect(unexplained, `${at} ${tab}`).toEqual([]);
+        await passes(page, `${at} ${tab}`);
       }
     });
   }
 }
+
+// The pages that go on from one step to the next: each step, at the window's usual size and its smallest.
+const smallest = { width: 880, height: 560 };
+for (const theme of ["light", "dark"] as const) {
+  test(`moving databases in, step by step, ${theme}`, async ({ page }) => {
+    const step = async (name: string) => {
+      for (const size of [{ width: 1280, height: 900 }, smallest]) {
+        await page.setViewportSize(size);
+        await passes(page, `${name}, ${size.width} wide`);
+        expect(await tooWide(page), name).toEqual([]);
+      }
+    };
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await open(page, "migrate");
+    await page.getByRole("button", { name: "Connect to MySQL on port 3307" }).click();
+    await expect(page.getByRole("dialog", { name: "Connect to a database server" })).toBeVisible();
+    await step("connecting");
+    await page.getByRole("button", { name: "Connect", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Show what will happen" })).toBeVisible();
+    await step("choosing");
+    await page.getByRole("button", { name: "Show what will happen" }).click();
+    await expect(page.getByText("Copied and checked")).toBeVisible();
+    await step("the plan");
+    await page.getByRole("button", { name: /^Copy \d+ databases$/ }).click();
+    await expect(page.getByRole("button", { name: "Copy more…" })).toBeVisible({ timeout: 60_000 });
+    await step("the result");
+  });
+
+  test(`moving Herd's sites in, to its result, ${theme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await open(page, "migrate:sites");
+    await page.getByRole("button", { name: "Set up 6 in Kiln" }).click();
+    await expect(page.getByRole("button", { name: "See what is left in Herd" })).toBeVisible({ timeout: 60_000 });
+    for (const size of [{ width: 1280, height: 900 }, smallest]) {
+      await page.setViewportSize(size);
+      await passes(page, `${size.width} wide`);
+      expect(await tooWide(page)).toEqual([]);
+    }
+  });
+}
+
+for (const { at, method, says } of [
+  { at: "migrate", method: "jobs.list", says: /Couldn't read whether a copy is running/ },
+  { at: "migrate", method: "migrate.scan", says: /Couldn't read the database servers on this PC/ },
+  { at: "migrate:sites", method: "jobs.list", says: /Couldn't read whether sites are being moved in/ },
+  { at: "migrate:sites", method: "migrate.sites", says: /Couldn't read Herd's sites/ },
+]) {
+  test(`${at} says that ${method} failed, with a way on`, async ({ page }) => {
+    await page.emulateMedia({ reducedMotion: "reduce" });
+    await open(page, `${at}&fail=${method}`);
+    await expect(page.getByText(says)).toBeVisible();
+    await expect(page.getByRole("button", { name: "Try again" })).toBeVisible();
+    await passes(page, at);
+  });
+}
+
+// What the window's own parts do in each appearance (ADR 0051 §3).
+for (const { theme, solid } of [
+  { theme: "light", solid: false },
+  { theme: "dark", solid: false },
+  { theme: "light", solid: true },
+  { theme: "dark", solid: true },
+]) {
+  test(`the selected page stands out, ${theme}${solid ? ", without transparency" : ""}`, async ({ page }) => {
+    const browser = await page.context().newCDPSession(page);
+    await browser.send("Emulation.setEmulatedMedia", {
+      features: [
+        { name: "prefers-color-scheme", value: theme },
+        { name: "prefers-reduced-transparency", value: solid ? "reduce" : "no-preference" },
+      ],
+    });
+    await open(page, "home");
+    await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+    expect(await page.locator("html").evaluate((el) => el.hasAttribute("data-solid"))).toBe(solid);
+    const pill = await page.locator("nav[aria-label=Pages] > span[aria-hidden]").evaluate((el) => getComputedStyle(el).backgroundColor);
+    const glass = await page.locator("nav[aria-label=Pages]").evaluate((el) => getComputedStyle(el).backgroundColor);
+    expect(pill).not.toBe(glass);
+    if (solid) await passes(page, "home");
+  });
+}
+
+test("scrolled content goes under the page header's glass", async ({ page }) => {
+  await page.setViewportSize(smallest);
+  await open(page, "site:shop.test");
+  await expect(page.locator("main").getByText("mysql-9.7").first()).toBeVisible();
+  const header = page.getByRole("heading", { name: "shop.test", level: 1 }).locator("..");
+  await expect(header).not.toHaveClass(/\bglass\b/);
+  await page.locator("main > div[tabindex='-1']").evaluate((el) => el.scrollTo(0, 200));
+  await expect(header).toHaveClass(/\bglass\b/);
+});
+
+test("high contrast: no glass, and the selected page and focus still show", async ({ page }) => {
+  await page.emulateMedia({ forcedColors: "active" });
+  await open(page, "home");
+  const nav = page.getByRole("navigation", { name: "Pages" });
+  expect(await nav.getByRole("button", { name: "Home" }).evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+  expect(await nav.evaluate((el) => getComputedStyle(el).backdropFilter)).toBe("none");
+  const sites = nav.getByRole("button", { name: /^Sites/ });
+  await sites.focus();
+  expect(await sites.evaluate((el) => getComputedStyle(el).outlineStyle)).not.toBe("none");
+});
+
+test("adding a service: the list of what Kiln has", async ({ page }) => {
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  await open(page, "services");
+  await page.getByRole("button", { name: "Add a service" }).click();
+  await page.getByRole("menuitem", { name: "Add a service…" }).click();
+  await expect(page.getByRole("radio", { name: /^PostgreSQL/ })).toBeVisible();
+  await passes(page, "the list");
+});
 
 test("the set-up: each step passes, and the keyboard can't leave it", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "reduce" });
@@ -90,16 +216,12 @@ test("a read that fails says so with a way on, and a page starts at its heading"
 for (const { at, tabs, ready } of pages) {
   test(`${at}: nothing runs out of the smallest window`, async ({ page }) => {
     // The window's own minimum (ADR 0051).
-    await page.setViewportSize({ width: 880, height: 560 });
+    await page.setViewportSize(smallest);
     await open(page, at);
     await expect(page.locator("main").getByText(ready).first()).toBeVisible();
     for (const tab of tabs ?? [""]) {
       if (tab) await page.getByRole("tab", { name: tab, exact: true }).click();
-      const over = await page.locator("main").evaluate((main) => {
-        const right = main.getBoundingClientRect().right;
-        return [...main.querySelectorAll("*")].filter((el) => el.getBoundingClientRect().right > right + 1).map((el) => el.textContent?.trim().slice(0, 40));
-      });
-      expect(over, `${at} ${tab}`).toEqual([]);
+      expect(await tooWide(page), `${at} ${tab}`).toEqual([]);
     }
   });
 }
