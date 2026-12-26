@@ -117,6 +117,26 @@ impl Shop {
         }
     }
 
+    /// Waits until Kiln's note is of this many loads that were begun.
+    fn until_begun(&self, loads: usize) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let begun = || {
+            std::fs::read_dir(self.kiln.local().join("loading"))
+                .into_iter()
+                .flatten()
+                .flatten()
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|e| e == "json"))
+                .filter_map(|p| std::fs::read_to_string(p).ok())
+                .map(|note| note.matches("\"began\"").count())
+                .max()
+        };
+        while begun() != Some(loads) {
+            assert!(Instant::now() < deadline, "it never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// What `database` holds: every row, all alike. The word they say.
     fn whole(&self, database: &str) -> String {
         let tables: Vec<String> = (10..10 + TABLES)
@@ -276,24 +296,85 @@ fn a_rollback_that_was_cut_off_is_said_and_can_be_put_right() {
     // database to copy.
     shop.kiln.ok(&["db", "snapshot-settings", "--keep", "1"]);
     let mut again = shop.kiln.started(&shop.db("rollback", &[&shop.first]));
-    shop.until_half_loaded();
+    shop.until_begun(2);
     again.kill().unwrap();
     again.wait().unwrap();
     let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
     assert!(list.contains(&before), "still the whole one: {list}");
     assert!(shop.snapshots().contains(&before));
 
+    // A file that doesn't load is put back to that part, which doesn't make it whole; nor does a file with
+    // one of its tables.
+    let broken = shop.kiln.root().join("broken.sql");
+    std::fs::write(&broken, "CREATE TABLE x (id INT); NONSENSE;\n").unwrap();
+    let load = |file: &Path| {
+        let args = ["--json", "--confirmed", "db", "restore", &shop.kiln.name];
+        let mut args = args.to_vec();
+        args.extend([file.to_str().unwrap(), "shop", "--yes"]);
+        shop.kiln.run(&args, "")
+    };
+    assert!(!load(&broken).0);
+    std::fs::write(
+        &broken,
+        "DROP TABLE IF EXISTS x; CREATE TABLE x (id INT);\n",
+    )
+    .unwrap();
+    let (ok, said) = load(&broken);
+    assert!(ok && said.contains("may still lack"), "{said}");
+    let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
+    assert!(
+        list.contains(&format!(
+            "What it held before: `kiln db rollback {} {before}`",
+            shop.kiln.name
+        )),
+        "{list}"
+    );
+    assert!(shop.snapshots().contains(&before));
+
     // It may as well have been cut off before it was made again.
     shop.sql("DROP DATABASE shop");
     let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
     assert!(
-        list.contains("isn't there") && list.contains(&before),
+        list.contains(&before) && list.contains("perhaps a part"),
         "{list}"
     );
     shop.ok("rollback", &[&before]);
     assert_eq!(shop.whole("shop"), "second");
     let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
     assert!(!list.contains("never finished"), "{list}");
+}
+
+/// The user can say that it is right, and the snapshots stay.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_part_that_is_taken_for_whole_keeps_its_snapshot_and_a_whole_servers_load_is_known_too() {
+    let shop = Shop::new();
+    let mut going = shop.kiln.started(&shop.db("rollback", &[&shop.first]));
+    shop.until_half_loaded();
+    going.kill().unwrap();
+    going.wait().unwrap();
+    let said = shop.ok("accept", &["shop"]);
+    assert!(said.contains("taken for whole"), "{said}");
+    assert!(shop.snapshots().iter().any(|s| s.ends_with("--kept.sql")));
+    let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
+    assert!(!list.contains("never finished"), "{list}");
+    assert!(!shop.kiln.run(&shop.db("accept", &["shop"]), "").0);
+    shop.ok("rollback", &[&shop.first]);
+
+    let all = shop.kiln.root().join("all.sql");
+    let all = all.to_str().unwrap();
+    shop.ok("dump", &["--output", all]);
+    let mut going = shop.kiln.started(&shop.db("restore", &[all, "--yes"]));
+    shop.until_begun(1);
+    going.kill().unwrap();
+    going.wait().unwrap();
+    let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
+    assert!(list.contains("kiln db accept"), "{list}");
+    let (ok, said) = shop.kiln.run(&shop.db("restore", &[all, "--yes"]), "");
+    assert!(ok, "{said}");
+    let list = shop.kiln.ok(&["db", "list", &shop.kiln.name]);
+    assert!(!list.contains("never finished"), "{list}");
+    assert_eq!(shop.whole("shop"), "first");
 }
 
 /// Half a dump under a snapshot's name would be loaded one day as if it were whole.
@@ -325,4 +406,12 @@ fn a_snapshot_that_was_cut_off_is_no_snapshot() {
     going.kill().unwrap();
     going.wait().unwrap();
     assert_eq!(shop.snapshots(), all);
+
+    // An older Kiln left them under a snapshot's name: refused before anything is dropped.
+    let whole = std::fs::read(folder.join(&shop.first)).unwrap();
+    let half = "shop--20261225-100000.sql";
+    std::fs::write(folder.join(half), &whole[..whole.len() / 2]).unwrap();
+    let (ok, said) = shop.kiln.run(&shop.db("rollback", &[half]), "");
+    assert!(!ok && said.contains("isn't whole"), "{said}");
+    assert_eq!(shop.whole("shop"), "second");
 }

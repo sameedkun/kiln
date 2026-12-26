@@ -396,11 +396,13 @@ describe("a service's page (ADR 0068)", () => {
     const mysql = { name: "mysql-8.4", kind: "mysql", version: "8.4.13", ports: { mysql: 3306 }, main_port: 3306, used_by: [], web: null, databases: true, enabled: true, running: true, project: null, env: [] };
     answers["services.list"] = () => ({ supervisor_running: true, instances: [mysql] });
     answers["sites.list"] = () => ({ parked: [], sites: [], proxies: [], skipped: [], warnings: [] });
+    const attempt = (before: string | null) => ({ what: "a rollback to x.sql", before, began: "20261226-120000" });
     answers["services.databases"] = () => ({
-      databases: [
-        { name: "shop", bytes: 1, used_by: [], left: { what: "a rollback to x.sql", before, began: "20261226-120000" } },
-        { name: "news", bytes: 1, used_by: [], left: { what: "the loading of news.sql", before: null, began: "20261226-120000" } },
-        { name: "blog", bytes: 1, used_by: [], left: null },
+      databases: ["shop", "blog"].map((name) => ({ name, bytes: 1, used_by: [] })),
+      left: [
+        { database: "shop", attempts: [attempt(before), attempt("shop--20261226-130000--before-rollback.sql")] },
+        { database: "news", attempts: [attempt(null)] },
+        { database: null, attempts: [attempt(null)] },
       ],
     });
     answers["jobs.start"] = () => ({ job: 1 });
@@ -408,13 +410,19 @@ describe("a service's page (ADR 0068)", () => {
     shell(<ServicePage name="mysql-8.4" go={() => {}} />);
     await userEvent.click(await screen.findByRole("tab", { name: "Databases" }));
     expect(await screen.findByText("shop may be only partly there")).toBeTruthy();
-    expect(screen.getByText("Loading it was cut off. Load it again, or delete it.")).toBeTruthy();
+    expect(screen.getByText("news may be only partly there")).toBeTruthy();
+    expect(screen.getByText("Databases on mysql-8.4 may be only partly there")).toBeTruthy();
+    expect(screen.getByText(/It may lack a part too/)).toBeTruthy();
     expect(screen.queryByText("blog may be only partly there")).toBeNull();
 
     await userEvent.click(screen.getByRole("button", { name: "Put it back…" }));
     expect(asked.find((a) => a.key === "jobs.start")).toBeUndefined();
     await userEvent.click(await screen.findByRole("button", { name: "Put it back" }));
     await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["db", "rollback", "mysql-8.4", before], mode: "apply" }));
+
+    asked.length = 0;
+    await userEvent.click(screen.getAllByRole("button", { name: "It's right as it is" })[1]);
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["db", "accept", "mysql-8.4", "news"] }));
   });
 
   it("offers nothing for an attached server that Kiln can't do (ADR 0091)", async () => {

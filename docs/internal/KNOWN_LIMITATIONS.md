@@ -15,8 +15,12 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - `kiln service remove --delete-data` deletes the instance's snapshots too.
 - A rollback or a load that is cut off, as when Windows shuts down, leaves a part of the database. Kiln says so
   afterwards and has a snapshot from before ([ADR 0116](../adr/0116-one-use-of-a-database-at-a-time.md)). `kiln shutdown` and
-  `kiln uninstall` wait for a load, at most half an hour. They don't wait for databases being moved in: copied again,
+  `kiln uninstall` wait for a load, at most ten minutes. They don't wait for databases being moved in: copied again,
   those are made anew.
+- MySQL 9.7 has no `MD5()` and `SHA1()` until its component is installed. Kiln leaves that to the user; the
+  [guide](../guides/troubleshooting.md) says how. A view that uses them can't be copied there before that.
+- A database of 3 GB was put through everything on 2026-12-26: 45 seconds for a snapshot, three minutes to roll back or
+  load. Larger ones weren't tried.
 - Kept data runs again only on the series that wrote it, and needs its space twice for that.
 - After a Kiln with a newer state format has run, an older one refuses to start. No release has changed the format since
   the first public one; a way back is designed ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)).

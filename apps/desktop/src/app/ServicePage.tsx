@@ -267,37 +267,39 @@ function ServiceDatabasesTab({
           }
         />
       </form>
-      {list.data?.databases.map(({ name: db, left }) => {
-        if (!left) return null;
-        const before = left.before;
+      {list.data?.left?.map(({ database: db, attempts }) => {
+        const [good, ...later] = attempts.map((a) => a.before);
+        const taken = (file: string) => stampTime(file.slice((db ?? "").length + 2)) ?? file;
+        const maybe = later.filter((file) => file !== null).at(-1);
         return (
           <Notice
-            key={db}
+            key={db ?? ""}
             tone="attention"
-            title={`${db} may be only partly there`}
+            title={`${db ?? `Databases on ${i.name}`} may be only partly there`}
             actions={
-              before && (
-                <>
-                  <Button onClick={() => run(["db", "keep", i.name, before], `Kept the snapshot of ${db} from before.`)}>It's right as it is</Button>
+              <>
+                <Button onClick={() => run(["db", "accept", i.name, ...(db ? [db] : [])], `${db ?? i.name} is taken for whole.`)}>It's right as it is</Button>
+                {db && good && (
                   <Button
                     variant="ink"
                     onClick={() =>
                       ask(
                         `Put ${db} back?`,
-                        `Everything in ${db} on ${i.name} is replaced by what it held before the load that was cut off. Kiln keeps a snapshot of it as it is now first.`,
+                        `Everything in ${db} on ${i.name} is replaced by the snapshot from ${taken(good)}. What was changed since then is lost from it. Kiln keeps a snapshot of it as it is now first.`,
                         "Put it back",
-                        ["db", "rollback", i.name, before],
-                        `${db} is back as it was before.`,
+                        ["db", "rollback", i.name, good],
+                        `${db} is back as of ${taken(good)}.`,
                       )
                     }
                   >
                     Put it back…
                   </Button>
-                </>
-              )
+                )}
+              </>
             }
           >
-            {before ? "Loading it was cut off. Kiln has a snapshot of what it held before." : "Loading it was cut off. Load it again, or delete it."}
+            Loading it was cut off. {good ? `Kiln has a snapshot from ${taken(good)}, just before that.` : "Load it again, or delete it."}
+            {maybe && ` A later one, from ${taken(maybe)}, is under Snapshots. It may lack a part too.`}
           </Notice>
         );
       })}

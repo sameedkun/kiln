@@ -963,6 +963,7 @@ fn copy_through(
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
+    crate::loading::forget(dest.name(), Some(&item.to));
     notes.extend(what_changed(&changes, source.name(), dest.name()));
 
     Ok(compare(dest, dest_engine, item, (&loaded, rounding), file))

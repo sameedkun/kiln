@@ -993,6 +993,17 @@ kiln db keep [OPTIONS] <NAME> <SNAPSHOT>
 - `<NAME>`: The instance, e.g. mysql-8.4
 - `<SNAPSHOT>`: The snapshot's file name, from `kiln db snapshots`
 
+#### `kiln db accept`
+
+Say that a database is right as it is, after a load of it was cut off. The snapshots from before are kept.
+
+```text
+kiln db accept [OPTIONS] <NAME> [DATABASE]
+```
+
+- `<NAME>`: The instance, e.g. mysql-8.4
+- `[DATABASE]`: The database; without it, everything a cut-off dump of the whole server was loading
+
 #### `kiln db snapshot-due`
 
 Take the daily snapshots that are due (kilnd runs it hourly while daily snapshots are on).

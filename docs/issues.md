@@ -2041,7 +2041,7 @@ commits and PRs.
 - **Effect:** a snapshot, a daily one too, a dump or a worktree's copy could have the tables that were there at that
   moment, and be called good: 80,000 of 400,000 rows in the test. Two rollbacks at once were always kept apart.
 - **Fix:** what reads a database waits while Kiln fills it ([ADR 0116](adr/0116-one-use-of-a-database-at-a-time.md)).
-- **Tests:** `crates/kiln-cli/tests/database_changes.rs`, on a real MySQL. Four of its six failed before.
+- **Tests:** `crates/kiln-cli/tests/database_changes.rs`, on a real MySQL. Four of the six it had then failed before.
 
 ### I-195: a rollback that was cut off left a part of the database, and nobody said so (fixed)
 
@@ -2052,6 +2052,8 @@ commits and PRs.
 - **Effect:** apps ran on a part of their data. Newer automatic snapshots, of that part, could push the good one out.
 - **Fix:** `kiln shutdown` waits. A filling that was cut off is said by `kiln db list`, `kiln doctor` and the service's page,
   with the way back, and that snapshot stays until the user has dealt with it.
+- **Read by a reviewer before it was merged.** The first version lost the warning when putting the database right failed,
+  named the wrong snapshot after a second cut-off, and let a dump of a whole server hold up everything else.
 - A database that was dropped and not made again couldn't be rolled back at all: there was nothing to keep first. It can
   now.
 

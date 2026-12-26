@@ -379,6 +379,9 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
         }
         say!("  kept {} ({})", target.display(), mb(copied));
     }
+    for left in crate::loading::all_left() {
+        crate::out::warning(&format!("In what is kept: {}.", left.says()));
+    }
     // Only for running it again: the data is kept all the same.
     if let Err(e) = crate::web::open_store().and_then(|store| crate::kept::note(&store, &kept)) {
         crate::out::warning(&format!(
@@ -421,6 +424,8 @@ fn stop_everything() -> Result<(), String> {
     {
         say!("Stopped the PHP workers (supervisor PID {pid}).");
     }
+    // One that was still taking its snapshot has begun to load since.
+    crate::loading::wait_for_all();
     if let Some(pid) = crate::service::supervisor()?
         .of_any_copy()
         .stop()

@@ -60,9 +60,9 @@ snapshot of what the database held before:
 
 - **Put it back…** on the service's **Databases** goes back to that one. In a terminal, `kiln db list mysql-9.7` shows the
   command.
-- **It's right as it is** keeps that snapshot and ends the message.
+- **It's right as it is** keeps that snapshot and ends the message. In a terminal: `kiln db accept mysql-9.7 shop`.
 
-Updating Kiln, `kiln shutdown` and stopping the service wait until the database is loaded. So does a snapshot or a dump
+Updating Kiln, `kiln shutdown` and stopping the service wait for a rollback or a load to finish. So does a snapshot or a dump
 of it.
 
 ## Write a dump

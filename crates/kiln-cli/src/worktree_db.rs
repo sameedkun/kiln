@@ -535,7 +535,7 @@ pub fn make_on_server(
             crate::loading::whole(&main.on, &main.name)?;
             let filling = crate::loading::begin(
                 &owned.on,
-                &owned.name,
+                Some(&owned.name),
                 &format!("the copy of {}", main.name),
                 None,
             )?;
@@ -620,7 +620,7 @@ pub fn drop_on_server(database: &Database) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot delete {database}: {e}"))?;
     crate::migrate::forget(&database.on, &database.name);
-    crate::loading::forget(&database.on, &database.name);
+    crate::loading::forget(&database.on, Some(&database.name));
     forget(&database.on, Some(&database.name))
 }
 
