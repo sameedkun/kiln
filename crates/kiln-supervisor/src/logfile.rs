@@ -12,6 +12,8 @@ use std::time::{Duration, Instant};
 
 /// A log's size before it is rotated: with `.1` and `.2`, at most three times this.
 pub const LIMIT: u64 = 10 * 1024 * 1024;
+/// Begins what is meant for a terminal.
+const ESC: u8 = 0x1b;
 /// A line longer than this is written in pieces rather than held back for its end.
 const MAX_PENDING: usize = 64 * 1024;
 
@@ -125,12 +127,16 @@ impl RotatingLog {
                 Ok(n) => {
                     pending.extend_from_slice(&buf[..n]);
                     if let Some(end) = pending.iter().rposition(|&b| b == b'\n') {
-                        self.append(&pending[..=end]);
+                        self.append(&plain(&pending[..=end]));
                         pending.drain(..=end);
                     }
                     if pending.len() >= MAX_PENDING {
-                        self.append(&pending);
-                        pending.clear();
+                        // Not through the middle of what is for a terminal.
+                        let last = pending.iter().rposition(|&b| b == ESC);
+                        let near = |at: &usize| *at > 0 && pending.len() - at < 256;
+                        let end = last.filter(near).unwrap_or(pending.len());
+                        self.append(&plain(&pending[..end]));
+                        pending.drain(..end);
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
@@ -138,9 +144,74 @@ impl RotatingLog {
             }
         }
         if !pending.is_empty() {
-            self.append(&pending);
+            self.append(&plain(&pending));
         }
     }
+}
+
+/// `text` without what is meant for a terminal: colours, titles, cursor moves. A log is read in the
+/// app, in an editor and in a terminal that none of it is to steer. Many programs write them to a
+/// pipe too. Of a line drawn over and over (`\r`, a progress bar) the last is kept, as a terminal
+/// shows it.
+fn plain(text: &[u8]) -> Vec<u8> {
+    // Set by a `\r` until something is written over the line.
+    let mut again = false;
+    let mut out = Vec::with_capacity(text.len());
+    let mut at = 0;
+    while let Some(&byte) = text.get(at) {
+        at += 1;
+        let next = text.get(at).copied();
+        match byte {
+            ESC => {
+                at += 1;
+                // Each ends where its kind does, or at a byte that can't be in it: what follows a
+                // broken one is text again.
+                let rest = text.get(at..).unwrap_or_default();
+                at += match next {
+                    Some(b'[') => {
+                        let inside = |b: &&u8| (0x20..0x40).contains(*b);
+                        let long = rest.iter().take_while(inside).count();
+                        long + usize::from(rest.get(long).is_some_and(|b| (0x40..0x7f).contains(b)))
+                    }
+                    Some(b']' | b'P' | b'X' | b'^' | b'_') => {
+                        let long = rest
+                            .iter()
+                            .take_while(|b| !matches!(**b, 0x07 | b'\n' | ESC))
+                            .count();
+                        match rest.get(long..) {
+                            Some([0x07, ..]) => long + 1,
+                            Some([ESC, b'\\', ..]) => long + 2,
+                            // One without its end is text: nothing of the line is lost.
+                            _ => 0,
+                        }
+                    }
+                    Some(0x20..=0x2f) => {
+                        usize::from(rest.first().is_some_and(|b| (0x30..0x7f).contains(b)))
+                    }
+                    Some(0x30..=0x7e) => 0,
+                    // Not the start of anything.
+                    _ => {
+                        at -= 1;
+                        0
+                    }
+                };
+            }
+            b'\r' if next.is_some_and(|b| b != b'\n') => again = true,
+            b'\n' | b'\r' => {
+                again = false;
+                out.push(byte);
+            }
+            0x00..=0x08 | 0x0b..=0x1f | 0x7f => {}
+            _ => {
+                if std::mem::take(&mut again) {
+                    let line = out.iter().rposition(|&b| b == b'\n').map_or(0, |at| at + 1);
+                    out.truncate(line);
+                }
+                out.push(byte);
+            }
+        }
+    }
+    out
 }
 
 /// Waits up to `bound` for `threads` (a program's pumps) to copy what is left in their
@@ -212,6 +283,45 @@ mod tests {
             read(&path),
             "ready in 120 ms\nlocal: http://localhost:5173\nno newline"
         );
+    }
+
+    #[test]
+    fn a_log_holds_no_colours_and_nothing_else_for_a_terminal() {
+        let cases: &[(&str, &str)] = &[
+            (
+                "\x1b[0mGET / \x1b[32m200 \x1b[0m8.2 ms\n",
+                "GET / 200 8.2 ms\n",
+            ),
+            ("\x1b[38;5;3m[Nest]\x1b[39m up\r\n", "[Nest] up\r\n"),
+            ("\x1b]0;a title\x07ready\n", "ready\n"),
+            ("\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\\n", "link\n"),
+            ("\x1b[2J\x1b[H\x1bc\x1b(Bclean\n", "clean\n"),
+            ("10%\r50%\r100%\n", "100%\n"),
+            ("done\r\x1b[K\r\n", "done\r\n"),
+            ("one\r\r\ntwo\r\n", "one\r\ntwo\r\n"),
+            // Broken ones take nothing of the lines after them.
+            ("\x1b]0;no end\nnext\n", "0;no end\nnext\n"),
+            ("\x1b[31\nnext\n", "\nnext\n"),
+            ("\x1b(\nnext\n", "\nnext\n"),
+            ("cut \x1b", "cut "),
+            ("cut \x1b[", "cut "),
+            ("tab\tgrün ✓\n", "tab\tgrün ✓\n"),
+        ];
+        for (from, to) in cases {
+            let got = String::from_utf8(plain(from.as_bytes())).unwrap();
+            assert_eq!(&got, to, "{from:?}");
+        }
+        // A very long line is written in pieces, and none of them cuts a colour in two.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.log");
+        let colour = "x".repeat(8) + "\x1b[38;5;200m";
+        let long = colour.repeat(3 * MAX_PENDING / colour.len());
+        RotatingLog::open(&path)
+            .unwrap()
+            .copy_lines(long.as_bytes());
+        assert_eq!(read(&path).trim_matches('x'), "");
+        // Not UTF-8: as it came.
+        assert_eq!(plain(b"gr\xfcn\n"), b"gr\xfcn\n");
     }
 
     #[test]

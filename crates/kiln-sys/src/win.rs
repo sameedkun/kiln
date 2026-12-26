@@ -37,7 +37,8 @@ use windows_sys::Win32::Storage::FileSystem::{
     FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX, SECURITY_IDENTIFICATION,
 };
 use windows_sys::Win32::System::Console::{
-    GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
+    AttachConsole, FreeConsole, GetConsoleCP, GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE,
+    STD_OUTPUT_HANDLE, SetConsoleCtrlHandler,
 };
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
@@ -424,6 +425,20 @@ impl Process {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
+        let [_, _, kernel, user] = self.times()?;
+        // FILETIME counts 100-nanosecond intervals.
+        let cpu = Duration::from_nanos((kernel + user).saturating_mul(100));
+        Ok((memory.WorkingSetSize as u64, cpu))
+    }
+
+    /// When it was started, by the PC's clock, in 100-nanosecond intervals (a `FILETIME`). Query
+    /// rights are enough. Tells a process from an earlier one that had its ID.
+    pub fn started(&self) -> io::Result<u64> {
+        self.times().map(|[created, ..]| created)
+    }
+
+    /// Created, exited, kernel and user time, in 100-nanosecond intervals.
+    fn times(&self) -> io::Result<[u64; 4]> {
         let zero = windows_sys::Win32::Foundation::FILETIME {
             dwLowDateTime: 0,
             dwHighDateTime: 0,
@@ -445,9 +460,7 @@ impl Process {
         let ticks = |t: windows_sys::Win32::Foundation::FILETIME| {
             (u64::from(t.dwHighDateTime) << 32) | u64::from(t.dwLowDateTime)
         };
-        // FILETIME counts 100-nanosecond intervals.
-        let cpu = Duration::from_nanos((ticks(kernel) + ticks(user)).saturating_mul(100));
-        Ok((memory.WorkingSetSize as u64, cpu))
+        Ok([ticks(created), ticks(exited), ticks(kernel), ticks(user)])
     }
 
     /// Whether the process is still running.
@@ -830,7 +843,56 @@ pub fn processes() -> io::Result<Vec<(u32, String)>> {
     Ok(all)
 }
 
-/// Each running process's parent, by process ID (a snapshot; PIDs may be reused).
+/// Has this process, and those it starts from now on, heed Ctrl+C again. One started in a process
+/// group of its own, as Kiln starts what stays in the background, ignores it, and hands that down.
+pub fn heed_ctrl_c() -> io::Result<()> {
+    // SAFETY: plain call; without a handler it only clears this process's "ignore" mark.
+    if unsafe { SetConsoleCtrlHandler(None, 0) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
+}
+
+/// Touches the console of process `pid` a few times a second, until that process ends.
+///
+/// Windows hands a Ctrl+C that a program sent (`GenerateConsoleCtrlEvent`) to its receivers only
+/// when somebody next uses the console. A reloader whose output goes to a log uses it for nothing
+/// else, and waits for its worker for ever. For a process of its own: it leaves its console for the
+/// other's, and ignores what is sent there.
+///
+/// # Errors
+/// There is no such process, or it got no console within a few seconds.
+pub fn keep_console_awake(pid: u32) -> io::Result<()> {
+    const TOUCH: Duration = Duration::from_millis(250);
+    let Some(process) = Process::open(pid)? else {
+        return Err(io::ErrorKind::NotFound.into());
+    };
+    // SAFETY: plain call, about this process alone; without a console it does nothing.
+    unsafe { FreeConsole() };
+    // It has its console a moment after it was started.
+    let mut tries = 0;
+    // SAFETY: plain call; `pid` names the process whose console is wanted.
+    while unsafe { AttachConsole(pid) } == 0 {
+        let error = io::Error::last_os_error();
+        tries += 1;
+        if tries > 40 || process.wait(TOUCH)?.is_some() {
+            return Err(error);
+        }
+    }
+    // Ctrl+C and Ctrl+Break there are the app's: ended by one, nothing would start this again.
+    // SAFETY: the handler is a plain function that lives as long as the process.
+    if unsafe { SetConsoleCtrlHandler(Some(swallow_ctrl_event), 1) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    while process.wait(TOUCH)?.is_none() {
+        // SAFETY: plain call. It asks the console something harmless: that is the touch.
+        unsafe { GetConsoleCP() };
+    }
+    Ok(())
+}
+
+/// Each running process's parent, by process ID (a snapshot). Windows keeps the ID of a parent that
+/// has ended, and gives that ID to a new process: compare [`Process::started`] before trusting it.
 pub fn process_parents() -> io::Result<std::collections::HashMap<u32, u32>> {
     // SAFETY: plain call; INVALID_HANDLE_VALUE is handled below.
     let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };

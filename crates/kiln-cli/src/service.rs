@@ -796,10 +796,23 @@ fn is_free(port: u16) -> bool {
 /// user's that Kiln started (ADR 0110), wherever it is.
 fn is_ours(holder: &kiln_coexist::Holder) -> bool {
     is_our_program(holder)
-        || supervisor().is_ok_and(|s| match s.status() {
-            Ok(ProcStatus::Running { pid }) => crate::site_app::started_by(holder.pid, pid),
-            _ => false,
+        || supervisor().is_ok_and(|s| {
+            // What it says of its own programs comes first: who is older is told by the PC's clock,
+            // and one that was set back would make strangers of them.
+            let workers = s.workers().ok().flatten().unwrap_or_default();
+            is_a_workers(&workers, holder.pid)
+                || match s.status() {
+                    Ok(ProcStatus::Running { pid }) => crate::site_app::started_by(holder.pid, pid),
+                    _ => false,
+                }
         })
+}
+
+/// Whether `pid` is one of the supervisor's own programs, or was started by one.
+fn is_a_workers(workers: &[kiln_supervisor::reconcile::WorkerState], pid: u32) -> bool {
+    let mut roots = workers.iter().filter(|w| w.up).filter_map(|w| w.pid);
+    roots.clone().any(|root| root == pid)
+        || roots.any(|root| crate::site_app::started_by(pid, root))
 }
 
 fn is_our_program(holder: &kiln_coexist::Holder) -> bool {
@@ -2321,6 +2334,26 @@ fn attach_ui(provider: &dyn ServiceProvider, record: &ServiceRecord) -> Result<(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// By what the supervisor says, not by the PC's clock, which may have been set back (I-170).
+    #[test]
+    fn a_program_the_supervisor_names_is_kilns_whenever_it_was_started() {
+        let me = std::process::id();
+        let worker = |pid, up| kiln_supervisor::reconcile::WorkerState {
+            pool: "nats".into(),
+            port: 4222,
+            up,
+            up_for_ms: None,
+            failing: false,
+            pid,
+        };
+        assert!(is_a_workers(
+            &[worker(None, true), worker(Some(me), true)],
+            me
+        ));
+        assert!(!is_a_workers(&[worker(Some(me), false)], me), "it ended");
+        assert!(!is_a_workers(&[], me));
+    }
 
     #[test]
     fn a_crash_looping_instance_says_so_and_where_to_look() {

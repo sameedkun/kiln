@@ -650,6 +650,10 @@ export const openLogFolder = (source: string) => invoke("open_log_folder", { sou
 export const openReleases = () => invoke("open_releases");
 /** Windows' open dialog for a .sql file (ADR 0056 §3). */
 export const pickSql = (title: string) => invoke<string | null>("pick_sql", { title });
+/** Windows' open dialog for a program: its path, or null. */
+export const pickProgram = (title: string) => invoke<string | null>("pick_program", { title });
+/** The same for a service's .toml file, which the app reads: what it is called and says, or null. */
+export const pickDefinition = (title: string) => invoke<{ kind: string; text: string } | null>("pick_definition", { title });
 /** Windows' save dialog, for where a dump goes. */
 export const pickSave = (title: string, name: string) => invoke<string | null>("pick_save", { title, name });
 /** Windows' folder dialog: the folder chosen, or null. */

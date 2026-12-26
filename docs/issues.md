@@ -1794,19 +1794,29 @@ commits and PRs.
 - **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
 - **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.
 
-### I-155: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
+### I-155: a service of your own could be left without its file or its program (fixed)
 
-- **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.
+- **Found:** 2026-12-26, by a review of defining one in the app. Both were in 0.1.6.
 - **Cause and effect:**
-  - `--as local` was taken for a free name in MongoDB. The copy went in beside MongoDB's own data, and one that
-    failed dropped all of it.
-  - A copy that failed dropped the database with what an app had written into it meanwhile.
-  - Once a field of a Redis hash had ended, any other difference in that hash counted as ended too: "verified",
-    with another value.
-  - A copy that stopped before it made anything left its note, so the next database of that name was taken for an
-    unfinished copy of Kiln's.
-  - An ended copy left a file with the source's password.
-- **Fix:** each has a test that fails without it.
+  - `kiln service undefine NATS`, in capitals, deleted `nats.toml` though a `nats` ran: Windows finds the file by any
+    letters, and Kiln looked for instances called `NATS`.
+  - A file with another `version` was kept while an instance had the old one. It ran on until it was restarted, and then
+    couldn't start, as Kiln knows only the version the file has. The command said it would stay on its version.
+- **Fix:** names in small letters only. Another version is refused while an instance is there, with what to do.
+- A kept file that isn't UTF-8 text was taken for none, and replaced without a word. It is said now.
+
+### I-156: what a service of your own would run could be shown wrongly (fixed)
+
+- **Found:** 2026-12-26, while the question was brought into the app. In 0.1.6, only in the terminal.
+- **Cause and effect:** `kiln service define` shows what a file would run, and asks.
+  - It put the program and its arguments together with spaces, so `C:\Program Files\x.exe` and `C:\Program` with
+    the argument `Files\x.exe` looked the same.
+  - The service's name, and a reason that repeats the file's words, were printed as they are. A stranger's file could
+    hold characters there that move a terminal's cursor, and draw over the lines above.
+  - Some characters that can't be seen were left as they are in the rest.
+- **Fix:** the command is written as Windows takes it, with quotes. Such characters are written out everywhere, and a name
+  with one is refused.
+- In passing: `--json`, which the app uses, left out that the program runs as you.
 
 ### I-157: Kiln's PHP didn't start beside another copy of the same PHP (fixed)
 
@@ -1838,3 +1848,50 @@ commits and PRs.
   UTC. A Go site was told about `APP_URL`. Doctor ran the lines of a log together.
 - In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
   looked at the wrong element, so it had passed.
+
+### I-170: another program's port was taken for an app's own (fixed)
+
+- **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.
+- **Cause:** whose port it is, is told by who started whom. Windows keeps naming a parent that has ended,
+  and gives its number to the next process: Django got the number of a stranger's dead parent.
+- **Effect:** rare, and wrong both ways: a start that worked was called a failure, and a stranger on the
+  app's port could have been shown under the project's name.
+- **Fix:** a parent that is younger than its child isn't one.
+
+### I-171: FastAPI didn't show an edit (fixed)
+
+- **Found:** 2026-12-26, with FastAPI's own tutorial: "Reloading…" in the log, and the old page for ever.
+- **Cause:** on Windows uvicorn ends its worker with Ctrl+C. What Kiln starts in the background ignores
+  Ctrl+C, and so does all that it starts. Heeding it wasn't enough: Windows hands on a Ctrl+C sent by a
+  program only when somebody next uses the console, and uvicorn's way around that is to print a space, which
+  goes to the log here. Without Kiln it is the same, as soon as its output goes to a file.
+- **Fix:** the apps' supervisor heeds Ctrl+C, and a companion process of an app touches its console. The
+  Scenario edits a real FastAPI project twice.
+
+### I-172: projects made by the tutorials were served as files, source included (fixed)
+
+- **Found:** 2026-12-26, with the frameworks' own first steps.
+- **Cause:** FastAPI's and Flask's tutorials write no list of what they need, and a Node server without a
+  framework has only its `start` script. Kiln knew neither.
+- **Fix:** the app in the code, and a script that runs a file with Node, are enough.
+
+### I-173: logs held colour codes, and the Doctor gave Node npm's version (fixed)
+
+- **Found:** 2026-12-26, with Express and Nuxt, which colour what they write to a pipe too.
+- **Effect:** `[32m200` in the app's log and in an editor. In a terminal, a program's output could have
+  moved the cursor over what Kiln says.
+- **Fix:** the supervisor leaves out what is meant for a terminal, for every program whose log it writes.
+
+### I-180: copying Redis and MongoDB could take away or miss what isn't Kiln's (fixed before it was released)
+
+- **Found:** 2026-12-26, by a review of ADR 0113's first version on real servers. Its own tests passed.
+- **Cause and effect:**
+  - `--as local` was taken for a free name in MongoDB. The copy went in beside MongoDB's own data, and one that
+    failed dropped all of it.
+  - A copy that failed dropped the database with what an app had written into it meanwhile.
+  - Once a field of a Redis hash had ended, any other difference in that hash counted as ended too: "verified",
+    with another value.
+  - A copy that stopped before it made anything left its note, so the next database of that name was taken for an
+    unfinished copy of Kiln's.
+  - An ended copy left a file with the source's password.
+- **Fix:** each has a test that fails without it.

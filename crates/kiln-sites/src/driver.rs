@@ -30,6 +30,8 @@ pub enum Driver {
     Nuxt,
     Nest,
     Express,
+    /// A server of Node's without a framework Kiln knows.
+    Node,
     /// Another program, which the project's `kiln.toml` names.
     App,
 }
@@ -57,6 +59,7 @@ impl Driver {
             Self::Nuxt => "nuxt",
             Self::Nest => "nest",
             Self::Express => "express",
+            Self::Node => "node",
             Self::App => "app",
         }
     }
@@ -76,6 +79,7 @@ impl Driver {
                 | Self::Nuxt
                 | Self::Nest
                 | Self::Express
+                | Self::Node
                 | Self::App
         )
     }

@@ -78,8 +78,16 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - `kiln footprint` doesn't count the programs an app runs, such as `go`: they aren't Kiln's.
 - A project with an `index.html` at its root is served as files until `[app]` names a command.
 - The app runs with the `PATH` Kiln had when it was started from `kiln app start` last.
-- Tried with Go, Node and a Python program in place of Django. Real Django, FastAPI, Flask, Next, Nuxt, Nest
-  and Rust projects are recognised by tests on their files, and weren't run.
+- Run for real on 2026-12-26, each as its own starter or tutorial makes it, on Windows: Django 6.1, FastAPI
+  0.168, Flask 3.1, Next 16.5, Nuxt 4 and Nest with npm, Express 4, a plain Node server, axum, actix-web and Go.
+  Each over HTTPS at its name, killed, stopped, and edited where it reloads. Not tried: Bun, Deno, Yarn, uv
+  and Pipenv (not on the PC), pnpm, and any of them on Linux.
+- Nest's watcher stays up when its server dies, and waits for an edit or `kiln app restart`.
+- Next 16.2 and later don't reload edited pages at the site's name before their configuration allows it, nor
+  does an older one with a list that lacks the name. Kiln says so.
+- A project of files with a script like `node server.js` is taken for a server. The folder with its pages can
+  be linked instead.
+- Each app on Windows has a small process of Kiln's beside it, for reloaders that use Ctrl+C.
 
 ## AI assistants
 
@@ -100,5 +108,9 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   commands or queue workers. Other sites show a request's time and status.
 - Unlinking a site, unparking a folder and removing a proxy can't be undone from History: they are Kiln's own
   records, not changes to the PC. Linking the folder again brings a site back without its HTTPS and other names.
+- Defining a service of your own that Kiln downloads takes a file. The form changes the rest of one, not its
+  address or checksum.
+- A page of the app that ran somebody else's script could say yes for the user, to a program of its own as to
+  `kiln tinker` ([ADR 0115](../adr/0115-defining-a-service-in-the-app.md)). It loads nothing from elsewhere.
 - The design gallery shows the app's components and its tray popup, not its pages. Those are looked at and
   checked in the dev harness, with a made-up Kiln behind them.

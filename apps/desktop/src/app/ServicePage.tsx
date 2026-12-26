@@ -10,9 +10,10 @@ import { Status } from "../components/Status";
 import { Tabs } from "../components/Tabs";
 import { Tag } from "../components/Tag";
 import { TextField } from "../components/TextField";
-import { type Instance, type LogSources, type ServiceSnapshotsList, type ServiceDatabases, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
+import { type Instance, type LogSources, type ServicesCatalog, type ServiceSnapshotsList, type ServiceDatabases, type ServiceUpdates, type ServicesList, type SitesList } from "./api";
 import { useChanges } from "./Change";
 import { ConfigEditor } from "./ConfigEditor";
+import { DefineDialog } from "./DefineDialog";
 import { downLabel, mainPort, serviceState } from "./Home";
 import { useRead } from "./hooks";
 import { LogPanel } from "./LogsPage";
@@ -456,6 +457,10 @@ function ServiceTools({
   onOpen: (o: Open) => void;
 }) {
   const { run, open: visit, confirm } = useChanges();
+  // A program of the user's own (ADR 0115), also when its file can't be read.
+  const catalog = useRead<ServicesCatalog>("services.catalog").data;
+  const own = !i.external && (catalog?.kinds.some((k) => k.kind === i.kind && k.defined) || catalog?.wrong?.some((k) => k.kind === i.kind));
+  const [define, setDefine] = useState(false);
   const tool = (name: string) => hosts.find((h) => h.startsWith(`${name}.`));
   const browsers = i.databases && i.kind !== "mongodb" ? (i.kind === "postgres" ? [["adminer", "Adminer"]] : [["pma", "phpMyAdmin"], ["adminer", "Adminer"]]) : [];
   const item = (title: string, detail: string, action: string, onClick: () => void, danger = false) => (
@@ -467,9 +472,12 @@ function ServiceTools({
     </Row>
   );
   return (
+    <>
     <Section title="Tools">
       {!i.project && item("Wire a site to it", "Points a site's .env at it; shows the old and new values first.", "Choose a site…", () => onOpen("wire"))}
       {Object.keys(i.ports).length > 0 && item("Change a port", "Moves it to another port. Sites wired to it keep the old one until you wire them again.", "Change…", () => onOpen("ports"))}
+      {own && item("Change how it runs", "Its program, arguments, ports and .env keys, as you wrote them.", "Change…", () => setDefine(true))}
+
       {["mysql", "mariadb", "postgres"].includes(i.kind) && !i.external && item("Edit its settings", "Its own configuration file, checked before it's saved.", "Edit…", onEdit)}
       {i.databases && i.kind !== "mongodb" && item("Dump", "Every database, or one, to a .sql file with its own tool.", "Dump…", () => onOpen("dump"))}
       {i.databases && i.kind !== "mongodb" && item("Restore", "Loads a .sql file into it.", "Restore…", () => onOpen("restore"))}
@@ -495,6 +503,8 @@ function ServiceTools({
       {item("Restart", "Stops it and starts it again.", "Restart", () => run(["service", "restart", i.name], `Restarted ${i.name}.`))}
       {item("Remove", "Removes it from Kiln; you choose whether its data stays.", "Remove…", () => onOpen("remove"), true)}
     </Section>
+    {define && <DefineDialog of={i.kind} onClose={() => setDefine(false)} />}
+    </>
   );
 }
 

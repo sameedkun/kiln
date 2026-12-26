@@ -197,6 +197,23 @@ pub fn version_of(program: &Path, before: &[String]) -> Option<String> {
     status.success().then_some(line)
 }
 
+impl Tool {
+    /// Its version, in one line. npm is run by Node, and both are named: each has one of its own.
+    #[must_use]
+    pub fn version(&self) -> Option<String> {
+        let version = version_of(&self.program, &self.before)?;
+        let Some(script) = self.before.first() else {
+            return Some(version);
+        };
+        let name = Path::new(script)
+            .file_stem()
+            .map(|s| s.to_string_lossy().trim_end_matches("-cli").to_owned())
+            .unwrap_or_default();
+        let node = version_of(&self.program, &[])?;
+        Some(format!("Node {node}, with {name} {version}"))
+    }
+}
+
 /// The first version number in a line: `3.13.2` in `Python 3.13.2`.
 fn number_in(line: &str) -> Option<&str> {
     line.split_whitespace()

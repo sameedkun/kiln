@@ -732,11 +732,21 @@ kiln service attach [OPTIONS] --port <PORT> <KIND>
 Make a program of your own a service Kiln can run, from a small file that says how: shown first, and kept in Kiln's folder.
 
 ```text
-kiln service define [OPTIONS] <FILE>
+kiln service define [OPTIONS] [FILE]
 ```
 
-- `<FILE>`: The file, called after the service: nats.toml
+- `[FILE]`: The file, called after the service: nats.toml
 - `-y, --yes`: Do not ask for confirmation
+
+#### `kiln service definition`
+
+Show what Kiln keeps of a service of your own.
+
+```text
+kiln service definition [OPTIONS] <KIND>
+```
+
+- `<KIND>`: Its name, e.g. nats
 
 #### `kiln service undefine`
 

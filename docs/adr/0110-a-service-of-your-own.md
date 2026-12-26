@@ -21,7 +21,7 @@ Windows from their own publisher, so Kiln can't offer them natively whatever it 
 3. **`kiln service define <file>`** checks the file, shows what it would run, asks, and keeps a copy. Again for a
    changed one, with what was before. `undefine` forgets it, once no instance is left.
 4. **The user's, never a project's.** `kiln.toml` can ask for a kind by name and can't define one. The app can add an
-   instance; defining is only in the terminal.
+   instance; defining was only in the terminal, until [ADR 0115](0115-defining-a-service-in-the-app.md) on the same day.
 5. **A file that is wrong is only its own trouble:** its service isn't started, with the reason, and the others are.
 6. **Whose program it is** was told by its folder. One from outside Kiln's folder is Kiln's when the services
    supervisor started it.
@@ -31,11 +31,12 @@ Windows from their own publisher, so Kiln can't offer them natively whatever it 
 - Kiln knows of such a service what the file says: no snapshots, no updates, no check that it only listens on
   this PC.
 - Without `stop`, it is ended after the usual ten seconds.
-- An instance keeps the version it was added with. A newer one in the file is for the next instance, and
-  `kiln service update` leaves it alone.
+- An instance keeps the version it was added with, and Kiln knows only the version the file has. So another one is
+  refused while an instance is there ([I-155](../issues.md#i-155)); this said first that it is for the next
+  instance. `kiln service update` leaves it alone.
 - A running instance goes on as it was started until it is started again, whatever becomes of its file. It then
   gets a port for each the file names.
-- Another download under the version an instance has is refused: the two would be one folder.
+- Another download under the version an instance has is refused too: the two would be one folder.
 - The definition's texts are kept in memory for as long as the program runs, once for each change.
 - Checked with NATS 2.15.4 as a download, and with a Mailpit from another folder.
 

@@ -90,6 +90,10 @@ const COMMANDS: &[(&[&str], bool)] = &[
     // Servers Kiln doesn't run (ADR 0091): kept or forgotten, never changed.
     (&["service", "attach"], false),
     (&["service", "detach"], false),
+    // A program of the user's own as a service (ADR 0115): what it would run is shown first, and
+    // the yes is to that. Only the app's staged text, never a file.
+    (&["service", "define"], true),
+    (&["service", "undefine"], true),
     // Where new services keep their data (ADR 0092 §5): checked by kiln, nothing moved.
     (&["service", "data-folder"], false),
     (&["service", "rollback"], true),
@@ -212,6 +216,20 @@ fn refused_option(args: &[String]) -> Option<String> {
                 .into(),
         );
     }
+    // A name that isn't known here is a file to clap, so only these pass, each with its value.
+    if starts(&["service", "define"]) {
+        let (pairs, rest) = args[2..].as_chunks::<2>();
+        let known = pairs.iter().all(|[name, value]| {
+            matches!(name.as_str(), "--staged" | "--kind" | "--shown") && !value.starts_with('-')
+        });
+        let staged = pairs.iter().any(|[name, _]| name == "--staged");
+        if !known || !staged || !rest.is_empty() {
+            return Some(
+                "through the API, `service define` takes the app's staged text (--staged, --kind), not a file"
+                    .into(),
+            );
+        }
+    }
     if starts(&["updates", "install"]) && has("--from") {
         return Some("through the API, Kiln updates only from its own releases".into());
     }
@@ -330,6 +348,34 @@ mod tests {
             ),
             Ok(())
         );
+    }
+
+    #[test]
+    fn a_service_is_defined_only_from_the_apps_text() {
+        for good in [
+            "service define --staged ab --kind nats",
+            "service define --kind nats --staged ab --shown cd",
+            "service undefine nats",
+        ] {
+            assert_eq!(check(&args(good), Mode::Preview), Ok(()), "{good}");
+            assert_eq!(check(&args(good), Mode::Apply), Ok(()), "{good}");
+        }
+        for bad in [
+            "service define",
+            "service define C:/x/nats.toml",
+            "service define --kind nats",
+            "service define --staged ab --kind nats C:/x/nats.toml",
+            "service define C:/x/nats.toml --staged ab --kind nats",
+            "service define --staged=ab --kind nats",
+            "service define --staged --kind nats",
+            "service define --staged ab --kind nats --from C:/x",
+            "service define --staged ab -- C:/x/nats.toml",
+            "service define --staged ab --kind nats --yes",
+        ] {
+            for mode in [Mode::Preview, Mode::Apply] {
+                assert!(check(&args(bad), mode).is_err(), "{bad}");
+            }
+        }
     }
 
     #[test]

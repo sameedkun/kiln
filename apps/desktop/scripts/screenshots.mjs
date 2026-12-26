@@ -41,6 +41,19 @@ try {
     shot("home-light", { scheme: "light" }),
     shot("site", { page: "site:shop.test" }),
     shot("services", { page: "services" }),
+    shot("own-service", {
+      page: "services",
+      clip: "dialog[open]",
+      before: async (page) => {
+        await button(page, "Add a service").click();
+        await page.getByRole("menuitem", { name: "A program of your own…" }).click();
+        await page.getByLabel("Name", { exact: true }).fill("NATS");
+        await page.getByLabel("Program", { exact: true }).fill("D:\\Tools\\nats-server.exe");
+        await page.getByLabel("Arguments", { exact: true }).fill("--addr 127.0.0.1 --port {port} --store_dir {data} --jetstream");
+        await page.getByLabel("Port 1", { exact: true }).fill("4222");
+        await page.getByLabel("For a site's .env (optional)", { exact: true }).fill("NATS_URL=nats://127.0.0.1:{port}");
+      },
+    }),
     shot("php", { page: "php" }),
     shot("history", { page: "history", hover: "li:has-text('CACHE_STORE')" }),
     shot("logs", { page: "site:shop.test", before: (page) => tab(page, "Logs").click() }),

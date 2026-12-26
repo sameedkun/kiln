@@ -1,0 +1,15 @@
+name = "Odd \"words\""
+program = 'C:\Program Files\Odd\new\tool.exe'
+args = ["--port", "{port}", "a b", "", 'C:\x\', "say \"hi\"", "{{as it is}}", "tab\u0009here", "é 😀", "\u007f"]
+stop = ["{program}", "stop"]
+web = "http"
+
+[ports]
+main = 4222
+http = 8222
+
+[dotenv]
+ODD_URL = "x://127.0.0.1:{port}/?a=b#c"
+
+[variables]
+ODD_LOG = '{data}\log'

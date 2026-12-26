@@ -61,6 +61,8 @@ pub struct AppFacts {
     pub taken_by: Option<String>,
     /// It listens for the whole network.
     pub wide: bool,
+    /// What its own configuration is missing to work in full at its name.
+    pub advice: Option<String>,
     /// The end of its log, when it keeps ending.
     pub last_lines: String,
 }
@@ -1075,8 +1077,16 @@ fn app(app: &AppFacts, folder: &Path, out: &mut Vec<Finding>) {
             start,
         ),
     });
+    remarks(app, &port, out);
+}
+
+/// What the app does that its user may not know of.
+fn remarks(app: &AppFacts, port: &str, out: &mut Vec<Finding>) {
+    if let Some(advice) = &app.advice {
+        out.push(finding(Area::Answer, Status::Warn, advice.clone()));
+    }
     if app.wide {
-        out.push(found(
+        out.push(finding(
             Area::Answer,
             Status::Warn,
             format!("its app listens for your whole network on {port}, not only for this PC: its own code decides that, and 127.0.0.1 keeps it here"),
@@ -1548,6 +1558,14 @@ mod tests {
                     ..AppFacts::default()
                 },
                 "whole network",
+            ),
+            (
+                AppFacts {
+                    state: AppState::Running,
+                    advice: Some("allowedDevOrigins".into()),
+                    ..AppFacts::default()
+                },
+                "allowedDevOrigins",
             ),
         ];
         for (facts, says) in cases {

@@ -139,4 +139,4 @@ databases, Redis, Mailpit, RustFS and Reverb. Two things have been tried less:
 
 ## Something Kiln doesn't have
 
-A small file makes any Windows program a service: [Run a service of your own](your-own-service.md).
+Any Windows program can be a service: [Run a service of your own](your-own-service.md).
