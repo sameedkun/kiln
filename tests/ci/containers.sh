@@ -30,5 +30,6 @@ for engine in docker podman; do
   "$engine" rm -f "kiln-$engine-shop" "kiln-$engine-hidden" "kiln-$engine-old" > /dev/null
 done
 [ "$status" = 0 ] || exit "$status"
-# One after the other: each has servers of its own.
+# One after the other: each has servers of its own, which the supervisor beside kiln runs.
+cargo build -p kiln-supervisor --locked -q
 cargo test -p kiln-cli --locked --test containers -- --ignored --nocapture --test-threads=1

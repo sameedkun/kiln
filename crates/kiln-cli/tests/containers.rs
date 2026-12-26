@@ -19,7 +19,7 @@ use std::time::{Duration, Instant};
 /// Public, without Docker Hub's limit on how often a machine may ask. The last part of the name,
 /// which Kiln goes by, is the same.
 const REGISTRY: &str = "public.ecr.aws/docker/library";
-const PASSWORD: &str = "s3cret pass'word";
+const PASSWORD: &str = "s3cret pass+word!";
 
 fn output(command: &mut Command) -> (bool, String) {
     let out = command.stdin(Stdio::null()).output().unwrap();
@@ -74,7 +74,10 @@ impl Container {
             if ok {
                 return;
             }
-            assert!(Instant::now() < deadline, "{}: {text}", self.name);
+            if Instant::now() > deadline || text.contains("is not running") {
+                let (_, log) = output(Command::new("docker").args(["logs", &self.name]));
+                panic!("{}: {text}\n{log}", self.name);
+            }
             std::thread::sleep(Duration::from_secs(2));
         }
     }
@@ -274,10 +277,17 @@ impl Postgres {
     /// A server of the machine's `PostgreSQL`, recorded as Kiln's own service `ours`.
     fn as_kilns(kiln: &Kiln, programs: &Path) -> Self {
         let services = kiln.dir.path().join("data/kiln/services");
-        std::fs::create_dir_all(services.join("bin/postgres")).unwrap();
+        let kilns_bin = services.join("bin/postgres/test/bin");
+        std::fs::create_dir_all(&kilns_bin).unwrap();
         std::fs::create_dir_all(services.join("ours")).unwrap();
-        std::os::unix::fs::symlink(programs, services.join("bin/postgres/test")).unwrap();
         let (bin, data) = (programs.join("bin"), services.join("ours/data"));
+        for (program, name) in [
+            ("postgres", "kiln-postgres"),
+            ("psql", "psql"),
+            ("pg_dump", "pg_dump"),
+        ] {
+            std::os::unix::fs::symlink(bin.join(program), kilns_bin.join(name)).unwrap();
+        }
         let port = std::net::TcpListener::bind(("127.0.0.1", 0))
             .unwrap()
             .local_addr()

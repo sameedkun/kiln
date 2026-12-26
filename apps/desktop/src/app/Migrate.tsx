@@ -442,14 +442,14 @@ function Databases({ from, to, choice, setChoice, onPreview }: { from: Instance;
       >
         {rows.length === 0 && <li className={empty}>{from.name} has no databases besides the server's own.</li>}
         {rows.map((r) => (
-          <Row key={r.name} columns="minmax(180px,1.2fr) 90px minmax(120px,1fr) 260px">
+          <Row key={r.name} columns="minmax(130px,1.2fr) 80px minmax(110px,1fr) minmax(180px,260px)">
             <span className="flex min-w-0 text-sm font-semibold">
               <Checkbox checked={r.ticked} onChange={(on) => setChoice({ ...choice, ticked: { ...choice.ticked, [r.name]: on } })}>
                 {r.name}
               </Checkbox>
             </span>
             <Detail mono>{size(r.bytes)}</Detail>
-            <Detail title={r.used_by.join(", ")}>{r.used_by.length ? `used by ${fewNames(r.used_by)}` : "no site in Kiln uses it"}</Detail>
+            <Detail title={r.used_by.join(", ")}>{r.used_by.length ? `used by ${fewNames(r.used_by)}` : "no site in Kiln"}</Detail>
             {r.why && r.ticked ? (
               <TextField
                 label={`${r.why}: copy it as`}
