@@ -1026,18 +1026,15 @@ impl Daemon {
         self.read(&["service", "logs", name, "--lines", &lines])
     }
 
-    /// `params.name`, an instance Kiln has: only then does it reach the command line.
+    /// `params.name`, an instance Kiln has or an attached server: only then does it reach the
+    /// command line.
     fn instance_param<'a>(&self, params: &'a Value) -> Result<&'a str, RpcError> {
         let name = params["name"]
             .as_str()
             .ok_or_else(|| RpcError::kiln("params.name (an instance) is missing"))?;
         let (store, _) = kiln_state::StateStore::open_dir(&self.paths.state)
             .map_err(|e| RpcError::kiln(e.to_string()))?;
-        if store
-            .service(name)
-            .map_err(|e| RpcError::kiln(e.to_string()))?
-            .is_none()
-        {
+        if !is_there(&store, name).map_err(RpcError::kiln)? {
             return Err(RpcError::kiln(format!("no service called {name}")));
         }
         Ok(name)
@@ -1493,9 +1490,35 @@ fn log_paths(data: &Value) -> LogPaths {
         .collect()
 }
 
+/// Whether `name` is one of Kiln's instances or a server attached to it (ADR 0091): the app lists
+/// what is on either (I-192).
+fn is_there(store: &kiln_state::StateStore, name: &str) -> Result<bool, String> {
+    if store.service(name).map_err(|e| e.to_string())?.is_some() {
+        return Ok(true);
+    }
+    let attached = store
+        .setting(kiln_services::ATTACHED_KEY)
+        .map_err(|e| e.to_string())?;
+    Ok(attached
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .is_some_and(|all| all.get(name).is_some()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_attached_server_is_there_as_kilns_own_are() {
+        let mut store = kiln_state::StateStore::open_in_memory().unwrap();
+        assert_eq!(is_there(&store, "theirs"), Ok(false));
+        let attached = r#"{"theirs": {"kind": "mysql", "port": 3306, "user": "root"}}"#;
+        store
+            .set_setting(kiln_services::ATTACHED_KEY, attached)
+            .unwrap();
+        assert_eq!(is_there(&store, "theirs"), Ok(true));
+        assert_eq!(is_there(&store, "--help"), Ok(false));
+    }
 
     const RUNNING: ProcStatus = ProcStatus::Running { pid: 1 };
     const EXITED: ProcStatus = ProcStatus::Stale { pid: 1 };

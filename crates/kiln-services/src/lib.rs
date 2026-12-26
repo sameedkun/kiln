@@ -36,6 +36,9 @@ pub use install::{InstallError, install, install_into_folder};
 /// `.exe` on Windows, nothing elsewhere.
 pub const EXE_SUFFIX: &str = std::env::consts::EXE_SUFFIX;
 
+/// The setting that holds the servers attached to Kiln (ADR 0091), as JSON by name.
+pub const ATTACHED_KEY: &str = "services.external";
+
 /// Windows' "a DLL was not found" exit status, from a program that couldn't start.
 pub(crate) const STATUS_DLL_NOT_FOUND: i32 = 0xC000_0135_u32.cast_signed();
 

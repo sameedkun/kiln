@@ -2619,6 +2619,11 @@ CREATE DEFINER=app@localhost SQL SECURITY INVOKER VIEW named AS SELECT v FROM t 
         try {
             $found = (Kiln daemon call migrate.scan | ConvertFrom-Json).servers | Where-Object { $_.port -eq 3399 }
             if ($found.kind -ne 'mariadb' -or $found.attached -ne 'foreign') { throw "migrate.scan: $($found | ConvertTo-Json)" }
+            # What the app chooses from: the databases of the server it doesn't run, and of Kiln's (I-192).
+            $theirs = (Kiln daemon call services.databases '{\"name\":\"foreign\"}' | ConvertFrom-Json).databases
+            if (@($theirs.name) -notcontains 'kiln_foreign') { throw "services.databases foreign: $($theirs | ConvertTo-Json)" }
+            Kiln daemon call services.snapshots '{\"name\":\"foreign\"}' | Out-Null
+            Kiln daemon call services.databases '{\"name\":\"mysql-8.4\"}' | Out-Null
             $words = '\"migrate\",\"databases\",\"foreign\",\"mysql-8.4\",\"--as\",\"kiln_foreign=from_app\",\"--\",\"kiln_foreign\",\"kiln_new\"'
             $id = ((Kiln daemon call jobs.start ('{\"args\":[' + $words + '],\"mode\":\"preview\"}')) | ConvertFrom-Json).job
             $job = WaitJob $id

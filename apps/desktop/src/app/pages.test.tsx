@@ -391,6 +391,19 @@ describe("a service's page (ADR 0068)", () => {
     expect(screen.getByText("DB_CONNECTION")).toBeTruthy();
   });
 
+  it("offers nothing for an attached server that Kiln can't do (ADR 0091)", async () => {
+    const theirs = { name: "mysql-3390", kind: "mysql", version: "external", ports: { mysql: 3390 }, main_port: 3390, used_by: [], web: null, databases: true, enabled: true, running: true, external: true, project: null, env: [] };
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [theirs] });
+    answers["sites.list"] = () => ({ parked: [], sites: [], proxies: [], skipped: [], warnings: [] });
+    answers["services.catalog"] = () => ({ kinds: [], folder: "", default: "" });
+    shell(<ServicePage name="mysql-3390" go={() => {}} />);
+    expect(await screen.findByText("in its own app: Kiln doesn't run it")).toBeTruthy();
+    await userEvent.click(screen.getByRole("tab", { name: "Tools" }));
+    const buttons = screen.getAllByRole("button").map((b) => b.textContent);
+    expect(buttons).toContain("Detach");
+    for (const no of ["Restart", "Change…", "Edit…", "Remove…", "Stop"]) expect(buttons).not.toContain(no);
+  });
+
   it("reads sizes as people do", () => {
     expect(size(0)).toBe("0 B");
     expect(size(2048)).toBe("2.0 KB");
