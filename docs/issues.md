@@ -1928,7 +1928,8 @@ commits and PRs.
 - **Cause:** the server writes a `FLOAT` as text with six digits, and `mysqldump` takes that. Kiln compares two
   dumps, which are rounded alike.
 - **Effect:** in 0.1.6 and before. Snapshots, dumps and worktrees' copies are such dumps too.
-- **Fix:** the source is asked which values its text doesn't hold. Those columns are named before copying, and
+- **Fix:** the source is asked which values its text doesn't hold, once for the plan and again after the dump.
+  Those columns are named before copying, and
   the copy isn't called verified. A snapshot and a dump say so, and so does the question before a rollback.
 
 ### I-181: another server could be taken for Kiln's, or for the attached one (fixed)
@@ -1961,6 +1962,16 @@ commits and PRs.
 - **Effect:** when `CREATE DATABASE` failed, for example because somebody else had just made it, Kiln went on to
   drop that name.
 - **Fix:** what Kiln didn't make, it doesn't drop.
+
+### I-187: the check of a copy saw one of several events, and not a trigger typed in small letters (fixed)
+
+- **Found:** 2026-12-26, by copying between real MariaDB 12.3 and MySQL 9.7.
+- **Cause:** `mysqldump` writes all events in one block, of which Kiln read the first. `mariadb-dump` writes a
+  trigger the way it was typed: `trigger tr before insert`.
+- **Effect:** from MySQL to MySQL a missing second event would have gone unsaid. Between the two kinds, a whole
+  copy was "not verified". Events after the first also kept an account the new server doesn't have, once a fix
+  of this day was in; that was never released.
+- **Fix:** each event is read and changed, up to where the client ends it.
 
 ### I-186: the app didn't show what a copy had changed (fixed)
 

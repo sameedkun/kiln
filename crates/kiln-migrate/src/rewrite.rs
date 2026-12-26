@@ -39,6 +39,8 @@ pub struct Portable<'a, R> {
     has: Option<Has<'a>>,
     /// The destination has `NO_AUTO_CREATE_USER` no more.
     drop_old_mode: bool,
+    /// What ends a statement now, as the client reading the dump sees it.
+    delimiter: Vec<u8>,
     line: Vec<u8>,
     at: usize,
     first: bool,
@@ -60,7 +62,7 @@ enum Skip {
     No,
     /// In an `INSERT` whose rows go on over more lines (`mariadb-dump`).
     Rows,
-    /// In a `DELIMITER ;;` block, its `CREATE` seen: the rest is the user's own code.
+    /// After a `CREATE` that ends in the `DELIMITER` of its block: the rest is the user's own code.
     Body,
 }
 
@@ -80,6 +82,7 @@ impl<'a, R: BufRead> Portable<'a, R> {
             dump,
             has,
             drop_old_mode: false,
+            delimiter: b";".to_vec(),
             line: Vec::new(),
             at: 0,
             first: true,
@@ -123,9 +126,16 @@ impl<'a, R: BufRead> Portable<'a, R> {
                 }
             }
             Skip::Body => {
-                // Back to `;`: another `DELIMITER` line is in a comment of the user's code.
-                if self.line.trim_ascii_end() == b"DELIMITER ;" {
+                // Where the client ends it too. Between events there is no `DELIMITER ;`, and a line
+                // like it can be in a comment of the user's.
+                if self.ends_statement() {
                     self.skip = Skip::No;
+                }
+            }
+            Skip::No if self.line.starts_with(DELIMITER) => {
+                let word = self.line[DELIMITER.len()..].trim_ascii();
+                if !word.is_empty() {
+                    self.delimiter = word.to_vec();
                 }
             }
             Skip::No if self.line.starts_with(b"INSERT INTO ") => {
@@ -158,12 +168,12 @@ impl<'a, R: BufRead> Portable<'a, R> {
                     self.changes.definers += 1;
                 }
                 // Past the block's CREATE line, whether it named an account or not.
-                if self.line.starts_with(b"CREATE DEFINER=")
+                let begins = self.line.starts_with(b"CREATE DEFINER=")
                     || self.line.starts_with(b"CREATE PROCEDURE ")
                     || self.line.starts_with(b"CREATE FUNCTION ")
                     || self.line.starts_with(b"/*!50003 CREATE*/")
-                    || self.line.starts_with(b"/*!50106 CREATE*/")
-                {
+                    || self.line.starts_with(b"/*!50106 CREATE*/");
+                if begins && !self.ends_statement() {
                     self.skip = Skip::Body;
                 }
             }
@@ -173,6 +183,10 @@ impl<'a, R: BufRead> Portable<'a, R> {
 }
 
 impl<R: BufRead> Portable<'_, R> {
+    fn ends_statement(&self) -> bool {
+        self.line.trim_ascii_end().ends_with(&self.delimiter)
+    }
+
     /// The collation after `mark` replaced, if the destination lacks it.
     fn known_collation(&mut self, mark: &[u8]) {
         let Some(has) = &mut self.has else {
@@ -222,6 +236,8 @@ fn is_sandbox(line: &[u8]) -> bool {
 }
 
 const ALTER_DATABASE: &[u8] = b"ALTER DATABASE ";
+
+const DELIMITER: &[u8] = b"DELIMITER ";
 
 /// `/*!50001 SET collation_connection      = utf8mb4_unicode_ci */;`, for a view, or with 50003
 /// for the rest.
@@ -366,7 +382,7 @@ mod tests {
         // In a row, or in the user's own code, after a comment that looks like its end.
         for text in [
             "INSERT INTO `t` VALUES ('NO_AUTO_CREATE_USER');\n",
-            "DELIMITER ;;\nCREATE DEFINER=CURRENT_USER PROCEDURE `p`()\nBEGIN\n/*\nDELIMITER ;;\n\
+            "DELIMITER ;;\nCREATE DEFINER=CURRENT_USER PROCEDURE `p`()\nBEGIN\n/*\nDELIMITER ;\n\
              /*!50003 SET sql_mode              = 'NO_AUTO_CREATE_USER' */ ;\nEND ;;\nDELIMITER ;\n",
         ] {
             let mut out = String::new();
@@ -376,6 +392,48 @@ mod tests {
                 .unwrap();
             assert_eq!(out, text);
         }
+    }
+
+    /// As `mysqldump` 8.4 and 9.7 write them: `DELIMITER ;` comes once, after the last one.
+    #[test]
+    fn every_event_of_several_is_changed_and_the_databases_name_goes_from_each() {
+        let event = |name: &str| {
+            format!(
+                "DELIMITER ;;\n\
+                 ALTER DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_bin ;;\n\
+                 /*!50003 SET sql_mode              = 'NO_AUTO_CREATE_USER' */ ;;\n\
+                 /*!50003 SET collation_connection  = utf8mb4_uca1400_ai_ci */ ;;\n\
+                 /*!50106 CREATE*/ /*!50117 DEFINER=`app`@`%`*/ /*!50106 EVENT `{name}` ON SCHEDULE EVERY 1 DAY DO BEGIN\n\
+                 DELETE FROM t; -- DELIMITER ;\n\
+                 END */ ;;\n\
+                 /*!50003 SET sql_mode              = @saved_sql_mode */ ;;\n\
+                 ALTER DATABASE `shop` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci ;;\n"
+            )
+        };
+        let dump = format!("{}{}{}DELIMITER ;\n", event("a"), event("b"), event("c"));
+        let mut reader =
+            Portable::new(dump.as_bytes(), |c| !c.contains("uca1400")).without_old_modes();
+        let mut out = String::new();
+        reader.read_to_string(&mut out).unwrap();
+        let changes = reader.changes();
+        assert_eq!(
+            (changes.definers, changes.collations, changes.modes),
+            (3, 3, 3),
+            "{out}"
+        );
+        for gone in ["`app`", "`shop`", "uca1400", "NO_AUTO_CREATE_USER"] {
+            assert!(!out.contains(gone), "{gone} in {out}");
+        }
+        assert_eq!(out.matches("DELETE FROM t; -- DELIMITER ;").count(), 3);
+
+        let mut renamed = String::new();
+        Portable::renamed(dump.as_bytes())
+            .read_to_string(&mut renamed)
+            .unwrap();
+        assert!(
+            !renamed.contains("`shop`") && renamed.matches("`app`").count() == 3,
+            "{renamed}"
+        );
     }
 
     #[test]

@@ -101,6 +101,7 @@ pub fn create(project: &Path, instance: &str) -> Result<(), String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let database = database_name(&name);
+    crate::dump::on_its_port(&record, provider, &dirs)?;
     match provider.create_database(&dirs, &record.ports, &database) {
         Some(Ok(true)) => say!("Created the database {database} on {instance}."),
         Some(Ok(false)) => say!("{instance} already has a database {database}; WordPress uses it."),

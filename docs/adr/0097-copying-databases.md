@@ -106,4 +106,5 @@ goes wrong in practice:
 3. **The note of an unfinished copy** (§5) holds the database's mark, as worktrees' databases have (ADR 0098). Only
    the database with that mark is replaced (I-184). A note of 0.1.6 has none: Kiln can't tell, and refuses.
 4. **`NO_AUTO_CREATE_USER`** is left out for MySQL 8 and later only (I-182).
-5. What a copy changed (accounts, collations, that mode) is in its report, so the app shows it (I-186).
+5. Of several events every one is changed and compared, not only the first (I-187).
+6. What a copy changed (accounts, collations, that mode) is in its report, so the app shows it (I-186).

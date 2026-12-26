@@ -8,6 +8,8 @@ use std::io::{BufRead, BufReader, IsTerminal, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use kiln_services::copy::Endpoint;
+
 /// A database name as Kiln passes it: not empty, and not something a tool would read as an
 /// option.
 fn check_name(database: Option<&str>) -> Result<(), String> {
@@ -45,7 +47,7 @@ pub fn list(name: &str) -> Result<(), String> {
         .ok_or_else(|| format!("{} has no databases to list", provider.display_name()))??;
     let users = crate::service::database_users(&record);
     let unfinished = |db: &str| {
-        let server = kiln_services::copy::Endpoint {
+        let server = Endpoint {
             provider,
             dirs: &dirs,
             ports: &record.ports,
@@ -273,7 +275,7 @@ pub(crate) fn running(
 /// Refuses to go on when the program on an instance's port isn't that instance (I-181): a server of
 /// another tool that took the port while Kiln's was off has databases of its own under the same
 /// names, and the other way round for an attached one. Nobody there is for its client to say.
-fn on_its_port(
+pub(crate) fn on_its_port(
     record: &kiln_state::ServiceRecord,
     provider: &'static dyn kiln_services::ServiceProvider,
     dirs: &kiln_services::InstanceDirs,
@@ -292,7 +294,7 @@ fn on_its_port(
     if record.version == crate::external::VERSION {
         return if kilns {
             Err(format!(
-                "port {port}, where {name} was, is one of Kiln's own services now: start {name} on another port and attach it again"
+                "port {port}, where {name} was, is one of Kiln's own services now: give Kiln's another one with `kiln service port`, or start {name} on another port, then `kiln service detach {name}` and attach it again"
             ))
         } else {
             Ok(())
@@ -321,20 +323,39 @@ fn on_its_port(
     ))
 }
 
-/// What a dump of `database` by the server's own tool doesn't keep as it is, for the user (I-180).
-/// None when there is nothing, or no way to tell.
-pub(crate) fn rounds(
-    record: &kiln_state::ServiceRecord,
-    provider: &'static dyn kiln_services::ServiceProvider,
-    dirs: &kiln_services::InstanceDirs,
-    database: &str,
-) -> Option<String> {
-    let server = kiln_services::copy::Endpoint {
+/// What a dump of `database` by the server's own tool doesn't keep as it is, for the user, or that
+/// Kiln couldn't find out (I-180). None when it keeps everything.
+pub(crate) fn rounds(server: &Endpoint<'_>, database: &str) -> Option<String> {
+    if !matches!(server.provider.kind(), "mysql" | "mariadb") {
+        return None;
+    }
+    match server.rounded(database) {
+        Ok(columns) => kiln_migrate::plan::rounded(&columns)
+            .map(|what| format!("{what} are rounded in a dump and a snapshot")),
+        Err(e) => Some(format!(
+            "Kiln couldn't check whether FLOAT values are rounded in a dump and a snapshot ({e})"
+        )),
+    }
+}
+
+/// [`rounds`], of a database on the instance `name`.
+pub(crate) fn rounds_on(name: &str, database: &str) -> Option<String> {
+    let (record, provider, dirs) = running(name).ok()?;
+    let server = Endpoint {
         provider,
-        dirs,
+        dirs: &dirs,
         ports: &record.ports,
     };
-    kiln_migrate::plan::rounded(&server.rounded(database).ok()?)
+    rounds(&server, database)
+}
+
+/// How to call a database that was put back from the snapshot taken a moment before.
+pub(crate) fn as_before(rounds: Option<&String>) -> &'static str {
+    if rounds.is_some() {
+        "is back from the snapshot of a moment ago, but for its rounded FLOAT values"
+    } else {
+        "is as it was before"
+    }
 }
 
 /// `kiln db dump <instance> [database] [--output <file>]`.
@@ -368,8 +389,13 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
         crate::uninstall::mb(size),
         provider.display_name()
     );
-    if let Some(what) = database.and_then(|d| rounds(&record, provider, &dirs, d)) {
-        say!("Note: {what} are rounded in it: that tool doesn't write more.");
+    let server = Endpoint {
+        provider,
+        dirs: &dirs,
+        ports: &record.ports,
+    };
+    if let Some(what) = database.and_then(|d| rounds(&server, d)) {
+        say!("Note: {what}: that tool writes six digits.");
     }
     say!(
         "`kiln db restore {name} {}{}` loads it back.",
@@ -477,6 +503,12 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
             file.display()
         ),
     }
+    let rounded = database
+        .filter(|_| !over.is_empty())
+        .and_then(|db| rounds_on(name, db));
+    if let Some(what) = &rounded {
+        say!("Note: {what}, so the snapshot won't bring those back as they are now.");
+    }
     // With --json always, new database or not: a preview (ADR 0053 §4) must change nothing.
     if !yes && (crate::out::json() || !over.is_empty()) {
         if !crate::out::json() && !std::io::stdin().is_terminal() {
@@ -497,7 +529,11 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
     })?;
     say!("Kept a snapshot of {db} first: {}.", before.display());
     load(name, file, database).map_err(|e| match replace(name, db, &before) {
-        Ok(()) => format!("{} couldn't be loaded, so {db} is as it was before: {e}", file.display()),
+        Ok(()) => format!(
+            "{} couldn't be loaded, so {db} {}: {e}",
+            file.display(),
+            as_before(rounded.as_ref())
+        ),
         Err(again) => format!(
             "{} couldn't be loaded, and {db} couldn't be put back either; what it held is in {}: {e}\n{again}",
             file.display(),

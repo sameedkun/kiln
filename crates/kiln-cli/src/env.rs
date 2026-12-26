@@ -471,11 +471,7 @@ pub fn use_instance(
         }
     }
     if let Some(db) = &database {
-        if !record.enabled {
-            return Err(format!(
-                "{name} is stopped, so its database can't be made: `kiln service start {name}` first"
-            ));
-        }
+        crate::dump::running(name)?;
         match provider.create_database(&dirs, &record.ports, db) {
             Some(Ok(true)) => say!("Created the database {db} on {name}."),
             Some(Ok(false)) => say!("The database {db} is already on {name}."),

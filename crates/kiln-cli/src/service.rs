@@ -452,7 +452,7 @@ fn with_its_ports(
             .retain(|role, _| roles.contains(&role.as_str()));
         let mut taken = ports_of_others(store, &record.name)?;
         for port in record.ports.values() {
-            taken.insert(*port, record.name.clone());
+            taken.insert(*port, format!("Kiln's {}", record.name));
         }
         for (role, port) in free_ports_for(provider, &record.ports, &taken)? {
             record.ports.insert(role, port);
@@ -890,7 +890,7 @@ fn choose_ports(
         if let Some(&port) = asked.get(role.role) {
             if let Some(owner) = taken.get(&port) {
                 return Err(format!(
-                    "port {port} for {} is Kiln's {owner}'s; pick another with --port {}=<n>",
+                    "port {port} for {} belongs to {owner}; pick another with --port {}=<n>",
                     role.role, role.role
                 ));
             }
@@ -920,7 +920,7 @@ fn choose_ports(
             })?;
         if port != role.usual {
             let why = match taken.get(&role.usual) {
-                Some(owner) => format!("used by Kiln's {owner}"),
+                Some(owner) => format!("used by {owner}"),
                 None => crate::coexist::why_busy_service(
                     &crate::coexist::Listeners::now(),
                     role.usual,
@@ -949,7 +949,7 @@ fn choose_ports(
     Ok(chosen)
 }
 
-/// The ports of every instance but `except`, with the instance's name, and of the attached servers:
+/// The ports of every instance but `except`, with whose they are in words, and of the attached servers:
 /// one that is off now has its port back later (I-181).
 pub(crate) fn ports_of_others(
     store: &StateStore,
@@ -963,14 +963,14 @@ pub(crate) fn ports_of_others(
         .flat_map(|s| {
             s.ports
                 .values()
-                .map(|&port| (port, s.name.clone()))
+                .map(|&port| (port, format!("Kiln's {}", s.name)))
                 .collect::<Vec<_>>()
         })
         .chain(
             crate::external::all(store)
                 .into_iter()
                 .filter(|(name, _)| name != except)
-                .map(|(name, e)| (e.port, format!("attached {name}"))),
+                .map(|(name, e)| (e.port, format!("the attached server {name}"))),
         )
         .collect())
 }
@@ -1004,7 +1004,7 @@ pub fn port(name: &str, values: &[String]) -> Result<(), String> {
             ));
         }
         if let Some(owner) = others.get(&port) {
-            return Err(format!("port {port} is Kiln's {owner}'s"));
+            return Err(format!("port {port} belongs to {owner}"));
         }
         // Its own current port is fine; anything else must be free.
         let own = record.ports.get(role) == Some(&port);
@@ -2006,8 +2006,10 @@ pub fn db(name: &str, database: Option<&str>) -> Result<(), String> {
     let store = crate::web::open_store()?;
     let record = record_of(&store, name)?;
     let provider = provider_of(&record.kind)?;
+    let dirs = dirs_of(&record)?;
+    crate::dump::on_its_port(&record, provider, &dirs)?;
     let client = provider
-        .client(&dirs_of(&record)?, &record.ports, database)
+        .client(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no client to open", provider.display_name()))?;
     let status = std::process::Command::new(&client.program)
         .args(&client.args)
@@ -2041,6 +2043,7 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     apply(&store)?;
     store.remove_service(name).map_err(|e| e.to_string())?;
+    crate::migrate::forget_service(name);
 
     if delete_data {
         crate::worktree_db::forget(name, None)?;
@@ -2465,7 +2468,7 @@ mod tests {
             )
             .unwrap();
         let taken = ports_of_others(&store, "").unwrap();
-        assert_eq!(taken.get(&3306).unwrap(), "attached dbngin");
+        assert_eq!(taken.get(&3306).unwrap(), "the attached server dbngin");
         assert!(ports_of_others(&store, "dbngin").unwrap().is_empty());
     }
 
@@ -2622,8 +2625,8 @@ mod tests {
         let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let held_port = held.local_addr().unwrap().port();
         let others = BTreeMap::from([
-            (1025, "mailpit-1".to_owned()),
-            (8025, "mailpit-1".to_owned()),
+            (1025, "Kiln's mailpit-1".to_owned()),
+            (8025, "Kiln's mailpit-1".to_owned()),
         ]);
         let chosen = choose_ports(mailpit, &BTreeMap::new(), &others).unwrap();
         assert_ne!(chosen["smtp"], 1025, "taken by another instance");

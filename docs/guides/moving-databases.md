@@ -124,7 +124,8 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 - **Stop what writes to the old database** while you copy: Kiln copies it as it is at one moment.
 - **`FLOAT` columns lose digits.** MySQL's and MariaDB's own dump tools write a `FLOAT` with six digits, so
   `10000.78` arrives as `10000.8`. Kiln finds such values, names their columns before it copies, and doesn't
-  call that copy verified. `DOUBLE` and `DECIMAL` are exact.
+  call that copy verified. If six digits are enough, use the copy as it is. If not, make those columns `DOUBLE`
+  in the old database and copy again. `DOUBLE` and `DECIMAL` are exact.
 
 ## When something goes wrong
 
@@ -139,6 +140,7 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
 | The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
 | `Kiln can't tell that this is it` | A copy of that name was cut off once, and the database there may be another one. Copy under another name, or `kiln db drop` it if you don't need it |
-| `… are the same server under two names` | Kiln's own server has the port the old one had. Start the old server on another port and attach it again |
+| `port …, where … was, is one of Kiln's own services now` | Kiln's server took the port of the old one while that was off. Give Kiln's another port with `kiln service port`, then start the old server |
+| `… are the same server under two names` | It is attached twice. Copy from another one |
 | `port … is …'s, not …'s, so Kiln leaves it alone` | Another program took the port of Kiln's server. Stop it, or move Kiln's with `kiln service port` |
 | `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

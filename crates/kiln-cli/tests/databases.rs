@@ -308,6 +308,15 @@ fn a_note_of_an_unfinished_copy_never_claims_a_database_made_since() {
         assert!(!ok && out.contains("can't tell that this is it"), "{out}");
         assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
     }
+    // One being made at this moment by another `kiln` isn't one to drop.
+    let running = std::fs::File::options().write(true).open(&note).unwrap();
+    running.try_lock().unwrap();
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(
+        !ok && out.contains("is running") && !out.contains("db drop"),
+        "{out}"
+    );
+    drop(running);
     // The way out it names.
     let drop = ["--json", "--confirmed", "db", "drop", "mysql-9.7", "shop"];
     server.kiln_ok(&drop);
@@ -323,11 +332,14 @@ fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
     let server = Server::start("theirs").with_kilns("mysql-9.7");
     server.sql(
         "CREATE DATABASE shop; CREATE TABLE shop.prices
-           (id INT PRIMARY KEY, amount FLOAT, fixed FLOAT(10,2), exact DOUBLE, `odd``name` FLOAT);
-         INSERT INTO shop.prices VALUES (1, 10000.78, 10000.78, 10000.78, 0.5), (2, 16777217, 1, 1, 0),
-           (3, 0.1, 0.1, 0.1, NULL), (4, 1024, 2, 3, 1e-40);
+           (id INT PRIMARY KEY, amount FLOAT, fixed FLOAT(10,2), exact DOUBLE, `odd``na\\me` FLOAT,
+            twice FLOAT AS (amount * 2), other FLOAT DEFAULT (0.5));
+         INSERT INTO shop.prices (id, amount, fixed, exact, `odd``na\\me`) VALUES (1, 10000.78, 10000.78, 10000.78, 0.5),
+           (2, 16777217, 1, 1, 0), (3, 0.1, 0.1, 0.1, NULL), (4, 1024, 2, 3, 1e-40);
          CREATE VIEW shop.dear AS SELECT amount FROM shop.prices;
-         CREATE DATABASE plain; CREATE TABLE plain.t (f FLOAT); INSERT INTO plain.t VALUES (0.1), (123456), (0);",
+         CREATE DATABASE plain; CREATE TABLE plain.t (f FLOAT); INSERT INTO plain.t VALUES (0.1), (123456), (0);
+         CREATE DATABASE halfway; CREATE TABLE halfway.t (f FLOAT);
+         INSERT INTO halfway.t VALUES (67108904), (149510992), (POW(2, 88)), (POW(2, 91)), (POW(2, 24)), (1024);",
     );
     let what = "2 value(s) with more than six digits in FLOAT columns (prices.amount)";
     let (_, asked) = migrate(&server, &["--json"]);
@@ -340,7 +352,20 @@ fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
     assert!(!ok, "{out}");
     assert!(out.contains("shop: copied, but NOT verified"), "{out}");
     assert!(out.contains(&format!("{what} were rounded")), "{out}");
+    assert!(out.contains("Everything else is the same"), "{out}");
     assert!(out.contains("plain: copied and verified"), "{out}");
+    // Exactly half way between two, and the powers of two with a smaller step below them: what
+    // Kiln counts is what changed.
+    let bits = "SELECT f + 0e0 FROM halfway.t";
+    let changed = server
+        .sql(bits)
+        .lines()
+        .zip(server.kilns_sql(bits).lines())
+        .filter(|(theirs, ours)| theirs != ours)
+        .count();
+    assert!(changed >= 3, "{changed}");
+    let said = format!("{changed} value(s) with more than six digits in FLOAT columns (t.f)");
+    assert!(out.contains(&said), "{said} in {out}");
     let exactly = "SELECT id FROM shop.prices WHERE amount + 0e0 = 10000.7802734375";
     assert_eq!(server.sql(exactly), "1");
     assert_eq!(
@@ -358,7 +383,39 @@ fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
         .find(|w| w.contains("shop--"))
         .unwrap();
     let (_, out) = server.kiln(&["--json", "db", "rollback", "theirs", file]);
-    assert!(out.contains(&format!("shop has {what}")), "{out}");
+    assert!(out.contains(&format!("{what} are rounded")), "{out}");
+    assert!(out.contains("won't all come back"), "{out}");
+}
+
+/// `mysqldump` writes `DELIMITER ;` once, after the last of several events: each of them is changed.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn every_event_of_a_copy_runs_as_an_account_that_is_there() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop COLLATE utf8mb4_bin; CREATE TABLE shop.t (id INT); CREATE USER 'app'@'%'; GRANT ALL ON shop.* TO 'app'@'%';
+         CREATE DEFINER='app'@'%' EVENT shop.a ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;
+         CREATE DEFINER='app'@'%' EVENT shop.b ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;
+         ALTER DATABASE shop COLLATE utf8mb4_unicode_ci;
+         CREATE DEFINER='app'@'%' EVENT shop.c ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;",
+    );
+    server.kilns_sql("CREATE DATABASE shop COLLATE utf8mb4_general_ci;");
+    let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
+    assert!(ok && out.contains("copied and verified"), "{out}");
+    assert!(
+        out.contains("3 view(s), trigger(s), routine(s) or event(s)"),
+        "{out}"
+    );
+    assert_eq!(
+        server.kilns_sql("SELECT DISTINCT definer FROM information_schema.events"),
+        "root@localhost"
+    );
+    // The database that has the original's name is as it was.
+    let collations = "SELECT schema_name, default_collation_name FROM information_schema.schemata WHERE schema_name LIKE 'shop%' ORDER BY 1";
+    assert_eq!(
+        server.kilns_sql(collations),
+        "shop\tutf8mb4_general_ci\nshop2\tutf8mb4_unicode_ci"
+    );
 }
 
 /// One server under two names, and another program on the port of Kiln's (I-181).
@@ -367,6 +424,10 @@ fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
 fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
     let server = Server::start("theirs").with_kilns("mysql-9.7");
     server.sql("CREATE DATABASE shop; CREATE TABLE shop.users (id INT);");
+    // As Docker publishes a port: on every address, where Kiln's has 127.0.0.1 and is reached.
+    let docker = std::net::TcpListener::bind(("0.0.0.0", server.kilns_port())).unwrap();
+    server.kiln_ok(&["db", "list", "mysql-9.7"]);
+    drop(docker);
     let ours = |port: u16| {
         let state = server.root().join("Roaming").join("Kiln");
         let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
