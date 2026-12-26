@@ -129,6 +129,7 @@ working name). Start here.
 | [0109](adr/0109-stopping-a-copy.md) | A copy of databases can be stopped: it is asked, and ends where nothing is half-made | accepted |
 | [0110](adr/0110-a-service-of-your-own.md) | A service of the user's own from a small file: a program on the PC or a download with its checksum, run like Kiln's others; never from a project | accepted |
 | [0111](adr/0111-kept-data-runs-again.md) | Data that an uninstall or a removed service left runs again: a new service begins with a copy of it, on the series that wrote it | accepted |
+| [0113](adr/0113-redis-mongodb-and-sqlite.md) | Redis is copied key by key and never into a number with keys in it; MongoDB with its own tools, compared document by document; an SQLite file stays with its project | accepted |
 
 ## Conventions
 

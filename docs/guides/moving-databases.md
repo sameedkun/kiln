@@ -1,11 +1,11 @@
 # Move your databases to Kiln
 
-From DBngin, Herd, XAMPP, a container or any MySQL, MariaDB or PostgreSQL server on this PC. Kiln
-copies the databases you choose and checks each copy. **It only reads from the old server**, so you
+From DBngin, Herd, XAMPP, a container or any MySQL, MariaDB, PostgreSQL, Redis or MongoDB server on this PC.
+Kiln copies the databases you choose and checks each copy. **It only reads from the old server**, so you
 can go back at any time.
 
-Kiln's tests copy between real MySQL, MariaDB and PostgreSQL servers, and out of real Docker containers of
-all three. Copying from DBngin's own MySQL 8.4 and PostgreSQL 18 was tried and works. Herd's and XAMPP's
+Kiln's tests copy between real servers of all five, and out of real Docker containers of each. Copying from
+DBngin's own MySQL 8.4, PostgreSQL 18 and Redis 7.4 and 8.8 was tried and works. Herd's and XAMPP's
 servers go the same way but haven't been tried yet, so look at the result before you rely on it.
 
 ## In the app
@@ -15,8 +15,8 @@ Settings, and in the set-up's Projects step).
 
 1. **Find.** Kiln lists the database servers running on this PC, those in Docker and Podman by the
    container's name, and what is stopped. Press
-   **Connect…** beside yours and give its login. It is `root` (`postgres` for PostgreSQL) without a
-   password, as these tools ship. If yours isn't listed, start it and press **Scan again**, or use
+   **Connect…** beside yours and give its login. It is `root` (`postgres` for PostgreSQL, none for Redis and
+   MongoDB) without a password, as these tools ship. If yours isn't listed, start it and press **Scan again**, or use
    **Add one by hand…** with its port.
 2. **Choose.** Tick the databases and the Kiln server they go into. Where Kiln already has a database of
    that name, it asks for another one: it never replaces yours. To keep using the old server instead,
@@ -49,8 +49,8 @@ stopped servers are listed too. For other tools Kiln only sees what is running.
 kiln service attach mysql --port 3306 --name old
 ```
 
-Use `mariadb` or `postgres` as the scan says. The login is `root` (`postgres` for PostgreSQL) with
-no password, as these tools ship; add `--user` and `--password` if yours has another.
+Use `mariadb`, `postgres`, `redis` or `mongodb` as the scan says. The login is `root` (`postgres` for
+PostgreSQL, none for Redis and MongoDB) with no password, as these tools ship; add `--user` and `--password` if yours has another.
 
 **Want to stay on that server?** You can stop here. `kiln env use old` in a project points it at the
 server, and Kiln never starts, stops or changes it. `kiln service detach old` forgets it again.
@@ -96,11 +96,48 @@ kiln migrate databases mysql-8.4 mysql-9.7
 
 The old server keeps its databases until you remove it.
 
+## Redis
+
+Redis has numbers instead of names. Laravel uses 0 for sessions and queues, and 1 for its cache.
+
+```powershell
+kiln migrate databases old redis-8.10
+```
+
+- **Kiln never copies into a number that has keys in it.** Empty it yourself, or pick another one:
+  `--as 0=5`, and then `REDIS_DB=5` in the project's `.env`.
+- **Keys with a time keep it.** Those that end while Kiln copies are counted, and aren't a difference.
+- **Often you needn't copy it at all.** A cache fills itself again. Copy it for jobs that wait, for sessions, or for
+  data your app keeps only there.
+- It has to go to the same version of Redis or a newer one.
+
+## MongoDB
+
+```powershell
+kiln migrate databases old mongodb-9
+```
+
+Kiln downloads MongoDB's own tools for the first copy (46 MB). They read MongoDB 4.2 and newer. Collections, views,
+time series, indexes and rules for documents come along. If an index deletes old documents by itself, the copy
+may have fewer, and Kiln says why.
+
+## SQLite
+
+There is nothing to move: the file is in the project, usually `database/database.sqlite`. Two things to know:
+
+- **You moved or copied the project's folder?** If its `.env` has `DB_DATABASE` with a full path, it still leads to
+  the old file. `kiln doctor <site>` finds that. Take the line out to use the project's own.
+- **You want another copy's data?** Stop both sites, then copy `database.sqlite` with the `-wal` file beside it,
+  if there is one.
+
+Kiln doesn't turn an SQLite file into a MySQL database. Point the project at MySQL, run its migrations, and fill it
+with its seeders.
+
 ## What the results mean
 
 | Kiln says | It means |
 |---|---|
-| **copied and verified** | Every table has the same rows, with the same values |
+| **copied and verified** | Every table has the same rows, with the same values. For Redis: every key the same value and time; for MongoDB: every collection the same documents and indexes |
 | **copied, not verified** | It loaded, but something differs. The copy and the file it came from are kept; the differences are listed |
 | **not copied** | Nothing of it is on the new server. The reason is given |
 
@@ -133,6 +170,8 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | `it uses the collation …, which MySQL … lacks` | The database comes from MariaDB: add a MariaDB service (`kiln service add mariadb`) and copy into that |
 | `it uses the extension …, which PostgreSQL … lacks` | Kiln's PostgreSQL doesn't have it (PostGIS, for example). Keep that database on the old server, attached |
 | `… is older than …: PostgreSQL's tools only copy to the same version or a newer one` | Add a newer one: `kiln service add postgres --version 18` |
+| `… key(s) in its database 0, which Kiln won't mix with others` | That number is in use in Kiln's Redis. Copy into another one: `--as 0=5` |
+| `it has … key(s) of the kind …, which Kiln can't compare` | Kiln can't tell whether such values arrive whole, so it doesn't copy that number |
 | `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
 | The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew |
 | `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

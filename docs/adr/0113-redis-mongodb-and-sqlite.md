@@ -1,0 +1,91 @@
+# 0113. Copying Redis key by key and MongoDB with its own tools; SQLite stays with its project
+
+- **Status:** accepted
+- **Date:** 2026-12-26
+- **Task:** milestone 2 of the [roadmap](../internal/ROADMAP.md) · Adds to
+  [ADR 0097](0097-copying-databases.md), [0099](0099-moving-databases-in-the-app.md) and
+  [0108](0108-databases-in-containers.md)
+
+## Context
+
+`kiln migrate databases` copied MySQL, MariaDB and PostgreSQL. DBngin runs Redis and MongoDB too, and projects
+with Docker nearly always have a Redis. What each needs is unlike SQL:
+
+- **Redis** has sixteen numbered databases, no names. Number 0 is what every app uses, so on both sides it
+  likely holds something: sessions, a cache, jobs that wait. Keys end by themselves. Its values have no text form
+  that keeps every byte, and `redis-cli` prints them with a line break added.
+- **MongoDB** has names and no SQL. Kiln has its shell, `mongosh`, for a clean shutdown. In the shell, the whole
+  numbers 5, `Long(5)` and 5.0 can become the same number, so a copy made there could change types without a word.
+- **SQLite** is a file, usually inside the project.
+
+## Decision
+
+### Redis
+
+1. **Kiln speaks Redis's protocol itself** (`kiln-services`, `resp.rs`): one connection to each server, nothing
+   written to the disk, no password on a command line.
+2. **A database is a number.** `kiln migrate databases old redis-8.10` copies each number that has keys into the
+   same number; `--as 0=5` puts one into another.
+3. **Each key as it was at one moment.** Under `WATCH`, Kiln reads its time and its value through the commands an
+   app uses, then its serialised form (`DUMP`). If the key changed in between, it is read again. The serialised
+   form goes to the destination with `RESTORE`.
+4. **Verified means compared by value.** The copy is read back through the same commands. Serialised forms can't
+   be compared: two versions of Redis write the same value differently. A kind of value Kiln can't read that way
+   (vector sets, arrays, those of modules) is refused before anything is copied.
+5. **Times are kept.** A key's time is worked out from what is left of it, so a container's clock doesn't matter.
+   One that is about to end counts as ended: `RESTORE` takes 0 for "never".
+6. **Whether the destination reads the source's form is asked of it,** with one of the source's values and a time
+   that is already up, which makes no key. An older Redis refuses what a newer one writes.
+7. **Nothing in the destination is ever replaced or emptied.** A number with keys in it is refused. `RESTORE` is
+   sent without `REPLACE`. When a copy fails or is stopped, Kiln deletes only keys it made that still have the
+   value it gave them, checked under `WATCH` again. `FLUSHDB` and `MIGRATE` are never sent.
+8. **A copy that was cut off is gone on with, not made again,** unlike a SQL one: Kiln can't snapshot a Redis
+   database first. If keys are there that the source doesn't have, something else uses the number, and it is
+   refused.
+
+### MongoDB
+
+1. **`mongodump` and `mongorestore`** write and read documents as the server has them, byte for byte. They are
+   MongoDB's Database Tools, Apache-2.0, and not in the server's archive. Kiln pins them and downloads them (46
+   MB) for the first copy, after the question.
+2. **The way is ADR 0097's:** dumped into a folder, loaded into a database that isn't there, dumped again and
+   compared: the count and the hash of each collection's documents in any order, its options and its indexes. The
+   note of an unfinished copy and what follows from it are the same too. What was in an unfinished one is kept
+   as a dump first.
+3. **The address with its password** goes to the tools in a file that is deleted after, and to the shell through
+   the environment.
+4. **Refused before anything is made:** a server older than 4.2, which the tools don't read; a sharded cluster; two
+   collections that differ only in capitals, whose dumps would be one file on Windows.
+
+### SQLite
+
+1. **No copying.** A project's own file is in its folder and comes along with it. For a worktree Kiln copies it
+   already ([ADR 0098](0098-worktrees-ready-to-use.md)).
+2. **What did go wrong is the `.env`.** A project that was copied or moved can still name the old file by its full
+   path. `kiln doctor` said that file doesn't exist and offered `kiln init`, which would have made an empty one
+   there, as if the data were gone. Both now say that the project has its own file with data in it, and what to
+   change.
+3. **Not into MySQL or PostgreSQL.** SQLite's columns take any type, dates are text or numbers, and constraints
+   are looser: such a copy needs decisions about the project's schema, and can't be verified by comparing it with
+   the original. Laravel's migrations make the tables, and the project knows how to fill them.
+
+## Consequences
+
+- `--json` gets new fields and no changed ones: `keys`, `expired`, `collections` and `documents` beside `tables`
+  and `rows`.
+- `kiln service attach` takes `redis` and `mongodb`, and `kiln db list` lists both.
+- Not copied: accounts, server settings, Redis's functions (Kiln says how many) and streams' consumers beyond
+  their number and what waits for them.
+- A large MongoDB database shows no progress while it loads: the tool says little about it.
+- A site moves to a copied Redis with every number it uses or not at all, as its `.env` has one address for them.
+
+## Alternatives considered
+
+- **Redis: a snapshot file** (`redis-cli --rdb`), loaded into a server of Kiln's. Rejected: the source has to
+  write out its whole memory, older ones over their own file on the disk, and the file replaces every database of
+  the server that loads it.
+- **Redis: `MIGRATE` or replication.** Rejected: `MIGRATE` deletes at the source unless told otherwise, and a
+  replica's own data is thrown away when it begins.
+- **MongoDB: through `mongosh`.** Rejected for the types above.
+- **MongoDB: `dbHash` on both servers.** Rejected as the check: it blocks writes on the source, and compares with
+  the source as it is now, not with what was copied.

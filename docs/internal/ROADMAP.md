@@ -7,7 +7,7 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 |---|---|---|---|
 | 0 | **Discovery**: the code read, claims checked, a baseline, these documents | done 2026-12-24 | 605 Rust tests passed on `main` before any change |
 | 1 | **Data safety**: what the review found that could lose data | done, [I-115 to I-121](../issues.md#i-115) | each has a test, or says why not |
-| 2 | **Moving in** | databases, also in containers, and Herd's sites done, in the terminal and the app; Redis, MongoDB and SQLite open | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
+| 2 | **Moving in** | databases, also in containers, Redis, MongoDB and Herd's sites done, in the terminal and the app; a Herd whose sites have their own PHP untried | a DBngin or Herd user has their databases and sites in Kiln, checked, without a guide |
 | 3 | **Parallel work**: worktrees and agents | done 2026-12-25 | two agents work on two branches with their own site and database, and neither can touch the main one |
 | 4 | **The app, finished** | done 2026-12-26 ([ADR 0103](../adr/0103-the-app-finished.md)) | every finding of the design review is fixed or refused with a reason |
 | 5 | **Seeing inside a request** | done 2026-12-26 for Laravel ([ADR 0105](../adr/0105-queries-per-request.md)) | a slow page names its slow query and where it came from |
@@ -27,7 +27,8 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
 - [x] Docker and Podman containers by name, not only by their port ([ADR 0108](../adr/0108-databases-in-containers.md))
 - [x] Copies out of real MySQL, MariaDB and PostgreSQL containers, tried on CI
 - [x] Between two of Kiln's own servers in the app, such as MySQL 8.4 to 9.7
-- [ ] Redis and MongoDB data; SQLite files
+- [x] Redis key by key, MongoDB with its own tools; a moved project's SQLite file
+      ([ADR 0113](../adr/0113-redis-mongodb-and-sqlite.md))
 
 ## 3. Parallel work
 

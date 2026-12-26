@@ -80,7 +80,7 @@ With Mailpit in use, everything the site sends lands there and nowhere else. Rea
 
 ## A server you already have
 
-Kiln can use a MySQL, MariaDB or PostgreSQL that it doesn't run, such as Herd's, XAMPP's or a Windows
+Kiln can use a MySQL, MariaDB, PostgreSQL, Redis or MongoDB that it doesn't run, such as Herd's, XAMPP's or a Windows
 service. On **Services**, choose **Add a service → Connect to a server…**, or:
 
 ```powershell

@@ -78,7 +78,7 @@ impl Container {
         }
         let publish = format!("127.0.0.1:{port}:{inside}");
         let mut run = vec!["run", "-d", "--name", &name, "-p", &publish];
-        for env in env {
+        if let Some(env) = env {
             run.extend(["-e", env]);
             // MongoDB's image makes a user only when it is given both.
             if env.starts_with("MONGO_") {

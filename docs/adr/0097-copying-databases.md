@@ -83,8 +83,9 @@ goes wrong in practice:
 - The check doesn't compare the text of views and routines, which each server version writes
   its own way. MySQL to MariaDB, or back, may show a difference where a number is only written
   otherwise.
-- Not yet: the app's pages for this, Docker and Podman beyond their published ports, stopped Herd
-  servers, SQLite, Redis and MongoDB.
+- Not yet: stopped Herd servers. The app's pages are [ADR 0099](0099-moving-databases-in-the-app.md),
+  containers [0108](0108-databases-in-containers.md), Redis, MongoDB and SQLite
+  [0113](0113-redis-mongodb-and-sqlite.md).
 
 ## Alternatives considered
 

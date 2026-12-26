@@ -2150,6 +2150,10 @@ Check 'kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln''s o
     $global:LASTEXITCODE = 0
     if ($again -notmatch 'mix') { throw "copied over what is there:`n$again" }
 }
+Check 'tests/mongodb.rs (ADR 0113): MongoDB copied with its own tools, downloaded for it, on throwaway servers' {
+    $env:KILN_TEST_MONGODB = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\mongodb\9.0.*").FullName
+    Run-Built 'mongodb'
+}
 Check 'kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it' {
     $out = '' | & $Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy 2>&1 | Out-String
     $code = $LASTEXITCODE

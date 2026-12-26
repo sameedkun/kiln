@@ -47,7 +47,7 @@ There are two ways. Neither changes the old server:
 - **Copy the databases into Kiln.** Kiln checks every copy, and leaves the originals as they are:
   [Move your databases](moving-databases.md).
 
-Redis and MongoDB data aren't copied. Files in MinIO or another S3 server aren't either.
+Redis and MongoDB go the same way. Files in MinIO or another S3 server aren't copied.
 
 ## When you are ready to switch
 
