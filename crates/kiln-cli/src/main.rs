@@ -527,6 +527,7 @@ enum MigrateAction {
     Scan,
     /// Copy databases from one server into one of Kiln's, after showing what will happen, and
     /// check each copy against what was read. A database that is already there is never replaced.
+    /// Redis's databases are numbers: 0, 1…
     Databases {
         /// Where they are: a server attached with `kiln service attach`, or one of Kiln's.
         from: String,
@@ -538,7 +539,7 @@ enum MigrateAction {
         /// once for each.
         #[arg(long = "as", value_name = "[DATABASE=]NAME")]
         rename: Vec<String>,
-        /// Keep the .sql files the copies were made from.
+        /// Keep the dumps the copies were made from (Redis has none).
         #[arg(long)]
         keep_dumps: bool,
         /// Do not ask for confirmation.
@@ -853,10 +854,11 @@ enum ServiceAction {
     Catalog,
     /// Which services are on an older patch than the one Kiln pins for their series (ADR 0090).
     Updates,
-    /// Use a MySQL, MariaDB or PostgreSQL server Kiln doesn't run (Herd's, XAMPP's, a Windows
-    /// service) for wiring, dumps and snapshots; Kiln never starts or changes it (ADR 0091).
+    /// Use a MySQL, MariaDB, PostgreSQL, Redis or MongoDB server Kiln doesn't run (Herd's, XAMPP's,
+    /// a container) for wiring and copying, and the first three for dumps and snapshots; Kiln never
+    /// starts or changes it (ADR 0091).
     Attach {
-        /// mysql, mariadb or postgres.
+        /// mysql, mariadb, postgres, redis or mongodb.
         kind: String,
         /// Its port on 127.0.0.1.
         #[arg(long)]
@@ -864,7 +866,7 @@ enum ServiceAction {
         /// The name it gets in Kiln (default: <kind>-<port>).
         #[arg(long)]
         name: Option<String>,
-        /// Its login (default: root, or postgres).
+        /// Its login (default: root, or postgres; none for redis and mongodb).
         #[arg(long)]
         user: Option<String>,
         /// Its password (default: none).
