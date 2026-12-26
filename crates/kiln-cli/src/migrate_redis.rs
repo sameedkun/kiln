@@ -80,8 +80,9 @@ pub fn plan(
             blockers: refusals(&facts, dest, to),
             notes: Vec::new(),
         };
-        let noted = Note::path(dir, to, &target_name).exists();
-        let target = match into(source, dest, &target_name, noted, to) {
+        let ready = Note::begun(dir, to, &target_name)
+            .and_then(|noted| into(source, dest, &target_name, noted, to));
+        let target = match ready {
             Ok(target) => target,
             Err(why) => {
                 fit.blockers.push(why);

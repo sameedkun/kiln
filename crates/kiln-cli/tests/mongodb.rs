@@ -364,6 +364,17 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     // Only a part of the original in it: made anew.
     desk.ours
         .js("db.half.drop(); db.users.drop(); db.createCollection('users')");
+    let (_, listed) = desk.kiln(&["--json", "db", "list", "mongodb-9"]);
+    assert_eq!(
+        listed.matches(r#""unfinished":true"#).count(),
+        1,
+        "{listed}"
+    );
+    let running = std::fs::File::options().write(true).open(&note).unwrap();
+    running.try_lock().unwrap();
+    let (ok, out) = desk.migrate(&["shop", "--yes"]);
+    assert!(!ok && out.contains("is running"), "{out}");
+    drop(running);
     let (ok, out) = desk.migrate(&["shop", "--yes"]);
     assert!(ok && out.contains("shop: copied and verified"), "{out}");
     assert_eq!(desk.ours.js("print(db.users.countDocuments())"), "1");

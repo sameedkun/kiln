@@ -321,7 +321,6 @@ fn log_in(
         // Says that there are none.
         tries.push(None);
     }
-    let newest = tries[0].clone();
     let mut why = String::new();
     for bin in tries {
         external.bin = bin;
@@ -329,27 +328,28 @@ fn log_in(
             .list_databases(&dirs(name, external)?, &ports)
             .ok_or("that kind has no databases to list")?
         {
-            Ok(databases) => {
-                // The newest is what is used without a word, also after an update.
-                if !given && external.bin == newest {
-                    external.bin = None;
-                }
-                return Ok(databases);
-            }
+            // Kept, the newest too: a newer one added later may not know this server's way to check
+            // a password (I-183). An update within its series is found all the same.
+            Ok(databases) => return Ok(databases),
             // That one of Kiln's versions can't speak to it says less than what another found out.
             Err(e) if why.is_empty() || !lacks_its_login(&e) => why = e,
             Err(_) => {}
         }
     }
-    let hint = if lacks_its_login(&why) {
-        "\nMySQL 9's programs no longer know the way older servers check a password, and MySQL 8.4's do: `kiln service add mysql --version 8.4`, then attach it again."
-    } else {
-        ""
-    };
+    let hint = login_hint(&why);
     Err(format!(
         "Kiln couldn't log in to 127.0.0.1:{} as {}: {why}{hint}",
         external.port, external.user
     ))
+}
+
+/// What to do when a client of `MySQL` 9 couldn't log in to an older server; empty for another error.
+pub(crate) fn login_hint(error: &str) -> &'static str {
+    if lacks_its_login(error) {
+        "\nMySQL 9's programs no longer know the way older servers check a password, and MySQL 8.4's do: `kiln service add mysql --version 8.4`, then attach it again."
+    } else {
+        ""
+    }
 }
 
 /// Whether a client of `MySQL` 9 said it has no `mysql_native_password`, which `MySQL` 5.7 asks for.

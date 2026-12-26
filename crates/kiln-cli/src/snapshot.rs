@@ -338,6 +338,11 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
     say!(
         "This replaces everything in {database} on {name} with the snapshot {file}. Kiln keeps a snapshot of it as it is now first."
     );
+    crate::dump::running(name)?;
+    let rounded = crate::dump::rounds_on(name, &database);
+    if let Some(rounded) = &rounded {
+        say!("{}", rounded.before());
+    }
     if !crate::out::confirm(&format!("Roll {database} back to {file}?")) {
         say!("Nothing was changed.");
         return Ok(());
@@ -353,7 +358,10 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
     // The database is gone by the time a snapshot turns out not to load: put it back.
     if let Err(e) = crate::dump::replace(name, &database, &path) {
         return Err(match crate::dump::replace(name, &database, &before) {
-            Ok(()) => format!("{file} couldn't be loaded, so {database} is as it was before: {e}"),
+            Ok(()) => format!(
+                "{file} couldn't be loaded, so {database} {}: {e}",
+                crate::dump::as_before(rounded.as_ref())
+            ),
             Err(again) => format!(
                 "{file} couldn't be loaded, and {database} couldn't be put back either; what it held is in {}: {e}\n{again}",
                 before.display()

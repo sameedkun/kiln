@@ -105,14 +105,33 @@ impl Listeners {
         &self.0
     }
 
-    /// Who listens on `port` on a loopback or wildcard address, if anyone does.
+    /// Who listens on `port` on a loopback or wildcard address, if anyone does. Windows lets one
+    /// program have every address (Docker) and another 127.0.0.1, where Kiln's clients connect: the
+    /// one they reach (I-181).
     pub fn holder(&self, port: u16) -> Option<Holder> {
-        self.0
-            .iter()
-            .find(|(addr, _)| {
-                addr.port() == port && (addr.ip().is_loopback() || addr.ip().is_unspecified())
-            })
-            .map(|(_, pid)| holder(*pid))
+        self.reached(port).map(holder)
+    }
+
+    fn reached(&self, port: u16) -> Option<u32> {
+        let at = |ip: std::net::IpAddr| {
+            let found = self.0.iter().find(|(addr, _)| *addr == (ip, port).into());
+            found.map(|(_, pid)| *pid)
+        };
+        [
+            Ipv4Addr::LOCALHOST.into(),
+            Ipv4Addr::UNSPECIFIED.into(),
+            Ipv6Addr::UNSPECIFIED.into(),
+            Ipv6Addr::LOCALHOST.into(),
+        ]
+        .into_iter()
+        .find_map(at)
+        .or_else(|| {
+            let other = |(addr, _): &&(_, _)| {
+                let addr: &std::net::SocketAddr = addr;
+                addr.port() == port && addr.ip().is_loopback()
+            };
+            self.0.iter().find(other).map(|(_, pid)| *pid)
+        })
     }
 }
 
@@ -392,6 +411,26 @@ pub(crate) fn is_auto(store: &StateStore, kind: &PortKind) -> Result<bool, Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Docker publishes a port on every address, and Windows still gives 127.0.0.1's to Kiln's.
+    #[test]
+    fn of_two_programs_on_a_port_the_one_clients_reach_is_meant() {
+        let at = |ip: &str, port, pid| (SocketAddr::new(ip.parse().unwrap(), port), pid);
+        let docker = [at("0.0.0.0", 3306, 1), at("::", 3306, 1)];
+        let both =
+            Listeners([&docker[..], &[at("::1", 3306, 3), at("127.0.0.1", 3306, 2)]].concat());
+        assert_eq!(both.reached(3306), Some(2));
+        assert_eq!(Listeners(docker.to_vec()).reached(3306), Some(1));
+        assert_eq!(Listeners(vec![at("::1", 3306, 3)]).reached(3306), Some(3));
+        assert_eq!(
+            Listeners(vec![at("127.0.0.53", 53, 4)]).reached(53),
+            Some(4)
+        );
+        assert_eq!(
+            Listeners(vec![at("192.168.1.5", 3306, 5)]).reached(3306),
+            None
+        );
+    }
 
     /// A port something else holds, and a kind that prefers it over a free one.
     fn setup() -> (

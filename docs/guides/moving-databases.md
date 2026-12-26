@@ -168,6 +168,11 @@ The old server still has everything it had. Run `kiln undo` for each project's `
   one moment; Redis goes key by key, and MongoDB collection by collection.
 - **Don't point a site at the copy before it is done.** If one writes into it and the copy then fails, Kiln leaves
   what is there and says so.
+- **`FLOAT` columns lose digits.** MySQL's and MariaDB's own dump tools write a `FLOAT` with six digits, so
+  `10000.78` arrives as `10000.8`. Kiln finds such values, names their columns before it copies, and doesn't
+  call that copy verified. If six digits are enough, use the copy as it is. If not, make those columns `DOUBLE`
+  in the old database and copy again: they then show all their digits, `10000.7802734375`. `DOUBLE` and
+  `DECIMAL` are exact.
 
 ## When something goes wrong
 
@@ -183,4 +188,8 @@ The old server still has everything it had. Run `kiln undo` for each project's `
 | `it has … key(s) of the kind …, which Kiln can't compare` | Kiln can't tell whether such values arrive whole, so it doesn't copy that number |
 | `… already has a database called …` | Kiln never replaces one. Copy under another name: `--as shop=shop_old` |
 | The copy was interrupted | Copy it again: Kiln knows its own unfinished copy, keeps a snapshot of it, and makes it anew. In Redis it goes on with what is there, if all of it is the original's |
+| `Kiln can't tell that this is it` | A copy of that name was cut off once, and the database there may be another one. Copy under another name, or `kiln db drop` it if you don't need it |
+| `port …, where … was, is Kiln's own …'s now` | Kiln's server took the port of the old one while that was off. Give Kiln's another port with `kiln service port`, then start the old server |
+| `… are the same server under two names` | It is attached twice. Copy from another one |
+| `port … is …'s, not …'s, so Kiln leaves it alone` | Another program took the port of Kiln's server. Stop it, or move Kiln's with `kiln service port` |
 | `Kiln can't say how this copy ended` | Kiln's daemon was started again while it copied. Look at the database on Kiln's server, or copy it once more |

@@ -132,10 +132,8 @@ pub fn plan(
         .map(|d| {
             let to = rename.get(&d.name).unwrap_or(&d.name).to_owned();
             let mut why = Vec::new();
-            let target = target(
-                dest.has.has(&to).is_some(),
-                Note::path(dir, &dest.name, &to).exists(),
-            );
+            let begun = Note::begun(dir, &dest.name, &to);
+            let target = target(dest.has.has(&to).is_some(), begun == Ok(true));
             why.extend(tools::check_source_name(&d.name).err());
             why.extend(same_file(&d.collections));
             if to.contains('$') {
@@ -148,6 +146,8 @@ pub fn plan(
                 why.push(format!(
                     "{to} is one of MongoDB's own databases: copy it under another name (--as)"
                 ));
+            } else if let Err(e) = begun {
+                why.push(e);
             } else if target == Target::Taken {
                 why.push(format!(
                     "{} already has a database called {to}, which Kiln won't replace: copy it under another name (--as), or drop that one first",

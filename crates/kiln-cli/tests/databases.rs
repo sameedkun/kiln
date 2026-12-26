@@ -257,7 +257,10 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     let note = server
         .root()
         .join(r"Local\Kiln\migrations\mysql-9.7--shop.unfinished");
-    std::fs::write(&note, "").unwrap();
+    let its_folder = server
+        .root()
+        .join(r"Local\Kiln\services\mysql-9.7\data\shop");
+    std::fs::write(&note, kiln_sys::file_id(&its_folder).unwrap()).unwrap();
     // The app is told, so it doesn't ask for another name.
     let (_, out) = server.kiln(&["--json", "db", "list", "mysql-9.7"]);
     assert_eq!(out.matches(r#""unfinished":true"#).count(), 1, "{out}");
@@ -277,6 +280,224 @@ fn a_copy_that_fails_or_was_cut_off_leaves_nothing_in_the_way() {
     let (ok, out) = migrate(&server, &["shop", "--yes"]);
     assert!(!ok && out.contains("won't replace"), "{out}");
     assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
+}
+
+/// A note of an unfinished copy says which database it is about (I-184): one of that name that
+/// someone made since isn't Kiln's to replace, and with a note that doesn't say, Kiln can't tell.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_note_of_an_unfinished_copy_never_claims_a_database_made_since() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql("CREATE DATABASE shop; CREATE TABLE shop.users (id INT);");
+    let make = "CREATE DATABASE shop; CREATE TABLE shop.mine (id INT);";
+    server.kilns_sql(make);
+    let migrations = server.root().join(r"Local\Kiln\migrations");
+    std::fs::create_dir_all(&migrations).unwrap();
+    let note = migrations.join("mysql-9.7--shop.unfinished");
+    let folder = server
+        .root()
+        .join(r"Local\Kiln\services\mysql-9.7\data\shop");
+    let half = kiln_sys::file_id(&folder).unwrap();
+    server.kilns_sql(&format!("DROP DATABASE shop; {make}"));
+
+    for mark in [half.as_str(), ""] {
+        std::fs::write(&note, mark).unwrap();
+        let listed = server.kiln_ok(&["--json", "db", "list", "mysql-9.7"]);
+        assert!(listed.contains(r#""unfinished":false"#), "{listed}");
+        let (ok, out) = migrate(&server, &["shop", "--yes"]);
+        assert!(!ok && out.contains("can't tell that this is it"), "{out}");
+        assert_eq!(server.kilns_sql("SHOW TABLES FROM shop"), "mine");
+    }
+    // One being made at this moment by another `kiln` isn't one to drop.
+    let running = std::fs::File::options().write(true).open(&note).unwrap();
+    running.try_lock().unwrap();
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(
+        !ok && out.contains("is running") && !out.contains("db drop"),
+        "{out}"
+    );
+    drop(running);
+    // The way out it names.
+    let drop = ["--json", "--confirmed", "db", "drop", "mysql-9.7", "shop"];
+    server.kiln_ok(&drop);
+    let (ok, out) = migrate(&server, &["shop", "--yes"]);
+    assert!(ok, "{out}");
+}
+
+/// `mysqldump` writes a `FLOAT` with six digits (I-180). Comparing two dumps can't show it, so Kiln
+/// asks the source, and never calls such a copy verified.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn a_float_the_dump_rounds_is_said_and_never_called_verified() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop; CREATE TABLE shop.prices
+           (id INT PRIMARY KEY, amount FLOAT, fixed FLOAT(10,2), exact DOUBLE, `odd``na\\me` FLOAT,
+            twice FLOAT AS (amount * 2), other FLOAT DEFAULT (0.5));
+         INSERT INTO shop.prices (id, amount, fixed, exact, `odd``na\\me`) VALUES (1, 10000.78, 10000.78, 10000.78, 0.5),
+           (2, 16777217, 1, 1, 0), (3, 0.1, 0.1, 0.1, NULL), (4, 1024, 2, 3, 1e-40);
+         CREATE VIEW shop.dear AS SELECT amount FROM shop.prices;
+         CREATE DATABASE plain; CREATE TABLE plain.t (f FLOAT); INSERT INTO plain.t VALUES (0.1), (123456), (0);
+         CREATE DATABASE halfway; CREATE TABLE halfway.t (f FLOAT);
+         INSERT INTO halfway.t VALUES (67108904), (149510992), (POW(2, 88)), (POW(2, 91)), (POW(2, 24)), (1024);",
+    );
+    let what = "2 value(s) with more than six digits in FLOAT columns (prices.amount)";
+    let (_, asked) = migrate(&server, &["--json"]);
+    assert!(
+        asked.contains(&format!("{what} will be rounded")),
+        "{asked}"
+    );
+
+    let (ok, out) = migrate(&server, &["--yes"]);
+    assert!(!ok, "{out}");
+    assert!(out.contains("shop: copied, but NOT verified"), "{out}");
+    assert!(out.contains(&format!("{what} were rounded")), "{out}");
+    assert!(out.contains("Everything else is the same"), "{out}");
+    assert!(out.contains("plain: copied and verified"), "{out}");
+    // Exactly half way between two, and the powers of two with a smaller step below them: what
+    // Kiln counts is what changed.
+    let bits = "SELECT f + 0e0 FROM halfway.t";
+    let changed = server
+        .sql(bits)
+        .lines()
+        .zip(server.kilns_sql(bits).lines())
+        .filter(|(theirs, ours)| theirs != ours)
+        .count();
+    assert!(changed >= 3, "{changed}");
+    let said = format!("{changed} value(s) with more than six digits in FLOAT columns (t.f)");
+    assert!(out.contains(&said), "{said} in {out}");
+    let exactly = "SELECT id FROM shop.prices WHERE amount + 0e0 = 10000.7802734375";
+    assert_eq!(server.sql(exactly), "1");
+    assert_eq!(
+        server.kilns_sql(exactly),
+        "",
+        "if it is kept now, say so instead"
+    );
+
+    // A snapshot is such a dump: said when it is taken, and before anything goes back to it.
+    let out = server.kiln_ok(&["db", "snapshot", "theirs", "shop"]);
+    assert!(out.contains(&format!("{what} are rounded")), "{out}");
+    let snapshots = server.kiln_ok(&["db", "snapshots", "theirs"]);
+    let file = snapshots
+        .split_whitespace()
+        .find(|w| w.contains("shop--"))
+        .unwrap();
+    let (_, out) = server.kiln(&["--json", "db", "rollback", "theirs", file]);
+    assert!(out.contains(&format!("{what} are rounded")), "{out}");
+    assert!(out.contains("won't all come back"), "{out}");
+
+    // An event it can't write is left out with a warning only, those after it too.
+    server.sql(
+        "CREATE DATABASE timed; CREATE TABLE timed.t (s TEXT);
+         CREATE EVENT timed.odd ON SCHEDULE EVERY 1 DAY DO DELETE FROM timed.t WHERE s = ';;';",
+    );
+    let out = server.kiln_ok(&["db", "snapshot", "theirs", "timed"]);
+    assert!(out.contains("left out odd"), "{out}");
+}
+
+/// `mysqldump` writes `DELIMITER ;` once, after the last of several events: each of them is changed.
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn every_event_of_a_copy_runs_as_an_account_that_is_there() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql(
+        "CREATE DATABASE shop COLLATE utf8mb4_bin; CREATE TABLE shop.t (id INT); CREATE USER 'app'@'%'; GRANT ALL ON shop.* TO 'app'@'%';
+         CREATE DEFINER='app'@'%' EVENT shop.a ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;
+         CREATE DEFINER='app'@'%' EVENT shop.b ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;
+         ALTER DATABASE shop COLLATE utf8mb4_unicode_ci;
+         CREATE DEFINER='app'@'%' EVENT shop.c ON SCHEDULE EVERY 1 DAY DO DELETE FROM shop.t;",
+    );
+    server.kilns_sql("CREATE DATABASE shop COLLATE utf8mb4_general_ci;");
+    let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
+    assert!(ok && out.contains("copied and verified"), "{out}");
+    assert!(
+        out.contains("3 view(s), trigger(s), routine(s) or event(s)"),
+        "{out}"
+    );
+    assert_eq!(
+        server.kilns_sql("SELECT DISTINCT definer FROM information_schema.events"),
+        "root@localhost"
+    );
+    // The database that has the original's name is as it was.
+    let collations = "SELECT schema_name, default_collation_name FROM information_schema.schemata WHERE schema_name LIKE 'shop%' ORDER BY 1";
+    assert_eq!(
+        server.kilns_sql(collations),
+        "shop\tutf8mb4_general_ci\nshop2\tutf8mb4_unicode_ci"
+    );
+}
+
+/// One server under two names, and another program on the port of Kiln's (I-181).
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn the_same_server_or_a_strangers_is_never_taken_for_kilns() {
+    let server = Server::start("theirs").with_kilns("mysql-9.7");
+    server.sql("CREATE DATABASE shop; CREATE TABLE shop.users (id INT);");
+    // As Docker publishes a port: on every address, where Kiln's has 127.0.0.1 and is reached.
+    let docker = std::net::TcpListener::bind(("0.0.0.0", server.kilns_port())).unwrap();
+    server.kiln_ok(&["db", "list", "mysql-9.7"]);
+    // Nor is what such a container has offered: its login would go to Kiln's. One on another port is.
+    let other = std::net::TcpListener::bind(("0.0.0.0", 0)).unwrap();
+    let free = other.local_addr().unwrap().port();
+    let listed = server.root().join("listed.txt");
+    let line =
+        |name: &str, port: u16| format!("{name}\tmysql:8.4\trunning\t0.0.0.0:{port}->3306/tcp\n");
+    std::fs::write(
+        &listed,
+        line("hidden", server.kilns_port()) + &line("seen", free),
+    )
+    .unwrap();
+    let programs = server.root().join("programs");
+    std::fs::create_dir(&programs).unwrap();
+    std::fs::write(
+        programs.join("docker.cmd"),
+        format!("@type \"{}\"\r\n", listed.display()),
+    )
+    .unwrap();
+    let scan = std::process::Command::new(env!("CARGO_BIN_EXE_kiln"))
+        .args(["--json", "migrate", "scan"])
+        .env("APPDATA", server.root().join("Roaming"))
+        .env("LOCALAPPDATA", server.root().join("Local"))
+        .env("PATH", &programs)
+        .output()
+        .unwrap();
+    let scan = String::from_utf8_lossy(&scan.stdout).into_owned();
+    assert!(scan.contains(r#"the container \"seen\""#), "{scan}");
+    assert!(!scan.contains(r#"the container \"hidden\""#), "{scan}");
+    drop((docker, other));
+    let ours = |port: u16| {
+        let state = server.root().join("Roaming").join("Kiln");
+        let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
+        let mut record = store
+            .services()
+            .unwrap()
+            .into_iter()
+            .find(|s| s.name == "mysql-9.7")
+            .unwrap();
+        record.ports = [("mysql".to_owned(), port)].into();
+        store.put_service(&record).unwrap();
+    };
+
+    // Kiln's own took the port the attached one had, or the other way round.
+    ours(server.port());
+    let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("the same server under two names") || out.contains("so Kiln leaves it alone"),
+        "{out}"
+    );
+    assert!(!server.sql("SHOW DATABASES").contains("shop2"));
+
+    // This test holds the port: whatever it is, it isn't Kiln's MySQL.
+    let stranger = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    ours(stranger.local_addr().unwrap().port());
+    for command in [
+        &["migrate", "databases", "theirs", "mysql-9.7", "--yes"][..],
+        &["db", "drop", "mysql-9.7", "shop"],
+        &["db", "create", "mysql-9.7", "fresh"],
+    ] {
+        let (ok, out) = server.kiln(command);
+        assert!(!ok && out.contains("so Kiln leaves it alone"), "{out}");
+    }
 }
 
 /// What the app does with Stop (ADR 0109), at each of a copy's steps: what was being made is taken

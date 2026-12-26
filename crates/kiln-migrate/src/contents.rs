@@ -133,7 +133,8 @@ pub struct Reader {
     /// The table whose rows are being read.
     table: Option<String>,
     tuples: Tuples,
-    /// In a `DELIMITER ;;` block: whether its one object has been named.
+    /// In a `DELIMITER ;;` block: whether in the body of an object that has been named. Events are
+    /// in one block all together, a routine or trigger has its own.
     block: Option<bool>,
     /// Bytes after the last whole line, for [`Write`].
     rest: Vec<u8>,
@@ -182,12 +183,15 @@ impl Reader {
             }
             return;
         }
-        if let Some(named) = self.block {
-            if line.starts_with(b"DELIMITER ;") && !line.starts_with(b"DELIMITER ;;") {
+        if let Some(in_body) = self.block {
+            let ends = line.trim_ascii_end().ends_with(b";;");
+            if in_body {
+                self.block = Some(!ends);
+            } else if line.starts_with(b"DELIMITER ;") && !line.starts_with(b"DELIMITER ;;") {
                 self.block = None;
-            } else if !named && let Some(object) = routine(line) {
+            } else if let Some(object) = routine(line) {
                 self.contents.objects.insert(object);
-                self.block = Some(true);
+                self.block = Some(!ends);
             }
             return;
         }
@@ -382,21 +386,33 @@ fn routine(line: &[u8]) -> Option<(&'static str, String)> {
         return None;
     }
     let (_, after_create) = line.split_once("CREATE")?;
+    // `MariaDB` keeps the words of a trigger as they were typed: `trigger tr before insert`.
+    let words = after_create.to_ascii_uppercase();
     [
-        (" PROCEDURE ", "procedure"),
-        (" FUNCTION ", "function"),
-        (" TRIGGER ", "trigger"),
-        (" EVENT ", "event"),
+        (" PROCEDURE", "procedure"),
+        (" FUNCTION", "function"),
+        (" TRIGGER", "trigger"),
+        (" EVENT", "event"),
     ]
     .iter()
     .filter_map(|(word, what)| {
-        let at = after_create.find(word)?;
-        Some((at, *what, after_create[at + word.len()..].trim_start()))
+        let (at, rest) = words.match_indices(word).find_map(|(at, _)| {
+            let rest = &after_create[at + word.len()..];
+            rest.starts_with(char::is_whitespace).then_some((at, rest))
+        })?;
+        Some((at, *what, rest.trim_start()))
     })
     // `CREATE TRIGGER event …`: the first of these words is what it is.
     .min_by_key(|(at, ..)| *at)
     .map(|(_, what, rest)| {
-        let rest = rest.strip_prefix("IF NOT EXISTS ").unwrap_or(rest);
+        let mut rest = rest;
+        for word in ["IF", "NOT", "EXISTS"] {
+            let (first, after) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            if !first.eq_ignore_ascii_case(word) {
+                break;
+            }
+            rest = after.trim_start();
+        }
         let name = quoted(rest.as_bytes(), b'`').map_or_else(
             || {
                 rest.split(|c: char| c.is_whitespace() || c == '(')
@@ -502,6 +518,44 @@ DELIMITER ;
         );
         assert!(c.complete);
         assert_eq!(c.rows(), 3);
+    }
+
+    /// All events are in one block (`mysqldump` 8.4, 9.7), and `MariaDB` keeps how a trigger was typed.
+    #[test]
+    fn each_of_several_events_is_seen_and_a_trigger_typed_small() {
+        let event = |name: &str, end: &str| {
+            format!(
+                "/*!50106 DROP EVENT IF EXISTS `{name}` */;;\nDELIMITER ;;\n\
+                 /*!50106 CREATE*/ /*!50117 DEFINER=`a`@`%`*/ /*!50106 EVENT `{name}` ON SCHEDULE EVERY 1 DAY DO BEGIN\n\
+                 -- CREATE EVENT `no` ON\nDELETE FROM t; END{end};;\n"
+            )
+        };
+        let dump = format!(
+            "DELIMITER ;;\n{}{}{}DELIMITER ;\n\
+             DELIMITER ;;\n/*!50003 CREATE*/ /*!50017 DEFINER=`a`@`%`*/ /*!50003 trigger tr before insert on u for each row begin set new.d = 1; end\n*/;;\nDELIMITER ;\n\
+             CREATE TABLE `after` (\n",
+            event("a", " */ "),
+            event("b", "\n*/ "),
+            event("c", " */")
+        );
+        for typed in ["trigger if not exists tr before", "Trigger\ttr\tbefore"] {
+            let seen = contents(Engine::Mariadb, &dump.replace("trigger tr before", typed));
+            assert!(
+                seen.objects.contains(&("trigger", "tr".to_owned())),
+                "{typed}: {seen:?}"
+            );
+        }
+        let seen = contents(Engine::Mariadb, &dump);
+        assert_eq!(
+            (seen.count("event"), seen.count("trigger")),
+            (3, 1),
+            "{seen:?}"
+        );
+        assert!(seen.objects.contains(&("trigger", "tr".to_owned())));
+        assert!(seen.tables.contains_key("after"));
+        let two = dump.replace(&event("b", "\n*/ "), "");
+        let differences = differences(&seen, &contents(Engine::Mysql, &two));
+        assert_eq!(differences, ["the event b is missing"]);
     }
 
     #[test]

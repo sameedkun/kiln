@@ -72,8 +72,8 @@ pub fn create(project: &Path, instance: &str) -> Result<(), String> {
             record.kind
         ));
     }
-    let provider = crate::service::provider_of(&record.kind)?;
-    let dirs = crate::service::dirs_of(&record)?;
+    // Before anything is downloaded: it needs the database at the end.
+    let (record, provider, dirs) = crate::dump::running(instance)?;
 
     let archive = crate::service::download(&RELEASE)?;
     crate::out::step("Unpacking WordPress");
@@ -101,6 +101,7 @@ pub fn create(project: &Path, instance: &str) -> Result<(), String> {
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default();
     let database = database_name(&name);
+    crate::dump::on_its_port(&record, provider, &dirs)?;
     match provider.create_database(&dirs, &record.ports, &database) {
         Some(Ok(true)) => say!("Created the database {database} on {instance}."),
         Some(Ok(false)) => say!("{instance} already has a database {database}; WordPress uses it."),

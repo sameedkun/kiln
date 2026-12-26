@@ -33,15 +33,21 @@ impl Desk {
     fn new(password: &str, ours: &str) -> Self {
         let root = tempfile::tempdir().unwrap();
         let source = programs("KILN_TEST_REDIS_SOURCE", Some("KILN_TEST_REDIS"));
+        let kilns = programs(ours, Some("KILN_TEST_REDIS"));
         let desk = Self {
             theirs: Redis::serve(&source, &root.path().join("theirs"), password),
-            ours: Redis::serve(
-                &programs(ours, Some("KILN_TEST_REDIS")),
-                &root.path().join("ours"),
-                "",
-            ),
+            ours: Redis::serve(&kilns, &root.path().join("ours"), ""),
             root,
         };
+        // Kiln only takes a server for its own that runs from its folder: a junction to it.
+        std::fs::create_dir_all(desk.kilns_bin().parent().unwrap()).unwrap();
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(desk.kilns_bin())
+            .arg(kilns.components().collect::<std::path::PathBuf>())
+            .output()
+            .unwrap();
+        assert!(made.status.success());
         let state = desk.root.path().join("Roaming").join("Kiln");
         let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
         store
@@ -59,6 +65,11 @@ impl Desk {
         let (ok, out) = desk.attach(password);
         assert!(ok, "{out}");
         desk
+    }
+
+    fn kilns_bin(&self) -> std::path::PathBuf {
+        let local = self.root.path().join("Local").join("Kiln");
+        local.join(r"services\bin\redis\test")
     }
 
     fn attach(&self, password: &str) -> (bool, String) {
@@ -95,6 +106,13 @@ impl Desk {
 
     fn size(server: &Redis, number: u32) -> Reply {
         server.run(number, "DBSIZE").remove(0)
+    }
+}
+
+impl Drop for Desk {
+    fn drop(&mut self) {
+        // The junction itself, never what it leads to.
+        let _ = std::fs::remove_dir(self.kilns_bin());
     }
 }
 
@@ -256,6 +274,14 @@ fn a_copy_that_was_cut_off_is_gone_on_with_unless_something_else_uses_it() {
     );
 
     desk.ours.run(0, "DEL b");
+    // The app is told that it is Kiln's to go on with; while another `kiln` does, this one doesn't.
+    let (_, listed) = desk.kiln(&["--json", "db", "list", "redis-8.10"]);
+    assert!(listed.contains(r#""unfinished":true"#), "{listed}");
+    let running = std::fs::File::options().write(true).open(&note).unwrap();
+    running.try_lock().unwrap();
+    let (ok, out) = desk.migrate(&["--yes"]);
+    assert!(!ok && out.contains("is running"), "{out}");
+    drop(running);
     let (ok, out) = desk.migrate(&["--yes"]);
     assert!(ok && out.contains("goes on with Kiln's own copy"), "{out}");
     assert_eq!(Desk::size(&desk.ours, 0), Reply::Number(4));
@@ -333,6 +359,10 @@ fn two_names_of_one_server_are_never_copied_into_each_other() {
     store.put_service(&ours).unwrap();
     drop(store);
     let (ok, out) = desk.migrate(&["0", "--as", "5", "--yes"]);
-    assert!(!ok && out.contains("the same server"), "{out}");
+    assert!(!ok, "{out}");
+    assert!(
+        out.contains("the same server") || out.contains("so Kiln leaves it alone"),
+        "{out}"
+    );
     assert_eq!(Desk::size(&desk.theirs, 5), Reply::Number(0));
 }

@@ -50,8 +50,11 @@ with Docker nearly always have a Redis. What each needs is unlike SQL:
    database first. Every key that is there has to be the source's, with its value. Otherwise something else may
    use the number, and it is refused.
 9. **Refused:** a cluster's member, a sentinel, and Garnet, which answers that a list has no serialised form.
-10. **The source and the destination must be two servers.** Two names can lead to one, when another server took the
-    port of a stopped one. Redis (`run_id`) and MongoDB (its process's own number) are asked.
+10. **The source and the destination must be two servers,** as for the SQL ones
+    ([ADR 0097](0097-copying-databases.md), amended). Redis (`run_id`) and MongoDB (its process's own number) are
+    asked, and no answer is a refusal.
+11. **The note of an unfinished copy holds no mark,** unlike a SQL one's. Neither a number of Redis nor a database
+    of MongoDB has one that tells it from the next of its name. What is in it decides, as above.
 
 ### MongoDB
 
