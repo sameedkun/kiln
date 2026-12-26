@@ -220,5 +220,86 @@ Check 'everything goes: programs, folders, the change to PATH; the mail is kept 
     if (-not $kept) { throw 'no copy of the mail in the home folder' }
 }
 
+# The state that people have is the one an older Kiln wrote. 0.1.2 is the first public one; its setup
+# is as it was released. A new state format is tried here on real data before anybody gets it.
+Write-Host '== From the first public Kiln, with data in it'
+$oldSetup = Join-Path $env:RUNNER_TEMP 'Kiln_0.1.2_x64-setup.exe'
+$projects = Join-Path $env:RUNNER_TEMP 'old projects'
+function Known {
+    $sites = (Run "$installed\kiln.exe" --json sites).Trim().Split("`n")[-1] | ConvertFrom-Json
+    $services = (Run "$installed\kiln.exe" --json service list).Trim().Split("`n")[-1] | ConvertFrom-Json
+    @($sites.data.parked | ForEach-Object { "parked $_" }) +
+        @($sites.data.sites | ForEach-Object { "site $($_.host) $($_.document_root) $($_.group)" }) +
+        @($sites.data.proxies | ForEach-Object { "proxy $($_.host) $($_.target)" }) +
+        @($services.data.instances | ForEach-Object { "service $($_.name) $($_.version) $($_.main_port) $($_.enabled)" }) | Sort-Object
+}
+Check 'Kiln 0.1.2 is installed, with sites, a proxy, a service that caught a mail, and a change to a project' {
+    curl.exe -fsSL --max-time 300 -o $oldSetup 'https://github.com/sameedkun/kiln/releases/download/v0.1.2/Kiln_0.1.2_x64-setup.exe'
+    $sum = (Get-FileHash $oldSetup -Algorithm SHA256).Hash
+    if ($sum -ne 'F3EA01DDAEE043575CCAA50A6864A4CBB1D91535B3A515808CDBAE7E9938A4E7') { throw "another file: $sum" }
+    Silent $oldSetup '/S'
+    if ((Run "$installed\kiln.exe" --version) -notmatch '0\.1\.2') { throw 'not 0.1.2' }
+    foreach ($folder in 'shop\public', 'blog', 'parked\one', 'parked\two') {
+        New-Item -ItemType Directory -Force (Join-Path $projects $folder) | Out-Null
+        Set-Content (Join-Path $projects "$folder\index.html") 'hello'
+    }
+    $script:dotenv = Join-Path $projects 'shop\.env'
+    [IO.File]::WriteAllText($script:dotenv, "APP_NAME=Shop`nMAIL_MAILER=log`nMAIL_HOST=smtp.example.com`n")
+    $out = Run "$installed\kiln.exe" service add mailpit
+    $smtp = [int][regex]::Match($out, 'smtp 127\.0\.0\.1:(\d+)').Groups[1].Value
+    $script:http = [int][regex]::Match($out, 'http 127\.0\.0\.1:(\d+)').Groups[1].Value
+    # Its web page answers a moment before it takes mail.
+    foreach ($try in 1..10) {
+        try {
+            Send-MailMessage -SmtpServer 127.0.0.1 -Port $smtp -From app@example.test -To you@example.test -Subject 'old' -Body 'old' -WarningAction SilentlyContinue -ErrorAction Stop
+            break
+        } catch { if ($try -eq 10) { throw }; Start-Sleep 1 }
+    }
+    foreach ($site in 'shop', 'blog') {
+        Push-Location (Join-Path $projects $site)
+        try { Run "$installed\kiln.exe" link $site | Out-Null } finally { Pop-Location }
+    }
+    Push-Location (Join-Path $projects 'parked')
+    try { Run "$installed\kiln.exe" park | Out-Null } finally { Pop-Location }
+    Run "$installed\kiln.exe" proxy app 5173 | Out-Null
+    Run "$installed\kiln.exe" group shop 'Client work' | Out-Null
+    Push-Location (Join-Path $projects 'shop')
+    try { Run "$installed\kiln.exe" env use mailpit-1 --yes | Out-Null } finally { Pop-Location }
+    if ([IO.File]::ReadAllText($script:dotenv) -notmatch 'MAIL_HOST=127\.0\.0\.1') { throw 'the .env was not changed' }
+    $script:known = @(Known)
+    Write-Host ($script:known -join "`n")
+    foreach ($what in 'parked ', 'site shop.test ', 'Client work', 'site two.test ', 'proxy app.test ', 'service mailpit-1 ') {
+        if (-not ($script:known -match [regex]::Escape($what))) { throw "no '$what' in what it knows" }
+    }
+    if ((MailTotal) -ne 1) { throw 'the mail was not caught' }
+}
+Check 'this Kiln over it knows all of that, and the service runs with its mail' {
+    Silent $Setup '/S'
+    if ((Run "$installed\kiln.exe" --version) -match '0\.1\.2') { throw 'still 0.1.2' }
+    $now = @(Known)
+    $different = Compare-Object $script:known $now
+    if ($different) { throw "not the same:`n$($different | Format-Table -AutoSize | Out-String -Width 200)" }
+    if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
+}
+# Between two of the same state format (ADR 0114). When a new format comes, its copy is put back in between.
+Check 'and back: programs only removed, 0.1.2 installed again, and it knows all of that still' {
+    Uninstall '/S'
+    Silent $oldSetup '/S'
+    if ((Run "$installed\kiln.exe" --version) -notmatch '0\.1\.2') { throw 'not 0.1.2' }
+    $different = Compare-Object $script:known @(Known)
+    if ($different) { throw "not the same:`n$($different | Format-Table -AutoSize | Out-String -Width 200)" }
+    if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
+}
+Check 'this Kiln again, and it can undo what 0.1.2 changed in the project' {
+    Silent $Setup '/S'
+    $change = [regex]::Match((Run "$installed\kiln.exe" history), '#(\d+)[^\n]*\.env').Groups[1].Value
+    if (-not $change) { throw 'the change is not in History' }
+    Run "$installed\kiln.exe" undo $change --yes | Out-Null
+    $text = [IO.File]::ReadAllText($script:dotenv)
+    if ($text -ne "APP_NAME=Shop`nMAIL_MAILER=log`nMAIL_HOST=smtp.example.com`n") { throw "the .env is now:`n$text" }
+    Uninstall '/S /EVERYTHING'
+    if ((Test-Path $state) -or (Test-Path $local)) { throw 'something of Kiln is left' }
+}
+
 if ($script:failed) { Write-Host "== $($script:failed) FAILED"; exit 1 }
 Write-Host '== ALL PASSED'

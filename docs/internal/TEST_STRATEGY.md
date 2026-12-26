@@ -8,14 +8,18 @@
 | The real binary in a sandbox | Uninstall, shims, the API, worktrees with real Git and SQLite, an assistant's MCP session, a made-up Herd brought over and taken back | `crates/*/tests`, same |
 | The real binary with real apps | A Go and a Node app: agreed to, killed, changed, failing, stopped with all they started | `crates/kiln-cli/tests/apps.rs`; served by name over HTTPS, with Python too, in the Scenario |
 | The real binary on real MySQL | Restoring, copying, refusing, a copy cut off, worktrees with their own databases | `crates/kiln-cli/tests/databases.rs`: in the Scenario, and by hand with `KILN_TEST_MYSQL` |
+| The real binary on other real servers | Redis 8.8 into 8.10 and MongoDB, copied and compared; PostgreSQL run with DBngin's programs | `redis.rs`, `mongodb.rs` in the Scenario; `other_tools.rs` by hand |
+| Containers | Copies out of real MySQL, MariaDB, PostgreSQL, Redis and MongoDB containers, by name | `containers.rs`, on Linux in `ci.yml` |
+| A service moved to a newer patch and back | Real servers with data: the version, the data, the port, asked first, stopped stays stopped; a patch that doesn't start | `service_update.rs`: Redis and MariaDB in the Scenario, MySQL and PostgreSQL by hand (1.3 GB of downloads) |
+| Older states | Every format from 1 to 9 with data in every table; several programs that find an old one at once | `crates/kiln-state/src/schema.rs` |
 | Scenario | Real services end to end, crash and reboot, both ways to uninstall, the PC the same after | `tests/ci/windows-services.ps1`, on pull requests that touch what it tests |
-| Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused | `tests/ci/windows-installer.ps1`, same |
+| Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused; the first public Kiln with sites, a service and a changed `.env`, this one over it, back, and forward again | `tests/ci/windows-installer.ps1`, same |
 | App | Logic, pages, contrast; the built app end to end | Vitest, Playwright |
 | Documentation | The command reference and every `kiln` line against the program; links; each page with axe | `ci.yml` on Windows; `docs.yml` |
 | By hand | Beside a running Herd; trust prompts | `tests/manual` |
 
-`cargo test` alone shows the tests in `databases.rs` as ignored: they need MySQL's programs. The top
-of the file says how to run them.
+`cargo test` alone shows the tests on real servers as ignored: they need the servers' programs. The top
+of each file says how to run them.
 
 ## Rules
 
@@ -29,14 +33,14 @@ of the file says how to run them.
 
 ## Baseline
 
-`main` at 0.1.3, 2026-12-24, on Windows: 605 passed, 0 failed, 1 ignored. App: 110 passed.
+After 0.1.8, 2026-12-26, on Windows: 850 passed, 0 failed, 46 ignored (they need real servers). App: 220 passed.
 
 ## Not covered, most important first
 
-1. A real service update and the way back: needs two pinned patches of one series.
-2. Two changes to one database at once, or a shutdown during a rollback.
-3. An older state database, with data in it, opened by a newer Kiln.
-4. Copying from Herd's, XAMPP's or a container's server. (DBngin's MySQL 8.4.2 was, by hand, with
-   `KILN_TEST_MYSQL_SOURCE`.)
-5. A database of several gigabytes.
-6. A Herd whose sites have PHP versions of their own.
+1. A snapshot or dump while the same database is being loaded. Tried on 2026-12-26 for the first time, and it is a
+   fault: it can keep a part of the database and say it worked. The fix comes with its test.
+2. A shutdown, or a `kiln` that is ended, during a rollback.
+3. A database of several gigabytes.
+4. Copying from Herd's own database servers and from XAMPP's. Herd's come with Herd Pro, which isn't at hand. DBngin's
+   MySQL, PostgreSQL and Redis were tried by hand, with their programs on data of the test's own.
+5. Containers with Docker Desktop on Windows: CI's Windows machines run no Linux containers.
