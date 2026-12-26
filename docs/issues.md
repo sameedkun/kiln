@@ -1786,18 +1786,13 @@ commits and PRs.
 - In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
   has an `echo`, and a run without output says so.
 
-### I-154: what a service of your own would run could be shown wrongly (fixed)
+### I-154: a database with a trigger from MySQL 5.7 or MariaDB couldn't be copied to MySQL 8 (fixed)
 
-- **Found:** 2026-12-26, while the question was brought into the app. In 0.1.6, only in the terminal.
-- **Cause and effect:** `kiln service define` shows what a file would run, and asks.
-  - It put the program and its arguments together with spaces, so `C:\Program Files\x.exe` and `C:\Program` with
-    the argument `Files\x.exe` looked the same.
-  - The service's name, and a reason that repeats the file's words, were printed as they are. A stranger's file could
-    hold characters there that move a terminal's cursor, and draw over the lines above.
-  - Some characters that can't be seen were left as they are in the rest.
-- **Fix:** the command is written as Windows takes it, with quotes. Such characters are written out everywhere, and a name
-  with one is refused.
-- In passing: `--json`, which the app uses, left out that the program runs as you.
+- **Found:** 2026-12-26, by copying out of a real MySQL 5.7 container.
+- **Cause:** 5.7 and MariaDB write the mode `NO_AUTO_CREATE_USER` before every trigger and routine. MySQL 8
+  has it no more and refuses the whole line.
+- **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
+- **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.
 
 ### I-155: a service of your own could be left without its file or its program (fixed)
 
@@ -1809,3 +1804,16 @@ commits and PRs.
     couldn't start, as Kiln knows only the version the file has. The command said it would stay on its version.
 - **Fix:** names in small letters only. Another version is refused while an instance is there, with what to do.
 - A kept file that isn't UTF-8 text was taken for none, and replaced without a word. It is said now.
+
+### I-156: what a service of your own would run could be shown wrongly (fixed)
+
+- **Found:** 2026-12-26, while the question was brought into the app. In 0.1.6, only in the terminal.
+- **Cause and effect:** `kiln service define` shows what a file would run, and asks.
+  - It put the program and its arguments together with spaces, so `C:\Program Files\x.exe` and `C:\Program` with
+    the argument `Files\x.exe` looked the same.
+  - The service's name, and a reason that repeats the file's words, were printed as they are. A stranger's file could
+    hold characters there that move a terminal's cursor, and draw over the lines above.
+  - Some characters that can't be seen were left as they are in the rest.
+- **Fix:** the command is written as Windows takes it, with quotes. Such characters are written out everywhere, and a name
+  with one is refused.
+- In passing: `--json`, which the app uses, left out that the program runs as you.

@@ -43,6 +43,8 @@ const pages: { at: string; tabs?: string[]; ready: string }[] = [
   { at: "migrate", ready: "Not reachable now" },
   { at: "migrate&blank", ready: "None but Kiln's own" },
   { at: "migrate&copying", ready: "of 4" },
+  { at: "migrate&two", ready: "into another of its own" },
+  { at: "migrate:from:mysql-8.4&two", ready: "All of them" },
   { at: "services", ready: "mysql-9.7" },
   { at: "service:mysql-9.7", tabs: ["Overview", "Databases", "Snapshots", "Logs", ".env", "Tools"], ready: "Sites that use it" },
   { at: "php", ready: "PHP 8.5.1" },

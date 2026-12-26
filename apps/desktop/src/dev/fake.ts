@@ -793,7 +793,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     },
     "services.updates": () => ({ instances: w.instances.filter((i) => !i.project).map((i) => ({ name: i.name, kind: i.kind, version: i.version, newer: query.has("update") && i.kind === "mysql" ? "9.7.9" : null, previous: i.kind === "redis" ? "8.10.1" : null })) }),
     "services.databases": ({ name }) => ({
-      databases: find(String(name))?.external
+      databases: find(String(name))?.external || name === "mysql-8.4"
         ? theirs.map((t) => ({ name: t.name, bytes: t.bytes, used_by: Object.keys(using).filter((h) => using[h] === t.name && !Object.values(held).flat().some((d) => d.used_by.includes(h))) }))
         : (held[String(name)] ?? []),
     }),
@@ -928,6 +928,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   if (scenario === "demo") Object.assign(reads, demoReads(DIR));
   // The wired site is on the other tool's server, as before a move, once the Migrate page is looked at.
   if (query.get("page") === "migrate" && held["mysql-9.7"]) held["mysql-9.7"] = [{ name: "journal", bytes: 9_437_184, used_by: [] }];
+  if (query.has("two")) w.instances.push(instance("mysql-8.4", "mysql", { version: "8.4.8", ports: { mysql: 3308 }, main_port: 3308, databases: true }));
   if (query.has("copying")) reads["jobs.start"]({ args: ["migrate", "databases", "mysql-3307", "mysql-9.7", "--as", "journal=journal_2", "--", "shopchan", "journal", "legacy", "reports"], mode: "apply" });
 
   const commands: Record<string, (p: Record<string, unknown>) => unknown> = {

@@ -21,12 +21,12 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 
 - If kilnd is started again meanwhile, the app can't say how the copy
   ended, and its result is forgotten.
-- The app copies from attached servers. Between two of Kiln's own, such as MySQL 8.4 to 9.7, the
-  terminal does it.
-- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying with DBngin's own
-  MySQL 8.4.2 programs was tried; its other servers, Herd's and XAMPP's weren't.
+- DBngin's stopped servers are listed from a file DBngin doesn't document. Copying from servers run with
+  DBngin's own MySQL 8.4.2 and PostgreSQL 18.4 programs was tried; its MariaDB, Herd's servers and XAMPP's
+  weren't.
 - Herd's stopped servers can't be seen. A container is found by its image's name, or on
-  the usual ports; copying out of a real one hasn't been tried.
+  the usual ports. Copying out of real ones is tried on Linux; with Docker Desktop on Windows it isn't.
+- A MySQL 5.7 server or container needs Kiln's MySQL 8.4 installed: 9's programs can't log in to it.
 - A MariaDB database whose tables use a collation only MariaDB has (the default since 11.5) isn't
   copied to MySQL. It goes to a MariaDB service.
 - Accounts, rights and server settings aren't copied. The text of views and routines isn't compared.

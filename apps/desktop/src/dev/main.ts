@@ -9,7 +9,7 @@
 //   …&web=stopped                                  the web server stopped (P4H-01)
 //   …&page=site:shopchan.test                      opens on a page
 //   …&page=site:shopchan.test&recording            its Queries tab has requests
-//   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server
+//   …&page=migrate                                 moving databases in; &copying: a copy half way; &blank: no other server; &two: a second MySQL of Kiln's own
 //   …&update                                       a newer Kiln, PHP and MySQL are out
 //   …&delay=2000                                   every read takes that long; &fail=sites.list: that one fails
 //   …&page=services&own                            a service of the user's own; &own=wrong: and a file that can't be read

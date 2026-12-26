@@ -28,7 +28,7 @@ knows, and never hands over a program to run. The one file it names is a `.sql` 
    has now. Without it, or with another one, nothing is kept.
 3. **Through the API only staged text.** `service define` takes `--staged`, `--kind` and `--shown` there, and refuses
    anything else. A path would let the page read any file through the command's error messages.
-4. **The question can't mislead,** in the terminal either ([I-154](../issues.md#i-154)):
+4. **The question can't mislead,** in the terminal either ([I-156](../issues.md#i-156)):
    - the command is written as Windows takes it, a word with a space in quotes;
    - characters that can't be seen are written out, also in reasons, and a name with one is refused;
    - the app says too that it runs as you, with all you may do;
