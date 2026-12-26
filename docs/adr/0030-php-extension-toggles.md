@@ -93,3 +93,9 @@ criterion asks that turning an extension on and off works and is undoable.
   one, and two mechanisms would mean twice the testing.
 - **Edit the distribution's `conf.d` with `sudo`:** that's the package manager's file, and
   shared with every other user of that PHP. Kiln names the command instead.
+
+## Amended 2026-12-26: OPcache is on
+
+On Windows, `php.ini` loads OPcache from the start (I-158), as ADR 0025 already said. A PHP installed before gets
+it once, as a change History can undo, unless the user ever switched it. Each PHP names its own cache, so another copy
+of the same version can run (I-157), and looks at a file's time on every request.

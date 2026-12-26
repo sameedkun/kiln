@@ -185,6 +185,32 @@ impl PhpCgiLauncher {
     }
 }
 
+/// The name of the `OPcache` a pool's workers share (I-157). On Windows every PHP of one version that
+/// one user runs shares a cache unless told otherwise, and it only works for those loaded at the same
+/// place: beside Herd's PHP of the same version, or another copy of Kiln, none of Kiln's would
+/// start. PHP looks at the first 20 letters.
+fn cache_id(pool: &PoolSpec) -> String {
+    use std::hash::{Hash, Hasher};
+    // Its `php.ini` too: the debug and recording workers have settings of their own.
+    let mut hasher = std::hash::DefaultHasher::new();
+    for path in [&pool.program, &pool.ini] {
+        path.to_string_lossy().to_lowercase().hash(&mut hasher);
+    }
+    format!("kiln{:016x}", hasher.finish())
+}
+
+/// Whether the `php.ini` itself says how soon `OPcache` sees that a file changed: the user's choice.
+fn decides_freshness(ini: &str) -> bool {
+    ini.lines().any(|line| {
+        line.split_once('=').is_some_and(|(key, _)| {
+            matches!(
+                key.trim(),
+                "opcache.revalidate_freq" | "opcache.validate_timestamps"
+            )
+        })
+    })
+}
+
 impl Launcher for PhpCgiLauncher {
     fn launch(&mut self, pool: &PoolSpec, worker: &WorkerSpec) -> io::Result<Box<dyn Worker>> {
         match pool.kind {
@@ -193,6 +219,14 @@ impl Launcher for PhpCgiLauncher {
             PoolKind::Cgi => {}
         }
         let mut command = Command::new(&pool.program);
+        command
+            .arg("-d")
+            .arg(format!("opcache.cache_id={}", cache_id(pool)));
+        // An edit shows on the next request, not up to two seconds later (I-158).
+        let ini = std::fs::read_to_string(&pool.ini).unwrap_or_default();
+        if !decides_freshness(&ini) {
+            command.args(["-d", "opcache.revalidate_freq=0"]);
+        }
         command
             .arg("-b")
             .arg(format!("127.0.0.1:{}", worker.port))
@@ -503,6 +537,34 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::pools::ProgramSpec;
+
+    #[test]
+    fn a_php_ini_that_says_how_soon_an_edit_counts_is_left_alone() {
+        assert!(!decides_freshness(
+            "memory_limit=1G\n;opcache.revalidate_freq=2\n"
+        ));
+        assert!(decides_freshness("opcache.revalidate_freq = 2\r\n"));
+        assert!(decides_freshness("opcache.validate_timestamps=0"));
+    }
+
+    #[test]
+    fn each_php_has_a_cache_of_its_own_and_its_workers_share_it() {
+        let pool = |program: &str, ini: &str| {
+            PoolSpec::new("8.5.14".into(), program.into(), ini.into(), &[1, 2], 0)
+        };
+        let ours = cache_id(&pool("C:/Kiln/php-cgi.exe", "C:/Kiln/php.ini"));
+        assert_eq!(
+            ours,
+            cache_id(&pool("c:/kiln/PHP-CGI.exe", "C:/Kiln/php.ini"))
+        );
+        assert_eq!(ours.len(), 20, "PHP cuts a longer one off");
+        for other in [
+            pool("D:/copy/php-cgi.exe", "C:/Kiln/php.ini"),
+            pool("C:/Kiln/php-cgi.exe", "C:/Kiln/record.ini"),
+        ] {
+            assert_ne!(cache_id(&other), ours);
+        }
+    }
 
     /// A shell that runs `script`: `cmd /c` on Windows, `sh -c` elsewhere.
     fn shell(script: &str) -> (PathBuf, Vec<String>) {

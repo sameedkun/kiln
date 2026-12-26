@@ -88,6 +88,13 @@ PostgreSQL and SQLite, sodium, sqlite3 and zip. For PHP 8.2 to 8.5, Kiln adds ph
 
 Kiln can turn on the extensions that come with PHP, and phpredis. It can't add others from PECL.
 
+## OPcache
+
+PHP keeps a compiled copy of your code in memory, and an edit shows on the next request. Its switch is under
+**Extensions** on the PHP page, except in PHP 8.5 and newer, where it is part of PHP.
+
+To let PHP look less often, set `opcache.revalidate_freq` in `php.ini` (in seconds): Kiln then keeps to that.
+
 ## php.ini
 
 **Edit php.ini…** in a version's menu on the PHP page. PHP is started once with the new file before it

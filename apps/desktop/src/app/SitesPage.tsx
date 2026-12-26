@@ -176,7 +176,7 @@ export function SitesPage({ go }: { go: (page: string) => void }) {
         <Tag>{framework(s)}</Tag>
       </Detail>
       <Detail>{phpLabel(s)}</Detail>
-      <Detail>{s.node.version ? `Node ${s.node.version.split(".")[0]}` : "—"}</Detail>
+      <Detail>{s.node.version && s.node.used !== false ? `Node ${s.node.version.split(".")[0]}` : "—"}</Detail>
     </Row>
   );
 

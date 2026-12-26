@@ -17,6 +17,7 @@ import { downLabel, mainPort, serviceState } from "./Home";
 import { useRead } from "./hooks";
 import { LogPanel } from "./LogsPage";
 import { ReadState } from "./ReadState";
+import { stampTime } from "./words";
 import { databaseName, DumpDialog, JobDialog, PortsDialog, RemoveDialog, RestoreDialog, WireDialog } from "./ServicesPage";
 
 /** Bytes as people read them: "0 B", "46.0 MB". */
@@ -360,12 +361,11 @@ function ServiceSnapshots({ instance: i, running }: { instance: Instance; runnin
       <ReadState as="li" read={list} what="its snapshots" />
       {list.data && all.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">None yet: a snapshot keeps a database as it is, to roll back to after a migration or a test that went wrong.</li>}
       {all.map((s) => {
-        const at = s.file.slice(s.database.length + 2, s.database.length + 17);
-        const when = `${at.slice(0, 4)}-${at.slice(4, 6)}-${at.slice(6, 8)} ${at.slice(9, 11)}:${at.slice(11, 13)}:${at.slice(13, 15)} UTC`;
+        const when = stampTime(s.file.slice(s.database.length + 2)) ?? s.file;
         return (
           <Row
             key={s.file}
-            columns="minmax(140px,1fr) minmax(170px,1fr) 130px 90px 170px"
+            columns="minmax(90px,1fr) minmax(136px,1fr) minmax(76px,130px) minmax(48px,90px) 142px"
             actions={
               <>
               {s.kind === "auto" && (

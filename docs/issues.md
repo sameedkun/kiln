@@ -1794,6 +1794,37 @@ commits and PRs.
 - **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
 - **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.
 
+### I-157: Kiln's PHP didn't start beside another copy of the same PHP (fixed)
+
+- **Found:** 2026-12-26, by running a second Kiln beside the first, both with PHP 8.5.14.
+- **Cause:** on Windows, OPcache keeps what it compiled in memory that every PHP of one version, one kind
+  and one user shares. A PHP loaded from another folder can sit elsewhere in memory, and then stops with
+  "Opcode handlers are unusable due to ASLR". Laravel Herd's PHP of the same version is such a PHP.
+- **Effect:** `kiln web start` failed after 15 seconds, in 0.1.6 and before, whenever the other PHP had
+  started first. PHP 8.5 only, as OPcache was off in the older ones (I-158).
+- **Fix:** each of Kiln's PHPs names its own cache (`opcache.cache_id`).
+- **Checked:** the Scenario starts a copy of the PHP first. 0.1.6 fails there, and this passes.
+
+### I-158: OPcache was off in PHP 8.4 and older, and slow to see an edit in 8.5 (fixed)
+
+- **Found:** 2026-12-26, by timing the same Laravel page on 8.4 and 8.5.
+- **Cause:** up to PHP 8.4, OPcache is a file that `php.ini` has to load, and Kiln's didn't. ADR 0025
+  says it does. In 8.5 it is part of PHP, and looks for a changed file every two seconds.
+- **Effect:** a Laravel page took 263 ms on 8.4 against about 60 ms with it, on the PC it was measured on.
+  On 8.5 an edit could take two seconds to show.
+- **Fix:** new installs load it. In a PHP that is there already Kiln turns it on once, at the next start of
+  the web server, unless its switch was ever used; History can undo that. An edit counts at the next
+  request, unless `php.ini` sets `opcache.revalidate_freq` or `opcache.validate_timestamps`.
+
+### I-159: what the app's own pages got wrong (fixed)
+
+- **Found:** 2026-12-26, by going through every page, tab and dialog of the built app with real sites.
+- Node was listed for sites that have no use for it. The PHP page didn't mark its default. Settings that
+  `.env.example` has as comments were reported as missing from it. Snapshots and backups gave their time in
+  UTC. A Go site was told about `APP_URL`. Doctor ran the lines of a log together.
+- In the smallest window the snapshots, a site's overview and the logs ran out at the side. The check for that
+  looked at the wrong element, so it had passed.
+
 ### I-160: another program's port was taken for an app's own (fixed)
 
 - **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.

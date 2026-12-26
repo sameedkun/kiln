@@ -347,8 +347,12 @@ pub fn list() -> Result<(), String> {
         let default = store
             .setting(crate::pool::DEFAULT_KEY)
             .map_err(|e| e.to_string())?;
+        let complete = kiln_runtime::installed(&store).map_err(|e| e.to_string())?;
+        let serves = kiln_runtime::default_php(&store, &complete).map_err(|e| e.to_string())?;
         crate::out::data(serde_json::json!({
             "default": default,
+            // What a site without a version of its own runs on.
+            "serves": serves.map(|r| r.version),
             "versions": records.iter().map(|r| serde_json::json!({
                 "version": r.version,
                 "dir": r.dir,

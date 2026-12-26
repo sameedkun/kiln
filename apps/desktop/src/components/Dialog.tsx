@@ -56,7 +56,8 @@ export function Dialog({
         <h2 id={titleId} className="m-0 mb-2.5 text-lg leading-7 font-semibold tracking-[-.015em]">
           {title}
         </h2>
-        <div className="text-sm text-text-2">{children}</div>
+        {/* What it is about keeps its distance from the first field. */}
+        <div className="text-sm text-text-2 [&>p:first-child:not(:last-child)]:mb-4">{children}</div>
       </div>
       {footer && <div className="flex justify-end gap-2 px-6 pb-[22px]">{footer}</div>}
       </form>
