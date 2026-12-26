@@ -8,6 +8,9 @@
 //!   the account that loads them.
 //! - The collation a view, trigger or routine was made under, when the destination lacks it: a
 //!   newer `MariaDB` writes its own on every one, and `MySQL` stops at it.
+//! - `NO_AUTO_CREATE_USER` in the mode a trigger or routine was made under: `MySQL` 8 has it no more
+//!   and stops at it, while 5.7 and `MariaDB` write it on every one. It only ever changed what
+//!   `GRANT` does.
 //! - ``ALTER DATABASE `name` ``, around a trigger or routine made when its database had another
 //!   collation: under another name, it would change the database that has the first (I-123).
 
@@ -126,6 +129,9 @@ impl<'a, R: BufRead> Portable<'a, R> {
                 self.known_collation(b" COLLATE ");
             }
             Skip::No if is_collation_connection(&self.line) => self.known_collation(b"= "),
+            Skip::No if self.has.is_some() && self.line.starts_with(SQL_MODE) => {
+                self.line = without_old_mode(&self.line);
+            }
             Skip::No => {
                 if self.has.is_some()
                     && has_definer(&self.line)
@@ -205,6 +211,25 @@ const ALTER_DATABASE: &[u8] = b"ALTER DATABASE ";
 fn is_collation_connection(line: &[u8]) -> bool {
     line.starts_with(b"/*!50001 SET collation_connection ")
         || line.starts_with(b"/*!50003 SET collation_connection ")
+}
+
+/// `/*!50003 SET sql_mode              = 'STRICT_TRANS_TABLES,NO_AUTO_CREATE_USER' */ ;`
+const SQL_MODE: &[u8] = b"/*!50003 SET sql_mode ";
+
+/// The line without `NO_AUTO_CREATE_USER` in its list.
+fn without_old_mode(line: &[u8]) -> Vec<u8> {
+    const OLD: &[u8] = b"NO_AUTO_CREATE_USER";
+    let Some(at) = line.windows(OLD.len()).position(|w| w == OLD) else {
+        return line.to_vec();
+    };
+    let (mut before, mut after) = (&line[..at], &line[at + OLD.len()..]);
+    // With one of the commas beside it.
+    if let Some(rest) = after.strip_prefix(b",") {
+        after = rest;
+    } else if let Some(rest) = before.strip_suffix(b",") {
+        before = rest;
+    }
+    [before, after].concat()
 }
 
 /// Whether the dump tool itself wrote a `DEFINER=` on this line: these are how its statements
@@ -293,6 +318,31 @@ mod tests {
              CREATE DEFINER=CURRENT_USER PROCEDURE `p`()\n\
              END ;;\n"
         );
+    }
+
+    #[test]
+    fn a_mode_that_mysql_8_has_no_more_goes_from_triggers_and_from_nothing_else() {
+        let set = |modes: &str| format!("/*!50003 SET sql_mode              = '{modes}' */ ;\n");
+        for (modes, left) in [
+            ("NO_AUTO_CREATE_USER", ""),
+            ("ANSI,NO_AUTO_CREATE_USER", "ANSI"),
+            ("NO_AUTO_CREATE_USER,ANSI", "ANSI"),
+            (
+                "ANSI,NO_AUTO_CREATE_USER,STRICT_ALL_TABLES",
+                "ANSI,STRICT_ALL_TABLES",
+            ),
+            ("ANSI", "ANSI"),
+        ] {
+            assert_eq!(portable(&set(modes)).0, set(left));
+            // A file loaded back into the server it came from stays as it is.
+            let mut out = String::new();
+            Portable::renamed(set(modes).as_bytes())
+                .read_to_string(&mut out)
+                .unwrap();
+            assert_eq!(out, set(modes));
+        }
+        let row = "INSERT INTO `t` VALUES ('NO_AUTO_CREATE_USER');\n";
+        assert_eq!(portable(row).0, row);
     }
 
     #[test]

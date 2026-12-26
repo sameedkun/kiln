@@ -72,7 +72,7 @@ impl PhpCgiLauncher {
 pub const CONSOLE_OF: &str = "--console-of";
 
 /// Starts what keeps an app's console awake ([`kiln_sys::win::keep_console_awake`]), so a reloader's
-/// Ctrl+C reaches its worker (I-155). It is in the app's job, and ends with it.
+/// Ctrl+C reaches its worker (I-161). It is in the app's job, and ends with it.
 #[cfg(windows)]
 fn touch_console(app: &Child, tree: &kiln_sys::win::KillOnCloseJob) -> io::Result<()> {
     use std::os::windows::process::CommandExt;
@@ -135,7 +135,7 @@ impl PhpCgiLauncher {
         #[cfg(target_os = "linux")]
         kiln_sys::linux::terminate_with_parent(&mut command);
         // Reloaders tell their worker with Ctrl+C that it is to make room (uvicorn): one that
-        // ignores it would never be replaced (I-155). The app has a console of its own, so none of
+        // ignores it would never be replaced (I-161). The app has a console of its own, so none of
         // it gets here.
         #[cfg(windows)]
         if spec.app {

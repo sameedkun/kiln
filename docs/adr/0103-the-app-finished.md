@@ -68,10 +68,12 @@ form per page, or none, and the keyboard stopped working in several places.
 - **An undo for an unlinked site.** The app promised one that didn't exist ([I-140](../issues.md#i-140)). It now says
   what is forgotten and how to bring the site back. Making it undoable means journalling Kiln's own records, which is
   a change to the CLI.
-- **The gallery's screens** (`src/gallery/screens/`) are still the drawings of November 2026. They no longer
-  show the app, which the dev harness does; its components are still checked there.
-- **The Migrate page** keeps its own words for looking and failing: another piece of work was changing it on the
-  same night. It should take `ReadState` next time it is touched.
+- **The gallery's screens** (`src/gallery/screens/`) were still the drawings of November 2026. *Later the same
+  day* they were deleted: a second copy of each page can only fall behind. The gallery keeps the components,
+  which are the app's own, and what was checked on its screens is now checked on the pages.
+- **The Migrate page** kept its own words for looking and failing, as another piece of work was changing it.
+  *Later the same day* it and the page for Herd's sites took `ReadState`. When kilnd can't say whether a copy
+  is running, they say so now, and no longer begin as if none were.
 - **The logo.** A new one comes later.
 
 ## Consequences

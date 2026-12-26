@@ -524,7 +524,7 @@ fn born(_: u32) -> Option<u64> {
 /// Whether `pid` is `root` or was started by it, however far down.
 ///
 /// Windows goes on naming a parent that has ended, and gives its number to the next process: a
-/// parent younger than its child is a stranger (I-154).
+/// parent younger than its child is a stranger (I-160).
 fn descends(
     parents: &HashMap<u32, u32>,
     mut pid: u32,

@@ -265,7 +265,18 @@ function ServiceDatabasesTab({
           }
         />
       </form>
-      <Section title="Databases" meta={list.data ? `${list.data.databases.length} · ${size(total)}` : undefined}>
+      <Section
+        title="Databases"
+        meta={list.data ? `${list.data.databases.length} · ${size(total)}` : undefined}
+        action={
+          list.data &&
+          list.data.databases.length > 0 && (
+            <Button size="sm" variant="quiet" onClick={() => go(`migrate:from:${i.name}`)}>
+              {i.external ? "Copy into Kiln…" : "Copy into another server…"}
+            </Button>
+          )
+        }
+      >
         <ReadState as="li" read={list} what={`${i.name}'s databases`} />
         {list.data && list.data.databases.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">None yet besides the server's own.</li>}
         {list.data?.databases.map((d) => (

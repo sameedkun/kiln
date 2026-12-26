@@ -25,6 +25,8 @@ Milestones and their order. The tasks behind each are in [plan.md](../plan.md); 
       ([ADR 0101](../adr/0101-moving-sites-from-herd.md))
 - [ ] A Herd whose sites have PHP versions of their own, tried for real
 - [x] Docker and Podman containers by name, not only by their port ([ADR 0108](../adr/0108-databases-in-containers.md))
+- [x] Copies out of real MySQL, MariaDB and PostgreSQL containers, tried on CI
+- [x] Between two of Kiln's own servers in the app, such as MySQL 8.4 to 9.7
 - [ ] Redis and MongoDB data; SQLite files
 
 ## 3. Parallel work

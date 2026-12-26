@@ -26,7 +26,11 @@ about which project's they are, and a second project's database on 3307 wasn't s
 
 - An image with another name, such as a project's own, is only found on the usual ports, as before.
 - A container in a WSL system's own Docker is only found by its port, unless that `docker` is on Windows' PATH.
-- Checked on CI with real Docker and Podman: what they list, not a copy out of one.
+- Checked on CI with real Docker and Podman: what they list. Since 2026-12-26 also copies out of real
+  containers of MySQL 8.4 and 5.7, MariaDB 11.4 and PostgreSQL 17, found by name and logged in to with the
+  password they were started with (`crates/kiln-cli/tests/containers.rs`).
+- A container has none of its tools on this PC, so Kiln's own are used. MySQL 9's can't log in to 5.7: each
+  version Kiln has is tried, and the one that could is kept for that server.
 
 ## Alternatives considered
 

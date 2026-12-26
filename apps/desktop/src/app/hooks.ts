@@ -1,4 +1,4 @@
-import { createContext, useCallback, useEffect, useState } from "react";
+import { createContext, useCallback, useEffect, useRef, useState } from "react";
 import { call, daemonState, message, onDaemon, onEvent, onReconnected, type DaemonState, type SetupStatus } from "./api";
 
 export interface Read<T> {
@@ -36,6 +36,40 @@ export function useRead<T>(method: string | null, params?: unknown): Read<T> {
   }, [load]);
   // Reading nothing isn't reading: a stopped service's databases aren't on their way.
   return { ...state, loading: method !== null && state.loading, reload };
+}
+
+/**
+ * Asked once, and not kept fresh: where a page starts, or a plan the user is looking at. It is asked
+ * again by `reload`, when `key` changes, and when kilnd is back after a failure.
+ */
+export function useOnce<T>(key: string, ask: () => Promise<T>): Read<T> {
+  const [state, setState] = useState<{ data?: T; error?: string; loading: boolean }>({ loading: true });
+  const [turn, setTurn] = useState(0);
+  const latest = useRef(ask);
+  latest.current = ask;
+  const asked = useRef(key);
+  useEffect(() => {
+    let live = true;
+    let stop: (() => void) | undefined;
+    let failed = false;
+    // The answer to another question isn't this one's.
+    const again = asked.current === key;
+    asked.current = key;
+    setState((s) => (again ? { ...s, loading: true } : { loading: true }));
+    latest
+      .current()
+      .then((data) => live && setState({ data, loading: false }))
+      .catch((e) => {
+        failed = true;
+        if (live) setState({ error: message(e), loading: false });
+      });
+    onReconnected(() => failed && setTurn((n) => n + 1)).then((u) => (live ? (stop = u) : u()));
+    return () => {
+      live = false;
+      stop?.();
+    };
+  }, [key, turn]);
+  return { ...state, reload: useCallback(() => setTurn((n) => n + 1), []) };
 }
 
 /** Whether kilnd answers, for what a page says when a read fails; the main window provides it. */

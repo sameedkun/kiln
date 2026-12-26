@@ -1786,7 +1786,15 @@ commits and PRs.
 - In passing: `kiln tinker`'s example printed nothing, as Tinker shows only what the code prints. It now
   has an `echo`, and a run without output says so.
 
-### I-154: another program's port was taken for an app's own (fixed)
+### I-154: a database with a trigger from MySQL 5.7 or MariaDB couldn't be copied to MySQL 8 (fixed)
+
+- **Found:** 2026-12-26, by copying out of a real MySQL 5.7 container.
+- **Cause:** 5.7 and MariaDB write the mode `NO_AUTO_CREATE_USER` before every trigger and routine. MySQL 8
+  has it no more and refuses the whole line.
+- **Effect:** the copy failed, was said to have failed, and nothing was kept of it. No data was at risk.
+- **Fix:** the copy leaves that one mode out. It only ever changed what `GRANT` does.
+
+### I-160: another program's port was taken for an app's own (fixed)
 
 - **Found:** 2026-12-26, with a real Django project: "it listens on port 8080", which it never did.
 - **Cause:** whose port it is, is told by who started whom. Windows keeps naming a parent that has ended,
@@ -1795,7 +1803,7 @@ commits and PRs.
   app's port could have been shown under the project's name.
 - **Fix:** a parent that is younger than its child isn't one.
 
-### I-155: FastAPI didn't show an edit (fixed)
+### I-161: FastAPI didn't show an edit (fixed)
 
 - **Found:** 2026-12-26, with FastAPI's own tutorial: "Reloading…" in the log, and the old page for ever.
 - **Cause:** on Windows uvicorn ends its worker with Ctrl+C. What Kiln starts in the background ignores
@@ -1805,14 +1813,14 @@ commits and PRs.
 - **Fix:** the apps' supervisor heeds Ctrl+C, and a companion process of an app touches its console. The
   Scenario edits a real FastAPI project twice.
 
-### I-156: projects made by the tutorials were served as files, source included (fixed)
+### I-162: projects made by the tutorials were served as files, source included (fixed)
 
 - **Found:** 2026-12-26, with the frameworks' own first steps.
 - **Cause:** FastAPI's and Flask's tutorials write no list of what they need, and a Node server without a
   framework has only its `start` script. Kiln knew neither.
 - **Fix:** the app in the code, and a script that runs a file with Node, are enough.
 
-### I-157: logs held colour codes, and the Doctor gave Node npm's version (fixed)
+### I-163: logs held colour codes, and the Doctor gave Node npm's version (fixed)
 
 - **Found:** 2026-12-26, with Express and Nuxt, which colour what they write to a pipe too.
 - **Effect:** `[32m200` in the app's log and in an editor. In a terminal, a program's output could have
