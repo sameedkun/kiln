@@ -628,3 +628,82 @@ fn an_app_heeds_ctrl_c_as_in_a_terminal() {
     kiln.ok(&["app", "start", "signal", "--yes"]);
     assert_eq!(kiln.app("signal.test")["state"], "running");
 }
+
+/// A repository of several apps (ADR 0112): each gets a name of its own, once agreed to, and finds
+/// its packages in the workspace's root.
+#[test]
+fn the_apps_of_a_repository_are_linked_in_one_go() {
+    let Some(kiln) = sandbox("node") else { return };
+    let root = kiln.dir.path().join("code").join("shop");
+    let port = own_port();
+    let server = SERVER.replace("VERSION", "web");
+    let toml = format!("[app]\nport = {port}\n");
+    for (file, text) in [
+        ("package.json", r#"{"workspaces": ["apps/*"]}"#),
+        ("apps/api/artisan", ""),
+        ("apps/api/composer.json", "{}"),
+        ("apps/api/public/index.php", ""),
+        (
+            "apps/web/package.json",
+            r#"{"dependencies": {"express": "5"}, "scripts": {"start": "node server.js"}}"#,
+        ),
+        ("apps/web/server.js", &server),
+        ("apps/web/kiln.toml", &toml),
+    ] {
+        let file = root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+    let folder = root.to_str().unwrap();
+    let hosts = || -> Vec<String> {
+        let out = kiln.ok(&["--json", "sites"]);
+        let last: Value = serde_json::from_str(out.lines().last().unwrap()).unwrap();
+        let sites = last["data"]["sites"].as_array().unwrap().clone();
+        let host = |s: &Value| s["host"].as_str().unwrap().to_owned();
+        sites.iter().map(host).collect()
+    };
+    // The root alone would be served as files, with the source of both.
+    let why = kiln.fails(&["link", "--path", folder]);
+    assert!(why.contains("kiln link --apps"), "{why}");
+    // Shown, and nothing done without a yes.
+    let shown = kiln.ok(&["link", "--apps", "--path", folder]);
+    assert!(shown.contains("api.shop.test"), "{shown}");
+    let preview = kiln
+        .command(&["--json", "link", "--apps", "--path", folder])
+        .output()
+        .unwrap();
+    assert_eq!(preview.status.code(), Some(3));
+    let preview = String::from_utf8_lossy(&preview.stdout).into_owned();
+    assert!(preview.contains(r#""target":"web.shop.test""#), "{preview}");
+    assert_eq!(hosts(), Vec::<String>::new());
+    // One of them, then `kiln init` in the root for the rest.
+    let one = Path::new("apps").join("web");
+    kiln.ok(&[
+        "link",
+        "--path",
+        folder,
+        "--yes",
+        "--apps",
+        one.to_str().unwrap(),
+    ]);
+    assert_eq!(hosts(), ["web.shop.test"]);
+    // Also with a composer.json for the repository's tools.
+    std::fs::write(root.join("composer.json"), "{}").unwrap();
+    let rest = kiln.ok(&["init", folder, "--yes"]);
+    assert!(rest.contains("web.shop.test is apps/web"), "{rest}");
+    assert!(rest.contains("sets it up"), "{rest}");
+    assert_eq!(hosts(), ["api.shop.test", "web.shop.test"]);
+    // npm has put every member's packages into the root.
+    let why = kiln.fails(&["app", "start", "web.shop", "--yes"]);
+    // The end only: the runner's temp folder has a short name too.
+    assert!(why.contains("`npm install` in"), "{why}");
+    assert!(why.contains(r"code\shop first"), "{why}");
+    std::fs::create_dir(root.join("node_modules")).unwrap();
+    kiln.ok(&["app", "start", "web.shop", "--yes"]);
+    assert!(get(port, "/").unwrap().contains("web"));
+    // Its files all the same, for whoever says so; and the name stays when it is linked again.
+    kiln.ok(&["link", "--files", "--path", folder]);
+    kiln.ok(&["link", "--path", folder]);
+    let said = kiln.ok(&["link", "--apps", "--path", folder]);
+    assert!(said.contains("kiln unlink shop.test"), "{said}");
+}

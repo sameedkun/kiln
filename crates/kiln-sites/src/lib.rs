@@ -4,6 +4,7 @@
 //! - [`resolve`]: links plus the subfolders of parked folders, with precedence rules, and the
 //!   settings and aliases each project's `kiln.toml` adds.
 //! - [`app`]: projects that serve themselves, and the command that runs each (ADR 0102).
+//! - [`repository`]: the apps in one repository (ADR 0112).
 //! - [`manifest`]: `kiln.toml` itself.
 //! - [`herd`]: reading a Laravel Herd `herd.yml`, to migrate it.
 //!
@@ -17,6 +18,7 @@ pub mod app;
 pub mod driver;
 pub mod herd;
 pub mod manifest;
+pub mod repository;
 pub mod resolve;
 
 pub use driver::{Driver, detect, detect_with_file};

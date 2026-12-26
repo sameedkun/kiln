@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Site, SiteApp } from "./api";
@@ -7,7 +7,9 @@ import type { Site, SiteApp } from "./api";
 const jobs: { args: string[]; mode: string }[] = [];
 let asks = true;
 vi.mock("@tauri-apps/api/core", () => ({
-  invoke: vi.fn(async (_command: string, args: { method?: string; params?: Record<string, unknown> }) => {
+  invoke: vi.fn(async (command: string, args: { method?: string; params?: Record<string, unknown> }) => {
+    if (command === "pick_folder") return "D:/Code/market";
+    if (args?.method === "sites.list") return { parked: [], sites: [], proxies: [], skipped: [], warnings: [] };
     if (args?.method === "jobs.start") {
       jobs.push(args.params as { args: string[]; mode: string });
       return { job: jobs.length };
@@ -33,7 +35,7 @@ vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn(async () => () => {}) })
 const { ToastProvider } = await import("../components/Toast");
 const { ChangeProvider } = await import("./Change");
 const { SiteAppRow, appStatus, appText } = await import("./SiteApp");
-const { framework } = await import("./SitesPage");
+const { SitesPage, framework } = await import("./SitesPage");
 
 const app = (extra: Partial<SiteApp> = {}): SiteApp => ({
   command: "go run .",
@@ -119,6 +121,20 @@ describe("a site's own app", () => {
     await userEvent.click(screen.getByRole("button", { name: "More for stock.test's app" }));
     await userEvent.click(await screen.findByRole("menuitem", { name: "Show its log" }));
     expect(onLog).toHaveBeenCalledWith("service:app-stock");
+  });
+
+  it("shows a repository's apps before it links them", async () => {
+    render(
+      <ToastProvider>
+        <ChangeProvider>
+          <SitesPage go={() => {}} />
+        </ChangeProvider>
+      </ToastProvider>,
+    );
+    await userEvent.click(await screen.findByRole("button", { name: "Add a site" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Link a repository's apps…" }));
+    await waitFor(() => expect(jobs.at(-1)).toMatchObject({ args: ["link", "--apps", "--path", "D:/Code/market"], mode: "preview" }));
+    expect(await screen.findByText("Link the apps in market?")).toBeTruthy();
   });
 
   it("names every state and framework", () => {

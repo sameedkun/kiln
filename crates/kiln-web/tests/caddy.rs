@@ -67,6 +67,17 @@ fn get(mut stream: impl Read + Write, host: &str) -> (u16, String) {
     (code, text)
 }
 
+/// The status code of `GET <path>`, sent as written.
+fn code_of(port: u16, host: &str, path: &str) -> u16 {
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let ask = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n");
+    stream.write_all(ask.as_bytes()).unwrap();
+    let mut answer = String::new();
+    let _ = stream.read_to_string(&mut answer);
+    let code = answer.split_whitespace().nth(1);
+    code.and_then(|c| c.parse().ok()).unwrap_or(0)
+}
+
 fn http_get(port: u16, host: &str) -> (u16, String) {
     let stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     stream
@@ -147,6 +158,19 @@ fn serves_http_by_default_reloads_live_and_stops_gracefully() {
     let (http_port, https_port) = (free_port(), free_port());
     let blog = site(dir.path(), "blog", false);
     let shop = site(dir.path(), "shop", false);
+    for file in [
+        "style.css",
+        ".well-known/x.txt",
+        "environment.txt",
+        ".env",
+        ".env.local",
+        "apps/api/.env",
+        ".git/config",
+    ] {
+        let file = shop.root.join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "x").unwrap();
+    }
     let with = |secure_shop: bool| WebConfig {
         http_port,
         https_port,
@@ -182,6 +206,33 @@ fn serves_http_by_default_reloads_live_and_stops_gracefully() {
         let (code, body) = http_get(http_port, "shop.test");
         assert_eq!(code, 200, "{body}");
         assert!(body.ends_with("shop ok"), "{body}");
+        // A folder served as files keeps its secrets and its history (I-174), however asked for.
+        for (path, code) in [
+            ("/style.css", 200),
+            ("/.well-known/x.txt", 200),
+            ("/environment.txt", 200),
+            ("/.env", 404),
+            ("/.ENV", 404),
+            ("/%2eenv", 404),
+            ("/.env.local", 404),
+            ("/apps/api/.env", 404),
+            ("/.git/config", 404),
+            ("/.Git/config", 404),
+        ] {
+            assert_eq!(code_of(http_port, "shop.test", path), code, "{path}");
+        }
+        // Other ways Windows has of naming the same file.
+        for path in [
+            "/.env.",
+            "/.env%20",
+            "/.env::$DATA",
+            "/ENV~1",
+            "/.git./config",
+            "/.git::$INDEX_ALLOCATION/config",
+        ] {
+            let code = code_of(http_port, "shop.test", path);
+            assert!((400..500).contains(&code), "{path}: {code}");
+        }
         // Each request is a JSON line in the access log, with its host and duration
         // (ADR 0065), and not in Caddy's own log.
         let access = server.access_log_file();

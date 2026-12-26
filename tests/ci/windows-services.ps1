@@ -1648,6 +1648,31 @@ http.server.ThreadingHTTPServer((host, int(port)), Page).serve_forever()
     }
 } else { Say 'SKIP a Python project: this runner has no Python' }
 
+if (Get-Command node -ErrorAction SilentlyContinue) {
+    Check 'a repository with two apps: linked in one go, each served at its own name, and nothing of the root' {
+        $folder = Join-Path $apps 'market'
+        $server = "require('http').createServer((q, a) => a.end('NAME, from the repository')).listen(process.env.PORT, '127.0.0.1')"
+        foreach ($name in 'web', 'admin') {
+            New-Item -ItemType Directory -Force (Join-Path $folder "apps\$name") | Out-Null
+            PlainFile (Join-Path $folder "apps\$name\package.json") '{"scripts": {"start": "node server.js"}}'
+            PlainFile (Join-Path $folder "apps\$name\server.js") $server.Replace('NAME', $name)
+        }
+        PlainFile (Join-Path $folder 'package.json') '{"workspaces": ["apps/*"]}'
+        $alone = & $Kiln link --path $folder 2>&1 | Out-String
+        if ($LASTEXITCODE -eq 0) { throw "the root was linked as files:`n$alone" }
+        $global:LASTEXITCODE = 0
+        # PowerShell breaks an error's line at the window's width.
+        Expect 'kiln link --apps' ($alone -replace '\s+', ' ')
+        Expect 'web.market.test' (Kiln link --apps --path $folder --secure --yes)
+        foreach ($name in 'web', 'admin') {
+            Expect "$name.market.test runs" (Kiln app start "$name.market" --yes)
+            $url = [regex]::Match((Kiln sites), "https://$name\.market\.test[^\s]*").Value
+            Expect "$name, from the repository" (SecurePage $url)
+        }
+        foreach ($name in 'web', 'admin') { Expect 'Stopped its app' (Kiln unlink "$name.market") }
+    }
+} else { Say 'SKIP a repository with two apps: this runner has no Node' }
+
 Say '== kilnd and services (ADR 0048)'
 Check 'services keep running through kiln web stop' {
     Kiln web stop | Out-Null
