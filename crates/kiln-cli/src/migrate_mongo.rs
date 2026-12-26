@@ -25,6 +25,15 @@ pub struct Server {
     pub has: Look,
 }
 
+/// What the server on `port` says it is and has.
+///
+/// # Errors
+/// It doesn't answer, or refuses the login.
+pub fn look(port: u16, dirs: &InstanceDirs) -> Result<Look, String> {
+    let address = tools::address(port, dirs.auth.as_ref());
+    tools::read_look(&ask(&tools::look(dirs, &address))?)
+}
+
 /// Asks the server of `record` what it is and has.
 ///
 /// # Errors
@@ -36,9 +45,7 @@ pub fn open(record: &ServiceRecord, dirs: &InstanceDirs) -> Result<Server, Strin
         .next()
         .ok_or_else(|| format!("{} has no port", record.name))?;
     let address = tools::address(port, dirs.auth.as_ref());
-    let has = ask(&tools::look(dirs, &address))
-        .and_then(|out| tools::read_look(&out))
-        .map_err(|e| format!("{} doesn't answer Kiln: {e}", record.name))?;
+    let has = look(port, dirs).map_err(|e| format!("{} doesn't answer Kiln: {e}", record.name))?;
     if has.router {
         return Err(format!(
             "{} leads to a sharded cluster, which Kiln doesn't copy",

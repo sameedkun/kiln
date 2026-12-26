@@ -358,6 +358,16 @@ describe("the Migrate page", () => {
     expect(within(sites).getByText("also uses database 1 on cache, which isn't copied")).toBeTruthy();
   });
 
+  it("says what a MongoDB's databases hold in its own words", async () => {
+    const databases = [{ database: "shop", to: "shop_2", state: "verified", collections: 7, documents: 1, sites: [] }];
+    answers["jobs.list"] = () => [{ ...record(), events: undefined }];
+    answers["jobs.get"] = () => record([], { job: 5, ok: true, exit: 0, needs_confirmation: false, last: { type: "result", data: { from: "old", to: "mongodb-9", databases } } });
+    shell(<MigratePage go={() => {}} />);
+    expect(await screen.findByText("7 collections, 1 document")).toBeTruthy();
+    expect(screen.getByText("as shop_2")).toBeTruthy();
+    expect(screen.getByText(/every collection has the same documents and indexes\./)).toBeTruthy();
+  });
+
   it("starts the server to copy from when it is one of Kiln's that is stopped", async () => {
     answers["services.list"] = () => ({ supervisor_running: true, instances: [ours, instance("mysql-8.4", { running: false, enabled: false })] });
     answers["jobs.start"] = () => ({ job: 1 });

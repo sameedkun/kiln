@@ -24,7 +24,7 @@ import { AddDialog, AttachDialog, databaseName, isCopy, WireDialog } from "./Ser
 // job kilnd keeps: leaving this page, or closing the window, doesn't stop it, and coming back
 // finds it by asking kilnd.
 
-const kindNames: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL", redis: "Redis" };
+const kindNames: Record<string, string> = { mysql: "MySQL", mariadb: "MariaDB", postgres: "PostgreSQL", redis: "Redis", mongodb: "MongoDB" };
 const databaseKinds = Object.keys(kindNames);
 const kindName = (kind: string | null) => (kind && kindNames[kind]) || "A database server";
 
@@ -52,6 +52,10 @@ const elsewhere = (d: { database: string; to: string }) => (d.to === d.database 
 /** A database's name as people read it: Redis only has numbers (ADR 0113). */
 export const called = (name: string) => (/^\d+$/.test(name) ? `database ${name}` : name);
 const count = (n: number, what: string) => `${n.toLocaleString("en")} ${what}${n === 1 ? "" : "s"}`;
+
+/** How much a database has, in what its kind of server keeps. */
+const holds = (d: { tables?: number; keys?: number; collections?: number }) =>
+  d.keys !== undefined ? count(d.keys, "key") : d.collections !== undefined ? count(d.collections, "collection") : count(d.tables ?? 0, "table");
 
 /** The first of Redis's sixteen databases that isn't taken, or none. */
 export const freeNumber = (taken: string[]) => Array.from({ length: 16 }, (_, n) => String(n)).find((n) => !taken.includes(n)) ?? "";
@@ -208,7 +212,7 @@ export function MigratePage({ go, from }: { go: (page: string) => void; from?: s
 
 export const lead = "m-0 mb-6 max-w-[68ch] text-[13px] text-text-2";
 export const empty = "border-b border-line px-1 py-4 text-[13px] text-text-2";
-const serverCols = "minmax(200px,1.4fr) minmax(160px,1fr) 200px";
+const serverCols = "minmax(180px,1.8fr) minmax(130px,1fr) minmax(172px,auto)";
 
 /** The first step: the servers other tools have here, each connected with its login. */
 function Find({ frame, onChoose }: { frame: (body: ReactNode, actions: ReactNode) => ReactNode; onChoose: (from: string) => void }) {
@@ -544,10 +548,10 @@ function Preview({ from, to, args, onBack, onCopy }: { from: string; to: string;
           {ready.length > 0 && (
             <Section title="Copied and checked" meta={`${ready.length} · ${size(ready.reduce((n, d) => n + d.bytes, 0))}`}>
               {ready.map((d) => (
-                <Row key={d.database} columns="minmax(130px,1fr) 72px 76px minmax(180px,1.6fr)">
+                <Row key={d.database} columns="minmax(130px,1fr) 72px 100px minmax(160px,1.6fr)">
                   <RowName sub={elsewhere(d)}>{sentence(called(d.database))}</RowName>
                   <Detail mono>{size(d.bytes)}</Detail>
-                  <Detail>{d.keys === undefined ? count(d.tables, "table") : count(d.keys, "key")}</Detail>
+                  <Detail>{holds(d)}</Detail>
                   <Notes lines={[...(d.state === "replaces" && d.keys === undefined ? [`replaces Kiln's own copy that never finished, after a snapshot of it`] : []), ...d.notes]} />
                 </Row>
               ))}
@@ -686,9 +690,7 @@ function Copy({ job, onMore, go }: { job: number; onMore: () => void; go: (page:
       <p className={lead}>
         {from} is as it was: Kiln only read from it.
         {verified.length > 0 &&
-          (verified[0].keys === undefined
-            ? " Verified means Kiln read the copy back, and every table has the same rows with the same values."
-            : " Verified means Kiln read the copy back, and every key has the same value and goes at the same time.")}
+          ` Verified means Kiln read the copy back, and every ${verified[0].keys !== undefined ? "key has the same value and goes at the same time" : verified[0].collections !== undefined ? "collection has the same documents and indexes" : "table has the same rows with the same values"}.`}
       </p>
       <Outcomes items={items} to={to} />
       <Rewire items={verified} from={from} to={to} go={go} />
@@ -716,7 +718,8 @@ function Outcomes({ items, to, over }: { items: CopyItem[]; to: string; over?: b
             <span className="min-w-0 text-[12.5px] text-text-2">
               {i.state === "verified" && (
                 <span className="figures">
-                  {i.keys === undefined ? `${count(i.tables ?? 0, "table")}, ${count(i.rows ?? 0, "row")}` : `${count(i.keys, "key")}${i.expired ? `; ${i.expired.toLocaleString("en")} more expired meanwhile` : ""}`}
+                  {holds(i)}
+                  {i.keys !== undefined ? i.expired ? `; ${i.expired.toLocaleString("en")} more expired meanwhile` : "" : `, ${i.collections !== undefined ? count(i.documents ?? 0, "document") : count(i.rows ?? 0, "row")}`}
                 </span>
               )}
               {(i.state === "failed" || i.state === "skipped") && <Lines lines={why.flatMap((w) => w.split("\n"))} />}

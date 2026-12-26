@@ -235,7 +235,7 @@ export function attachArgs(a: { kind: string; port: string; name: string; user: 
   ];
 }
 
-const usualPort: Record<string, string> = { mysql: "3306", mariadb: "3306", postgres: "5432", redis: "6379" };
+const usualPort: Record<string, string> = { mysql: "3306", mariadb: "3306", postgres: "5432", redis: "6379", mongodb: "27017" };
 
 // A server Kiln doesn't run, attached (ADR 0091): Herd's or XAMPP's database, a Windows service.
 export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: string; port: number }; onAttached?: (name: string) => void; onClose: () => void }) {
@@ -258,7 +258,7 @@ export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: s
         return ok;
       }}
     >
-      <p className="mb-4 mt-0">For a MySQL, MariaDB, PostgreSQL or Redis that Kiln doesn't run, such as Herd's or XAMPP's. Kiln never starts, stops or changes it.</p>
+      <p className="mb-4 mt-0">For a database server Kiln doesn't run, such as Herd's or XAMPP's. Kiln never starts, stops or changes it.</p>
       <div className="flex flex-col gap-3">
         <Select
           label="Kind"
@@ -269,10 +269,11 @@ export function AttachDialog({ found, onAttached, onClose }: { found?: { kind: s
             { value: "mariadb", label: "MariaDB" },
             { value: "postgres", label: "PostgreSQL" },
             { value: "redis", label: "Redis" },
+            { value: "mongodb", label: "MongoDB" },
           ]}
         />
         <TextField label="Port on 127.0.0.1" value={a.port} onChange={(e) => setA({ ...a, port: e.target.value })} error={a.port && !ready ? "A port, 1 to 65535." : undefined} />
-        <TextField label="User" placeholder={{ postgres: "postgres", redis: "none" }[a.kind] ?? "root"} value={a.user} onChange={(e) => setA({ ...a, user: e.target.value })} />
+        <TextField label="User" placeholder={{ postgres: "postgres", redis: "none", mongodb: "none" }[a.kind] ?? "root"} value={a.user} onChange={(e) => setA({ ...a, user: e.target.value })} />
         <TextField label="Password" type="password" placeholder="none" value={password} onChange={(e) => setPassword(e.target.value)} />
         <TextField label="Name in Kiln (optional)" placeholder={`${a.kind}-${a.port}`} value={a.name} onChange={(e) => setA({ ...a, name: e.target.value })} />
       </div>

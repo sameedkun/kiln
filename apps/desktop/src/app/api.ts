@@ -178,7 +178,7 @@ export interface CopyPlan {
   source: string;
   destination: string;
   notes: string[];
-  databases: { database: string; to: string; bytes: number; tables: number; /** Redis. */ keys?: number; state: "ready" | "replaces" | "blocked"; why: string[]; notes: string[] }[];
+  databases: { database: string; to: string; bytes: number; tables: number; /** Redis. */ keys?: number; /** MongoDB. */ collections?: number; state: "ready" | "replaces" | "blocked"; why: string[]; notes: string[] }[];
 }
 /** A database being copied: where it is, then how it ended. Only `verified` was compared and is the same. */
 export interface CopyItem {
@@ -191,6 +191,9 @@ export interface CopyItem {
   /** Redis: those that are the same, and those whose time was up meanwhile. */
   keys?: number;
   expired?: number;
+  /** MongoDB. */
+  collections?: number;
+  documents?: number;
   /** The sites that used the original when it was copied. */
   sites?: string[];
   differences?: string[];

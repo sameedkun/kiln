@@ -277,9 +277,24 @@ fn log_in(
     name: &str,
     external: &mut External,
 ) -> Result<Vec<(String, u64)>, String> {
+    let refused = |e: String| {
+        let user = if external.user.is_empty() {
+            String::new()
+        } else {
+            format!(" as {}", external.user)
+        };
+        format!(
+            "Kiln couldn't log in to 127.0.0.1:{}{user}: {e}",
+            external.port
+        )
+    };
     if external.kind == "redis" {
-        let mut server =
-            crate::migrate_redis::open(&record(name, external), &dirs(name, external)?)?;
+        let server = kiln_services::redis_copy::Server::open(
+            external.port,
+            &external.user,
+            &external.password,
+        );
+        let mut server = server.map_err(refused)?;
         let all = server.databases()?;
         return Ok(all
             .into_iter()
@@ -287,9 +302,9 @@ fn log_in(
             .collect());
     }
     if external.kind == "mongodb" {
-        let server = crate::migrate_mongo::open(&record(name, external), &dirs(name, external)?)?;
-        return Ok(server
-            .has
+        let dirs = dirs(name, external)?;
+        let has = crate::migrate_mongo::look(external.port, &dirs).map_err(refused)?;
+        return Ok(has
             .databases
             .into_iter()
             .map(|d| (d.name, d.bytes))

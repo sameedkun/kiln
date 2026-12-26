@@ -305,15 +305,16 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     const names = args.slice(args.indexOf("--") + 1);
     const renamed = Object.fromEntries(args.flatMap((x, i) => (x === "--as" ? [args[i + 1].split("=") as [string, string]] : [])));
     const redis = find(from)?.kind === "redis";
+    const mongo = find(from)?.kind === "mongodb";
     const chosen: (Theirs & { keys?: number })[] = names.map((n) => (redis ? { tables: 0, used_by: [], ...numbered.find((t) => t.name === n)! } : theirs.find((t) => t.name === n)!));
     const as = (t: Theirs) => renamed[t.name] ?? t.name;
     const plan: CopyPlan = {
       from,
       to,
-      source: redis ? "Redis 7.4.0" : "MySQL 8.4",
-      destination: redis ? "Redis 8.10.3" : "MySQL 9.7",
-      notes: [],
-      databases: chosen.map((t) => ({ database: t.name, to: as(t), bytes: t.bytes, tables: t.tables, keys: t.keys, state: t.blocked ? "blocked" : "ready", why: t.blocked ? [t.blocked] : [], notes: t.note ? [t.note] : [] })),
+      source: redis ? "Redis 7.4.0" : mongo ? "MongoDB 7.0.5" : "MySQL 8.4",
+      destination: redis ? "Redis 8.10.3" : mongo ? "MongoDB 9.0.4" : "MySQL 9.7",
+      notes: mongo ? ["MongoDB's own tools for this (46 MB, Apache-2.0) are downloaded from MongoDB first"] : [],
+      databases: chosen.map((t) => ({ database: t.name, to: as(t), bytes: t.bytes, tables: t.tables, keys: t.keys, collections: mongo ? t.tables : undefined, state: t.blocked ? "blocked" : "ready", why: t.blocked ? [t.blocked] : [], notes: t.note ? [t.note] : [] })),
     };
     return {
       preview: { summary: `Copy databases from ${from} into ${to}`, changes: [] },
@@ -347,7 +348,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
               ? { ...at, state: "failed", sites, why: "mysql failed (exit code: 1):\nERROR 1146 (42S02) at line 214: Table 'crm.customers' doesn't exist\nNothing of it was kept on mysql-9.7." }
               : t.ends === "differs"
                 ? { ...at, state: "copied", sites, differences: ["prices: 1 of 1,204 rows differs", "rates: 3 of 88 rows differ"], dump: `${DIR}\\migrations\\mysql-9.7--legacy--20261225-101500.sql` }
-                : { ...at, state: "verified", sites, ...(t.keys === undefined ? { tables: t.tables, rows: t.tables * 1204 } : { keys: t.keys - 4, expired: 4 }) };
+                : { ...at, state: "verified", sites, ...(t.keys !== undefined ? { keys: t.keys - 4, expired: 4 } : mongo ? { collections: t.tables, documents: t.tables * 1204 } : { tables: t.tables, rows: t.tables * 1204 }) };
           if (end.state !== "failed") (held[to] ??= []).push({ name: as(t), bytes: t.bytes, used_by: [] });
           await say({ type: "item", item: end });
           report.push(end);
@@ -737,6 +738,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
             servers: [
               { kind: "mysql", port: 3307, version: "8.4.2", program: "DBngin (mysqld.exe)", attached: attached(3307) },
               { kind: "postgres", port: 5433, version: null, program: "Laravel Herd (postgres.exe)", attached: attached(5433) },
+              { kind: "mongodb", port: 27018, version: null, program: "the container \"shop-documents\" (Docker)", attached: attached(27018) },
               { kind: "redis", port: 6380, version: "7.4.0", program: "the container \"shop-cache\" (Docker)", attached: attached(6380) },
             ],
             dbngin: [
@@ -857,6 +859,7 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
   if (scenario === "demo") Object.assign(reads, demoReads(DIR));
   // The wired site is on the other tool's server, as before a move, once the Migrate page is looked at.
   if (query.get("page") === "migrate" && held["mysql-9.7"]) held["mysql-9.7"] = [{ name: "journal", bytes: 9_437_184, used_by: [] }];
+  if (query.has("mongo")) w.instances.push(instance("mongodb-9", "mongodb", { version: "9.0.4", ports: { mongodb: 27017 }, main_port: 27017 }));
   if (query.has("redis")) w.instances.push(instance("redis-8.10", "redis", { version: "8.10.3", ports: { redis: 6379 }, main_port: 6379 }));
   if (query.has("two")) w.instances.push(instance("mysql-8.4", "mysql", { version: "8.4.8", ports: { mysql: 3308 }, main_port: 3308, databases: true }));
   if (query.has("copying")) reads["jobs.start"]({ args: ["migrate", "databases", "mysql-3307", "mysql-9.7", "--as", "journal=journal_2", "--", "shopchan", "journal", "legacy", "reports"], mode: "apply" });
