@@ -129,17 +129,24 @@ pub(crate) fn is_member(root: &Path, folder: &Path, members: &[String]) -> bool 
         .map(|c| c.as_os_str().to_string_lossy().into_owned())
         .collect();
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    // One left out in a way that can't be read here might be this one.
+    let known = |pattern: &str| {
+        !pattern.contains(['{', '[', '?', '('])
+            && pattern
+                .split('/')
+                .all(|part| part == "**" || part.matches('*').count() < 2)
+    };
+    let mut left_out = members.iter().filter_map(|m| m.strip_prefix('!'));
+    if left_out.clone().any(|m| !known(m)) {
+        return false;
+    }
     let matches = |pattern: &str| {
         inside(pattern).is_some_and(|p| {
             let parts: Vec<&str> = p.split('/').collect();
             fits(&parts, &names)
         })
     };
-    members.iter().any(|m| !m.starts_with('!') && matches(m))
-        && !members
-            .iter()
-            .filter_map(|m| m.strip_prefix('!'))
-            .any(matches)
+    members.iter().any(|m| !m.starts_with('!') && matches(m)) && !left_out.any(matches)
 }
 
 fn fits(pattern: &[&str], names: &[&str]) -> bool {
@@ -414,6 +421,8 @@ mod tests {
         assert!(!is(&["packages/*"], "examples/demo"));
         assert!(!is(&["apps/*", "!apps/old"], "apps/old"));
         assert!(!is(&["apps/{web,api}"], "apps/web"));
+        assert!(!is(&["apps/*", "!apps/{old,demo}"], "apps/old"));
+        assert!(is(&["apps/*", "!**/test/**"], "apps/web"));
         assert!(!is(&[], "apps/web"));
         assert!(!is_member(
             root,

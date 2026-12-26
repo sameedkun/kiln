@@ -382,7 +382,10 @@ pub fn init(options: &Options) -> Result<(), String> {
         .iter()
         .any(|f| dir.join(f).is_file())
         || dir.join("public").is_dir();
-    if !is_project && !crate::link_apps::only_holds_apps(&dir).is_empty() {
+    // One with a `composer.json` for its tools too, unless it is a site already: then it is set up
+    // as it is.
+    let served_already = is_project && served(&dir)?;
+    if !served_already && !crate::link_apps::only_holds_apps(&dir).is_empty() {
         return init_repository(options, dir);
     }
     if !is_project && kiln_sites::detect_with_file(&dir).is_app() {

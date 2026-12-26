@@ -687,6 +687,8 @@ fn the_apps_of_a_repository_are_linked_in_one_go() {
         one.to_str().unwrap(),
     ]);
     assert_eq!(hosts(), ["web.shop.test"]);
+    // Also with a composer.json for the repository's tools.
+    std::fs::write(root.join("composer.json"), "{}").unwrap();
     let rest = kiln.ok(&["init", folder, "--yes"]);
     assert!(rest.contains("web.shop.test is apps/web"), "{rest}");
     assert!(rest.contains("sets it up"), "{rest}");

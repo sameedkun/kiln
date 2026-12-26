@@ -244,6 +244,10 @@ pub fn link(options: &Options) -> Result<(), String> {
     let taken = taken(&store)?;
     let whole = kiln_sites::detect_with_file(&root) == Driver::Static;
     let whole = taken.folders.get(&root).filter(|_| whole);
+    let linked = match whole {
+        Some(host) => store.site(host).map_err(|e| e.to_string())?.is_some(),
+        None => false,
+    };
     let plan = plan(apps, base, &taken, host_name);
 
     let say_rest = || {
@@ -251,9 +255,12 @@ pub fn link(options: &Options) -> Result<(), String> {
             say!("{line}.");
         }
         if let Some(host) = whole {
-            say!(
-                "{host} still serves the repository's files, their source included: `kiln unlink {host}` ends that."
-            );
+            let how = if linked {
+                format!("`kiln unlink {host}` ends that")
+            } else {
+                "its folder is in a parked one".to_owned()
+            };
+            say!("{host} still serves the repository's files, their source included: {how}.");
         }
         for (path, command) in &unsure {
             // With one kind of separator, to be copied.

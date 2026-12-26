@@ -189,6 +189,18 @@ fn still_holds(all: &BTreeMap<String, Agreed>, record: &ServiceRecord) -> Result
     Ok(agreed.clone())
 }
 
+/// `plan` with the command that is run: the one agreed to, where that still holds though Kiln would
+/// now make another of the same files.
+fn as_run(all: &BTreeMap<String, Agreed>, record: Option<&ServiceRecord>, plan: Plan) -> Plan {
+    match record.map(|r| still_holds(all, r)) {
+        Some(Ok(agreed)) => Plan {
+            command: agreed.command,
+            ..plan
+        },
+        _ => plan,
+    }
+}
+
 /// [`still_holds`], and a site still leads to the project.
 fn agreed(store: &StateStore, record: &ServiceRecord) -> Result<Agreed, String> {
     let agreed = still_holds(&agreements(store)?, record)?;
@@ -1163,7 +1175,7 @@ pub(crate) fn data(
             let record = records.get(&site.project);
             let port = record.and_then(port_of);
             let shown = port.map_or_else(|| "PORT".to_owned(), |p| p.to_string());
-            let plan = app::plan(&site.project);
+            let plan = app::plan(&site.project).map(|p| as_run(&agreed, record, p));
             let ok = plan.as_ref().ok();
             let value = json!({
                 "command": ok.map(|p| join_command(&with_port(&p.command, &shown))),
@@ -1230,8 +1242,9 @@ pub(crate) fn doctor_facts(
             facts.last_lines = last_lines(record);
         }
     }
+    let all = agreements(store).unwrap_or_default();
     let plan = match app::plan(project) {
-        Ok(plan) => plan,
+        Ok(plan) => as_run(&all, record.as_ref(), plan),
         Err(why) => {
             facts.problem = Some(why);
             return facts;
@@ -1338,7 +1351,15 @@ mod tests {
         assert_eq!(agreed.command[0], "npm");
         let all = BTreeMap::from([(record.name.clone(), agreed.clone())]);
         assert!(still_holds(&all, &record).is_ok());
-        assert!(!agreed.covers(&project, &app::plan(&project).unwrap()));
+        let now = app::plan(&project).unwrap();
+        assert!(!agreed.covers(&project, &now));
+        // What is shown is what runs.
+        assert_eq!(now.command[0], "pnpm");
+        assert_eq!(as_run(&all, Some(&record), now.clone()).command[0], "npm");
+        assert_eq!(
+            as_run(&BTreeMap::new(), Some(&record), now).command[0],
+            "pnpm"
+        );
         // A change of the project's own still asks.
         package("node evil.js");
         assert!(still_holds(&all, &record).is_err());
