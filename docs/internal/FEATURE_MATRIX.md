@@ -1,6 +1,6 @@
 # Feature matrix
 
-As of 2026-12-24. Kiln's column is judged by its code, not its plans: **yes**, **part** (what is
+As of 2026-12-26, Kiln 0.1.8. The other tools' columns are of 2026-12-24. Kiln's column is judged by its code, not its plans: **yes**, **part** (what is
 missing is named) or **no**. The others are from their public documentation, linked below, and were
 not tried. "?" means it wasn't found out. Lerd runs on Windows inside WSL 2; Herd and Kiln run on
 Windows itself.
@@ -28,8 +28,8 @@ Windows itself.
 | A server Kiln doesn't run | yes | `external.rs` | yes | ? |
 | **Databases** | | | | |
 | Snapshots, also before risky steps | yes: MySQL, MariaDB, PostgreSQL | `snapshot.rs` | yes | ? |
-| Moved from another server, and checked | yes, in the app and the terminal | `migrate.rs`, `kiln-migrate`, `Migrate.tsx` | a guide | ? |
-| Moved to a newer major version | yes, in the terminal | `migrate.rs` | yes | ? |
+| Moved from another server, and checked | yes, in the app and the terminal: MySQL, MariaDB, PostgreSQL, Redis, MongoDB, also out of containers | `migrate.rs`, `migrate_redis.rs`, `migrate_mongo.rs`, `Migrate.tsx` | a guide | ? |
+| Moved to a newer major version | yes, in the app and the terminal | `migrate.rs`, `Migrate.tsx` | yes | ? |
 | **Parallel work** | | | | |
 | A worktree as a site | yes: `.env`, address, PHP, HTTPS, packages | `worktree.rs` | yes | yes, as copies |
 | A database for each | yes: shared, empty or copied | `worktree_db.rs` | yes | yes |
@@ -49,7 +49,7 @@ Windows itself.
 | **The product** | | | | |
 | Undo for changes to the PC | yes | `kiln-ops` | not described | not described |
 | Updates itself, signed | yes | `self_update.rs` | yes | ? |
-| A documentation site | part: made and checked in `website`, not online yet | `website` | yes | yes |
+| A documentation site | yes: [online](https://sameedkun.github.io/kiln/), with search | `website` | yes | yes |
 
 Sources: Lerd's [features](https://lerd.sh/features/) and
 [MCP](https://lerd.sh/features/mcp); Herd's
@@ -60,5 +60,5 @@ Sources: Lerd's [features](https://lerd.sh/features/) and
 
 ## What it says to do
 
-For a Laravel team leaving Herd: databases and its sites (done), then queries. For agents working
-side by side: worktrees that work when made, a database for each, and the MCP tools to make them (done).
+The gaps this list was made for are closed: databases and sites for a Laravel team leaving Herd, queries, worktrees and
+their databases for agents side by side. What still says **no** or **part** waits until after 1.0.

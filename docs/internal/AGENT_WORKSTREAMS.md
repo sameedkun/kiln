@@ -36,7 +36,7 @@ How work on Kiln is split when several agents take part.
 | Stream | Result |
 |---|---|
 | The app's design | [ADR 0103](../adr/0103-the-app-finished.md) |
-| A documentation site | [ADR 0104](../adr/0104-documentation-site.md), not online |
+| A documentation site | [ADR 0104](../adr/0104-documentation-site.md), online since 2026-12-26 |
 | Herd's sites | [ADR 0101](../adr/0101-moving-sites-from-herd.md) |
 | Other languages | [ADR 0102](../adr/0102-sites-that-serve-themselves.md) |
 | Queries, the queue, PHP from files, containers, stopping a copy, own services, kept data | ADR 0105 to 0111 |

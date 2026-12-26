@@ -15,7 +15,12 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - `kiln service remove --delete-data` deletes the instance's snapshots too.
 - `kiln shutdown` and `kiln uninstall` don't wait for a database that is being loaded.
 - Kept data runs again only on the series that wrote it, and needs its space twice for that.
-- After a Kiln with a newer state format has run, an older one refuses to start.
+- After a Kiln with a newer state format has run, an older one refuses to start. No release has changed the format since
+  the first public one; a way back is designed ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)).
+- An older Kiln goes over a newer one only after uninstalling "Kiln's programs only", which keeps all data. One before
+  0.1.6 can't start services while an app or a service of your own is set up.
+- A snapshot, a dump or a copy that is made while the same database is being loaded, by a rollback for one, can have
+  only the part that is there. Kiln doesn't say so yet.
 
 ## Copying databases
 
@@ -39,8 +44,8 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 
 ## Bringing Herd's sites over
 
-- Tried with one real Herd (2.4), where no site had a PHP version of its own. How Herd for Windows writes
-  such a version is known from one public report; what Kiln can't read is said to be unknown.
+- Tried with one real Herd (2.4 and 2.4.1), also with a site that had a PHP version of its own. What Kiln can't read is
+  said to be unknown.
 - Herd opens `anything.shop.test` from `shop.test`. Kiln answers only the names it has.
 - A proxy gets the target's address as `Host` in Kiln, and its own name in Herd. An app that reads
   `Host` has to read `X-Forwarded-Host`.

@@ -2341,10 +2341,10 @@ Check 'kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the sam
     if ($copy -ne $original -or $copy -notmatch '[1-9]') { throw "original:`n$original`ncopy:`n$copy" }
 }
 # A test of the real kiln, built with it, on servers of its own run with the programs named here.
-function Run-Built([string]$name) {
+function Run-Built([string]$name, [string[]]$only = @()) {
     $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter "$name-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
     if (-not $test) { throw "$name was not built: cargo test --workspace --test $name --no-run" }
-    $out = & $test.FullName --ignored 2>&1 | Out-String
+    $out = & $test.FullName --ignored @only 2>&1 | Out-String
     if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') {
         # Only a failure's last lines are shown, and a test's end doesn't say why.
         $lines = $out -split "`r?`n"
@@ -2361,6 +2361,10 @@ Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 k
     $env:KILN_TEST_REDIS_SOURCE = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.8.*").FullName
     Run-Built 'redis_copy'
     Run-Built 'redis'
+}
+Check 'tests/service_update.rs (ADR 0090): Redis and MariaDB from an older patch to Kiln''s and back, with data' {
+    $env:KILN_TEST_DOWNLOADS = "$env:LOCALAPPDATA\Kiln\downloads"
+    Run-Built 'service_update' @('redis_there_and_back', 'mariadb_there_and_back')
 }
 Check 'kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln''s own, into a number that is free' {
     Client 'redis-8.8' 9 'SET moved yes' | Out-Null

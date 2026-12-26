@@ -43,9 +43,9 @@ The repository is worked on by several people and assistants at once, so a guide
    points at, `npm audit`, and each page in Chrome with axe, in light and dark, on a
    phone's width, by keyboard and without scripts. Other sites' addresses aren't asked: that would fail for
    reasons that aren't ours.
-8. **It isn't online.** `publish-docs.yml` would put it on GitHub Pages. It runs only when someone
-   starts it, and only once the owner has turned Pages on for the repository. The address to build for
-   comes from GitHub, so a domain of its own needs no change here.
+8. **It is put online by hand.** `publish-docs.yml` puts it on GitHub Pages, only when someone starts it. The
+   address to build for comes from GitHub, so a domain of its own needs no change here. The owner turned Pages
+   on on 2026-12-26: <https://sameedkun.github.io/kiln/>.
 
 ## Consequences
 
