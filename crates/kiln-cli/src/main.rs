@@ -70,6 +70,7 @@ mod toolchain;
 mod uninstall;
 mod updates;
 mod web;
+mod whole_postgres;
 mod wordpress;
 mod worktree;
 mod worktree_db;

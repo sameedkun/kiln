@@ -963,11 +963,8 @@ fn copy_through(
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
-    if let Some(left) = crate::loading::left(dest.name(), &item.to) {
-        if let Err(e) = crate::loading::keep_snapshots(&left) {
-            notes.push(e);
-        }
-        crate::loading::forget(dest.name(), Some(&item.to));
+    if let Err(e) = crate::loading::replaced_by_a_copy(dest.name(), &item.to) {
+        notes.push(e);
     }
     notes.extend(what_changed(&changes, source.name(), dest.name()));
 

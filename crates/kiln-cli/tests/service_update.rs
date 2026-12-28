@@ -61,6 +61,7 @@ const POSTGRES: Older = Older {
     version: "17.10",
     archive: "postgresql-17.10-1-windows-x64-binaries.zip",
     url: "https://get.enterprisedb.com/postgresql/postgresql-17.10-1-windows-x64-binaries.zip",
+    // Its maker publishes none: this is of the file as it was on 2026-12-26.
     sha256: "f9aafca58e7026a1ef2caeee711acf761671e57904d430adc85f468374f5a821",
     tree: "pgsql",
 };
@@ -183,6 +184,18 @@ fn there_and_back(older: &Older, prepare: &str, write: &dyn Fn(u32) -> String, r
 
     kiln.ok(&["service", "update", "--all", "--yes"]);
     holds(new, &[1, 2, 3]);
+
+    if matches!(older.kind, "mysql" | "mariadb") {
+        // Its own dump tool's snapshot, gone back to.
+        kiln.ok(&["db", "snapshot", &kiln.name, "shop"]);
+        let list = kiln.ok(&["db", "snapshots", &kiln.name]);
+        let mut files = list.split_whitespace();
+        let taken = files.find(|w| w.starts_with("shop--") && !w.contains("before"));
+        ask(&kiln, &write(4));
+        let taken = taken.unwrap();
+        kiln.ok(&["--json", "--confirmed", "db", "rollback", &kiln.name, taken]);
+        holds(new, &[1, 2, 3]);
+    }
 
     // Stopped, it is moved and stays stopped.
     kiln.ok(&["service", "stop", &kiln.name]);

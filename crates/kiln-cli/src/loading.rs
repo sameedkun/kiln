@@ -107,6 +107,8 @@ fn lock(path: &Path, alone: bool, wait: Wait, waiting: &str) -> Result<Option<Fi
         if over {
             return Ok(None);
         }
+        // A copy the user stops is waiting here as well.
+        crate::stop::check()?;
         // A look at it, or two changes in a row, take a moment.
         if !said && began.elapsed() > Duration::from_millis(500) {
             said = true;
@@ -579,6 +581,16 @@ pub(crate) fn wait_for_all(most: Duration) {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// A whole copy has taken the place of `database`: what was known of an earlier load is over, and the
+/// snapshots from before that are kept. The caller has the database's turn, so nothing else fills it.
+pub(crate) fn replaced_by_a_copy(instance: &str, database: &str) -> Result<(), String> {
+    for (_, left) in about(&notes()?, instance, Some(database), exact(instance)) {
+        keep_snapshots(&left)?;
+    }
+    forget(instance, Some(database));
+    Ok(())
 }
 
 /// The snapshots `left` names, kept for good.

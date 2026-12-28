@@ -2071,6 +2071,7 @@ commits and PRs.
   should.
 - **Effect:** `kiln db restore postgres-18 all.sql` never worked. The dumps themselves are good. The Scenario made one and never
   loaded it.
-- **Fix:** that statement is left out as the file is loaded. A dump that makes a database the server already has is refused
+- **Fix:** what the file says about roles that the server has is left out as it is loaded, their passwords too: with
+  another server's, nobody could log in to this one any more. A dump that makes a database the server already has is refused
   before anything is loaded, with the names: it would have stopped half-way.
 - **Tests:** `other_tools.rs`, and the Scenario loads its dump into an empty server.

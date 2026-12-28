@@ -84,7 +84,8 @@ The database is made if it isn't there. If it is, Kiln asks, and keeps a snapsho
 doesn't load, the database is put back.
 
 Loading a dump of a whole server, without naming a database, asks first but takes **no** snapshots. A PostgreSQL one
-replaces no database: Kiln refuses it while the server has one of the databases in it.
+replaces no database: Kiln refuses it while the server has one of the databases in it. Users the server has keep their
+password and rights.
 
 ## Other services
 

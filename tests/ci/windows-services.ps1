@@ -2399,6 +2399,13 @@ Check 'kiln db dump postgres-18: every database (pg_dumpall)' {
     Kiln db dump postgres-18 --output "$dumps\postgres-all.sql" | Out-Null
     Expect 'kiln_copy' (Get-Content "$dumps\postgres-all.sql" -Raw)
 }
+Check 'PostgreSQL: a snapshot, and back to it' {
+    Kiln db snapshot postgres-18 kiln_copy | Out-Null
+    $taken = (Kiln db snapshots postgres-18) -split '\s+' | Where-Object { $_ -like 'kiln_copy--*' } | Select-Object -First 1
+    Client 'postgres-18' 'kiln_copy' 'DROP TABLE t;' | Out-Null
+    Expect 'is back as of' (Kiln --json --confirmed db rollback postgres-18 $taken)
+    Expect 'kept' (Client 'postgres-18' 'kiln_copy' 'SELECT v FROM t;')
+}
 Check 'that dump loads into an empty PostgreSQL, and is refused where its databases are (I-197)' {
     Kiln service add postgres --version 18 --name postgres-empty | Out-Null
     Kiln db restore postgres-empty "$dumps\postgres-all.sql" --yes | Out-Null
