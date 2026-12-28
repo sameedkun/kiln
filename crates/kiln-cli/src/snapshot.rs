@@ -370,7 +370,8 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
         Ok(true) => {}
         Ok(false) => {
             return Err(format!(
-                "{file} isn't whole: it ends before its dump did. Nothing was changed"
+                "{file} isn't whole: it lacks the line a dump ends with, so nothing was changed. If you know better: `kiln db restore {name} \"{}\" {database}`",
+                path.display()
             ));
         }
         Err(e) => return Err(format!("cannot read {}: {e}", path.display())),

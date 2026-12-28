@@ -2084,18 +2084,25 @@ pub fn remove(name: &str, delete_data: bool) -> Result<(), String> {
     }
     let dirs = dirs_of(&record)?;
     let page = own_page(&store, &record)?;
+    if !delete_data {
+        // The data is kept and Kiln's notes aren't: said now, or never.
+        for left in crate::loading::left_on(name) {
+            crate::loading::keep_snapshots(&left)?;
+        }
+        for left in crate::loading::left_on(name) {
+            crate::out::warning(&format!(
+                "In the data that is kept: {}. {}.",
+                left.says(),
+                left.held()
+            ));
+        }
+    }
     store
         .set_service_enabled(name, false)
         .map_err(|e| e.to_string())?;
     apply(&store)?;
     store.remove_service(name).map_err(|e| e.to_string())?;
     crate::migrate::forget_service(name);
-    if !delete_data {
-        // The data is kept and Kiln's notes aren't: said now, or never.
-        for left in crate::loading::left_on(name) {
-            crate::out::warning(&format!("In the data that is kept: {}.", left.says()));
-        }
-    }
     crate::loading::forget_service(name);
 
     if delete_data {

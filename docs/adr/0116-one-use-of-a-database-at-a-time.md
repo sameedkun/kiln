@@ -26,6 +26,7 @@ off; a terminal is closed. What was left looked like a database.
    - A server has two locks more. A load of the whole server has both alone. Every other use of it has a share of the
      first; every load of one database has a share of the second, and a dump of the whole server has that one alone. So
      such a dump waits for loads and is in no other reader's way.
+   - Copies, to a worktree or from another server, hold no change lock and wait as long as it takes.
    - Locks are files in `%APPDATA%\Kiln\locks`. They say nothing and are never deleted: a deleted one that somebody still
      holds would be no lock.
 2. **A note for each filling**: `%LOCALAPPDATA%\Kiln\loading\<service>--<database>.json`, with what fills it and the
@@ -42,7 +43,7 @@ off; a terminal is closed. What was left looked like a database.
    - Such a database isn't copied, neither to a worktree nor to another server. A snapshot or dump of it is made,
      with a warning: refusing would leave it without daily ones.
    - It goes with the service. If that is removed and its data kept, Kiln says it then.
-3. **`kiln shutdown` and `kiln uninstall` wait** until nothing is being filled, at most ten minutes, and say for what. An
+3. **`kiln shutdown` and `kiln uninstall` wait** until nothing is being filled, at most about ten minutes, and say for what. An
    installer mustn't hang for ever on a database that hangs, and what is cut off can be put right.
 4. **A dump gets its name when it is whole and on the disk**, as a database is dropped on the strength of it. Until then
    it is `<name>.<number>.part`. A rollback first looks whether the snapshot ends as a whole one does: an older Kiln could

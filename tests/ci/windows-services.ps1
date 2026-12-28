@@ -2399,6 +2399,16 @@ Check 'kiln db dump postgres-18: every database (pg_dumpall)' {
     Kiln db dump postgres-18 --output "$dumps\postgres-all.sql" | Out-Null
     Expect 'kiln_copy' (Get-Content "$dumps\postgres-all.sql" -Raw)
 }
+Check 'that dump loads into an empty PostgreSQL, and is refused where its databases are (I-197)' {
+    Kiln service add postgres --version 18 --name postgres-empty | Out-Null
+    Kiln db restore postgres-empty "$dumps\postgres-all.sql" --yes | Out-Null
+    Expect 'kept' (Client 'postgres-empty' 'kiln_ci' 'SELECT v FROM t;')
+    Kiln service remove postgres-empty --delete-data | Out-Null
+    $out = & $Kiln db restore postgres-18 "$dumps\postgres-all.sql" --yes 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    if ($code -eq 0 -or $out -notmatch 'replaces no database') { throw "it wasn't refused:`n$out" }
+}
 Say '== A service''s databases (ADR 0068)'
 Check 'kiln db create, list and drop: made, listed with its size, kept when the drop is declined, then gone' {
     Expect 'Created the database kiln_scratch' (Kiln db create mysql-8.4 kiln_scratch)

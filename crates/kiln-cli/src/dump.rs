@@ -534,12 +534,10 @@ pub(crate) fn dump_in(
     part.push(format!(".{}.part", std::process::id()));
     let part = PathBuf::from(part);
     let file = File::create_new(&part).map_err(cannot)?;
+    // Kept, not opened again after: a virus scanner can be in it by then.
+    let ours = file.try_clone().map_err(cannot)?;
     let written = run(&launch, None, Stdio::from(file)).and_then(|warned| {
-        File::options()
-            .write(true)
-            .open(&part)
-            .and_then(|f| f.sync_all())
-            .map_err(cannot)?;
+        ours.sync_all().map_err(cannot)?;
         // Never over an existing file: it may be an earlier dump.
         while !named(&part, &output).map_err(cannot)? {
             let Some(next) = next else {
@@ -548,8 +546,11 @@ pub(crate) fn dump_in(
             std::thread::sleep(std::time::Duration::from_millis(100));
             output = next();
         }
+        // Its name as well.
+        ours.sync_all().map_err(cannot)?;
         Ok(warned)
     });
+    std::mem::drop(ours);
     let warned = written.inspect_err(|_| {
         let _ = std::fs::remove_file(&part);
     })?;
@@ -674,6 +675,9 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
     check_name(database)?;
     // Readable before anything is asked.
     File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    if database.is_none() {
+        refuse_existing(name, file)?;
+    }
     let over = in_the_way(name, database)?;
     // A preview event, not only words: without one the app takes it that nothing changes.
     if crate::out::json() {
@@ -729,7 +733,7 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
         let filling = crate::loading::begin(name, Some(db), &what, None)?;
         let loaded = load(name, file, database);
         match &loaded {
-            Ok(()) if new => filling.done(),
+            Ok(()) if new => filling.replaced()?,
             Ok(()) => over_a_part(filling, db),
             // What is there now is a part, unless nothing was made.
             Err(_) if has(name, db) => {}
@@ -804,6 +808,76 @@ pub(crate) fn ends_well(file: &Path) -> std::io::Result<bool> {
     }))
 }
 
+/// A dump of a whole `PostgreSQL` makes each of its databases and replaces none: it would stop at the
+/// first one the server has, with the ones before it made.
+fn refuse_existing(name: &str, file: &Path) -> Result<(), String> {
+    let (record, provider, dirs) = running(name)?;
+    if record.kind != "postgres" {
+        return Ok(());
+    }
+    let there = provider
+        .list_databases(&dirs, &record.ports)
+        .unwrap_or(Ok(Vec::new()))?;
+    let made: Vec<Vec<u8>> = there
+        .iter()
+        .flat_map(|(db, _)| {
+            [
+                format!("CREATE DATABASE {db} "),
+                format!("CREATE DATABASE \"{}\" ", db.replace('"', "\"\"")),
+            ]
+        })
+        .map(String::into_bytes)
+        .collect();
+    let mut dump = BufReader::new(
+        File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?,
+    );
+    let mut line = Vec::new();
+    let mut both = Vec::new();
+    while dump
+        .read_until(b'\n', &mut line)
+        .map_err(|e| format!("cannot read {}: {e}", file.display()))?
+        > 0
+    {
+        if let Some(at) = made.iter().position(|m| line.starts_with(m)) {
+            both.push(there[at / 2].0.clone());
+        }
+        line.clear();
+    }
+    if both.is_empty() {
+        return Ok(());
+    }
+    Err(format!(
+        "{name} has {} already, and a dump of a whole PostgreSQL replaces no database. Nothing was loaded. Delete it first (`kiln db drop {name} {}`, which keeps a snapshot), or load the file into a server without it",
+        both.join(", "),
+        both[0]
+    ))
+}
+
+/// A dump of a whole `PostgreSQL` without the statement that makes `user`: every server has the one it
+/// was set up with, and Kiln stops at the first error (I-197). What the dump gives that user stays.
+fn without_own_role(
+    dump: impl Read + Send + 'static,
+    user: &str,
+) -> std::io::Result<Box<dyn Read + Send>> {
+    let mut dump = BufReader::new(dump);
+    let mut header = Vec::new();
+    let own = [
+        format!("CREATE ROLE {user};"),
+        format!("CREATE ROLE \"{user}\";"),
+    ];
+    loop {
+        let mut line = Vec::new();
+        if dump.read_until(b'\n', &mut line)? == 0 || line.starts_with(b"\\connect") {
+            header.extend(line);
+            break;
+        }
+        if !own.iter().any(|o| line.trim_ascii_end() == o.as_bytes()) {
+            header.extend(line);
+        }
+    }
+    Ok(Box::new(std::io::Cursor::new(header).chain(dump)))
+}
+
 /// Loads `file`, over what is there: the caller has asked and kept what was there.
 fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
     let (record, provider, dirs) = running(name)?;
@@ -815,6 +889,8 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
         Box::new(kiln_migrate::rewrite::Portable::renamed(BufReader::new(
             input,
         )))
+    } else if database.is_none() {
+        without_own_role(input, dirs.user_or("postgres")).map_err(unreadable)?
     } else {
         Box::new(input)
     };
@@ -840,6 +916,21 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_whole_postgres_dump_loads_without_the_user_every_server_has() {
+        let dump = "CREATE ROLE app;\r\nCREATE ROLE postgres;\r\nALTER ROLE postgres WITH LOGIN;\r\n\\connect shop\r\nCREATE ROLE postgres;\r\n";
+        let mut out = String::new();
+        without_own_role(dump.as_bytes(), "postgres")
+            .unwrap()
+            .read_to_string(&mut out)
+            .unwrap();
+        assert_eq!(
+            out,
+            dump.replacen("CREATE ROLE postgres;\r\n", "", 1),
+            "the one in a database's data stays"
+        );
+    }
 
     #[test]
     fn a_dump_loads_without_the_transaction_numbers_of_the_server_it_came_from() {

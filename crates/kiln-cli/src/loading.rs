@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 /// How long a filling waits for a dump that has begun. It holds up every other change meanwhile.
 const FOR_READERS: Duration = Duration::from_secs(30);
 /// How long `kiln shutdown` waits for a database to be whole. What is cut off can be put right.
-const FOR_SHUTDOWN: Duration = Duration::from_mins(10);
+pub(crate) const FOR_SHUTDOWN: Duration = Duration::from_mins(10);
 /// A file's name can have 255 characters, and ours have two names in them.
 const LONGEST_PART: usize = 90;
 
@@ -187,14 +187,19 @@ fn all(locks: &[(PathBuf, bool)], wait: Wait, waiting: &str) -> Result<Option<Tu
 /// # Errors
 /// It is being read, and still is after half a minute: nothing was changed yet.
 pub(crate) fn to_fill(instance: &str, database: Option<&str>) -> Result<Turn, String> {
-    turn_to_fill(&locks()?, instance, database, FOR_READERS)
+    turn_to_fill(&locks()?, instance, database, Wait::UpTo(FOR_READERS))
+}
+
+/// [`to_fill`], for a copy, which holds up nothing else while it waits: until it is free.
+pub(crate) fn to_fill_with_a_copy(instance: &str, database: &str) -> Result<Turn, String> {
+    turn_to_fill(&locks()?, instance, Some(database), Wait::Long)
 }
 
 fn turn_to_fill(
     dir: &Path,
     instance: &str,
     database: Option<&str>,
-    most: Duration,
+    wait: Wait,
 ) -> Result<Turn, String> {
     let what = database.map_or_else(
         || format!("a database on {instance}"),
@@ -207,7 +212,7 @@ fn turn_to_fill(
         (filling_lock(dir, instance), whole),
     ];
     locks.extend(database.map(|d| (database_lock(dir, instance, d), true)));
-    all(&locks, Wait::UpTo(most), &waiting)?.ok_or_else(|| {
+    all(&locks, wait, &waiting)?.ok_or_else(|| {
         format!(
             "{what} is being read by a dump, a snapshot or a copy, so Kiln didn't begin: try again when that has finished"
         )
@@ -290,6 +295,14 @@ impl Left {
         }
     }
 
+    /// The snapshots to go back to, for data that Kiln won't have any more.
+    pub(crate) fn held(&self) -> String {
+        match self.snapshots()[..] {
+            [] => "There is no snapshot from before".to_owned(),
+            ref files => format!("Its snapshots from before: {}", files.join(", ")),
+        }
+    }
+
     /// How to put it right.
     pub(crate) fn way_out(&self) -> String {
         let on = &self.instance;
@@ -308,7 +321,9 @@ impl Left {
             });
         }
         if ways.is_empty() {
-            ways.push(format!("Load it again, or `kiln db drop {on} {name}`"));
+            ways.push(format!(
+                "Delete it, then load it again: `kiln db drop {on} {name}`"
+            ));
         }
         ways.push(format!(
             "If it is right as it is: `kiln db accept {on} {name}`"
@@ -335,6 +350,17 @@ pub(crate) fn begin(
     before: Option<&Path>,
 ) -> Result<Filling, String> {
     let turn = to_fill(instance, database)?;
+    begin_with(turn, instance, database, what, before)
+}
+
+/// [`begin`], in a turn the caller has.
+pub(crate) fn begin_with(
+    turn: Turn,
+    instance: &str,
+    database: Option<&str>,
+    what: &str,
+    before: Option<&Path>,
+) -> Result<Filling, String> {
     let attempt = Attempt {
         what: what.to_owned(),
         before: before
@@ -355,6 +381,8 @@ fn begin_in(
     exact: bool,
 ) -> Result<Filling, String> {
     let mut known = about(dir, instance, database, exact);
+    // One of exactly this name first.
+    known.sort_by_key(|(_, l)| l.database.as_deref() != database);
     let earlier = (!known.is_empty()).then(|| known.remove(0));
     let (note, earlier) = match earlier {
         Some((path, left)) => (path, Some(left)),
@@ -394,6 +422,16 @@ impl Filling {
     pub(crate) fn done(self) {
         let _ = std::fs::remove_file(&self.note);
         drop(self.turn);
+    }
+
+    /// It wasn't there, and is whole as the file or the copy has it. That may be less than an earlier one
+    /// held that was cut off: the snapshots from before that are kept.
+    pub(crate) fn replaced(self) -> Result<(), String> {
+        if let Some(left) = &self.earlier {
+            keep_snapshots(left)?;
+        }
+        self.done();
+        Ok(())
     }
 
     /// The database is as it was before this filling, or as good: what was known of an earlier one that
@@ -464,7 +502,9 @@ pub(crate) fn left(instance: &str, database: &str) -> Option<Left> {
 
 /// Refuses a copy out of a database that was left half-way: it would be taken for the whole.
 pub(crate) fn whole(instance: &str, database: &str) -> Result<(), String> {
-    match left(instance, database) {
+    let found = left(instance, database)
+        .or_else(|| left_on(instance).into_iter().find(|l| l.database.is_none()));
+    match found {
         None => Ok(()),
         Some(left) => Err(format!(
             "{}, so nothing is copied from it. {}",
@@ -510,7 +550,7 @@ fn is_filled(locks: &Path, left: &Left) -> bool {
 }
 
 /// Waits until no database is being filled, or the time is over: for what stops the servers.
-pub(crate) fn wait_for_all() {
+pub(crate) fn wait_for_all(most: Duration) {
     let (Ok(notes), Ok(locks)) = (notes(), locks()) else {
         return;
     };
@@ -521,8 +561,8 @@ pub(crate) fn wait_for_all() {
         if running.is_empty() {
             return;
         }
-        if began.elapsed() > FOR_SHUTDOWN {
-            crate::out::warning("It is still being loaded after ten minutes; stopping anyway.");
+        if began.elapsed() > most {
+            crate::out::warning("It is still being loaded; stopping anyway.");
             return;
         }
         for one in running {
@@ -539,6 +579,14 @@ pub(crate) fn wait_for_all() {
         }
         std::thread::sleep(Duration::from_millis(200));
     }
+}
+
+/// The snapshots `left` names, kept for good.
+pub(crate) fn keep_snapshots(left: &Left) -> Result<(), String> {
+    for file in left.snapshots() {
+        crate::snapshot::keep_if_there(&left.instance, file)?;
+    }
+    Ok(())
 }
 
 /// The database is gone, or whole again without a [`Filling`].
@@ -576,9 +624,7 @@ pub(crate) fn accept(instance: &str, database: Option<&str>) -> Result<(), Strin
             database.map_or(String::new(), |d| format!(" in {d}"))
         ));
     };
-    for file in left.snapshots() {
-        crate::snapshot::keep_if_there(instance, file)?;
-    }
+    keep_snapshots(&left)?;
     forget(instance, database);
     say!(
         "{} is taken for whole.",
@@ -619,7 +665,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
         let read = |db| turn_to_read(dir, "mysql-9.7", db, Wait::No).unwrap();
-        let fill = |db| turn_to_fill(dir, "mysql-9.7", db, SOON);
+        let fill = |db| turn_to_fill(dir, "mysql-9.7", db, Wait::UpTo(SOON));
 
         let first = read(Some("shop")).expect("a reader");
         let second = read(Some("Shop")).expect("another beside it");
@@ -667,7 +713,8 @@ mod tests {
         }
 
         fn begin(&self, database: Option<&str>, attempt: Attempt) -> Filling {
-            let turn = turn_to_fill(self.1.path(), "mysql-9.7", database, SOON).unwrap();
+            let turn =
+                turn_to_fill(self.1.path(), "mysql-9.7", database, Wait::UpTo(SOON)).unwrap();
             begin_in(self.0.path(), turn, "mysql-9.7", database, attempt, false).unwrap()
         }
 
@@ -742,7 +789,7 @@ mod tests {
         // Where capitals make another database, it has a note of its own.
         let dir = server.0.path();
         let one = |name: &str, exact| {
-            let turn = turn_to_fill(server.1.path(), "pg", Some(name), SOON).unwrap();
+            let turn = turn_to_fill(server.1.path(), "pg", Some(name), Wait::UpTo(SOON)).unwrap();
             let attempt = attempt(None, "20261226-120000");
             drop(begin_in(dir, turn, "pg", Some(name), attempt, exact).unwrap());
         };

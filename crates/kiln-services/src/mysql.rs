@@ -627,6 +627,8 @@ impl ServiceProvider for Flavor {
             "--routines".to_owned(),
             "--events".to_owned(),
             "--triggers".to_owned(),
+            // Its last line says that the dump is whole; a my.ini of the PC can turn it off.
+            "--comments".to_owned(),
         ];
         // MySQL 9.7 numbers its transactions (GTIDs) out of the box, and a dump that sets those
         // numbers can't be loaded where they already are: on the server it came from (I-112).

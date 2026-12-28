@@ -380,7 +380,11 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
         say!("  kept {} ({})", target.display(), mb(copied));
     }
     for left in crate::loading::all_left() {
-        crate::out::warning(&format!("In what is kept: {}.", left.says()));
+        crate::out::warning(&format!(
+            "In what is kept: {}. {}.",
+            left.says(),
+            left.held()
+        ));
     }
     // Only for running it again: the data is kept all the same.
     if let Err(e) = crate::web::open_store().and_then(|store| crate::kept::note(&store, &kept)) {
@@ -404,7 +408,7 @@ pub fn shutdown() -> Result<(), String> {
 /// Stops what Kiln runs: the daemon first, so it doesn't restart what is stopped next.
 fn stop_everything() -> Result<(), String> {
     // An installer comes this way too: a rollback cut off is a database that has lost a part.
-    crate::loading::wait_for_all();
+    crate::loading::wait_for_all(crate::loading::FOR_SHUTDOWN);
     // The app first: it would start the daemon again (ADR 0054 §2).
     if let Some(pid) = crate::app::stop_quietly()? {
         say!("Stopped Kiln's app (PID {pid}).");
@@ -425,7 +429,7 @@ fn stop_everything() -> Result<(), String> {
         say!("Stopped the PHP workers (supervisor PID {pid}).");
     }
     // One that was still taking its snapshot has begun to load since.
-    crate::loading::wait_for_all();
+    crate::loading::wait_for_all(std::time::Duration::from_mins(1));
     if let Some(pid) = crate::service::supervisor()?
         .of_any_copy()
         .stop()

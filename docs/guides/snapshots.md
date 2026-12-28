@@ -83,7 +83,8 @@ kiln db restore mysql-9.7 shop.sql shop
 The database is made if it isn't there. If it is, Kiln asks, and keeps a snapshot first. If the file
 doesn't load, the database is put back.
 
-Loading a dump of a whole server, without naming a database, asks first but takes **no** snapshots.
+Loading a dump of a whole server, without naming a database, asks first but takes **no** snapshots. A PostgreSQL one
+replaces no database: Kiln refuses it while the server has one of the databases in it.
 
 ## Other services
 

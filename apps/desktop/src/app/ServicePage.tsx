@@ -298,7 +298,7 @@ function ServiceDatabasesTab({
               </>
             }
           >
-            Loading it was cut off. {good ? `Kiln has a snapshot from ${taken(good)}, just before that.` : "Load it again, or delete it."}
+            Loading it was cut off. {good ? `Kiln has a snapshot from ${taken(good)}, just before that.` : db ? "Delete it, then load it again." : "Load it again."}
             {maybe && ` A later one, from ${taken(maybe)}, is under Snapshots. It may lack a part too.`}
           </Notice>
         );

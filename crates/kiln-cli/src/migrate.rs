@@ -898,7 +898,7 @@ fn copy_through(
         note = clear_unfinished(dest, &item.to, note)?;
     }
     // Nothing reads it before it is whole. That it was cut off, the note above says.
-    let _filling = match crate::loading::to_fill(dest.name(), Some(&item.to)) {
+    let _filling = match crate::loading::to_fill_with_a_copy(dest.name(), &item.to) {
         Ok(turn) => turn,
         Err(e) => {
             note.done();
@@ -963,7 +963,12 @@ fn copy_through(
     };
     // From here on the database is whole, whatever the comparison says.
     note.done();
-    crate::loading::forget(dest.name(), Some(&item.to));
+    if let Some(left) = crate::loading::left(dest.name(), &item.to) {
+        if let Err(e) = crate::loading::keep_snapshots(&left) {
+            notes.push(e);
+        }
+        crate::loading::forget(dest.name(), Some(&item.to));
+    }
     notes.extend(what_changed(&changes, source.name(), dest.name()));
 
     Ok(compare(dest, dest_engine, item, (&loaded, rounding), file))

@@ -533,7 +533,9 @@ pub fn make_on_server(
             ));
             let from = crate::loading::to_read(&main.on, Some(&main.name))?;
             crate::loading::whole(&main.on, &main.name)?;
-            let filling = crate::loading::begin(
+            let turn = crate::loading::to_fill_with_a_copy(&owned.on, &owned.name)?;
+            let filling = crate::loading::begin_with(
+                turn,
                 &owned.on,
                 Some(&owned.name),
                 &format!("the copy of {}", main.name),

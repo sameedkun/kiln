@@ -2063,3 +2063,14 @@ commits and PRs.
 - **Cause:** a dump was written under its own name from its first byte.
 - **Effect:** after a shutdown during a snapshot, half a dump could be rolled back to, and load without a word.
 - **Fix:** a dump gets its name when it is whole.
+
+### I-197: a dump of a whole PostgreSQL server couldn't be loaded (fixed)
+
+- **Found:** 2026-12-26, by the reviewer of I-195, and tried on two servers.
+- **Cause:** `pg_dumpall` writes `CREATE ROLE postgres`. Every server has that user, and Kiln stops at the first error, as it
+  should.
+- **Effect:** `kiln db restore postgres-18 all.sql` never worked. The dumps themselves are good. The Scenario made one and never
+  loaded it.
+- **Fix:** that statement is left out as the file is loaded. A dump that makes a database the server already has is refused
+  before anything is loaded, with the names: it would have stopped half-way.
+- **Tests:** `other_tools.rs`, and the Scenario loads its dump into an empty server.
