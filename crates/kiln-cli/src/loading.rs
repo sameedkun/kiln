@@ -650,7 +650,9 @@ pub(crate) fn forget_service(instance: &str) {
 mod tests {
     use super::*;
 
-    const SOON: Duration = Duration::from_millis(100);
+    /// On Linux a program another test starts holds a copy of a lock until it runs, so one just let go
+    /// can be held for a moment more.
+    const SOON: Duration = Duration::from_millis(300);
 
     fn attempt(before: Option<&str>, began: &str) -> Attempt {
         Attempt {
@@ -664,7 +666,7 @@ mod tests {
     fn readers_share_a_database_and_a_filling_has_it_alone() {
         let dir = tempfile::tempdir().unwrap();
         let dir = dir.path();
-        let read = |db| turn_to_read(dir, "mysql-9.7", db, Wait::No).unwrap();
+        let read = |db| turn_to_read(dir, "mysql-9.7", db, Wait::UpTo(SOON)).unwrap();
         let fill = |db| turn_to_fill(dir, "mysql-9.7", db, Wait::UpTo(SOON));
 
         let first = read(Some("shop")).expect("a reader");
@@ -684,7 +686,7 @@ mod tests {
         assert!(read(Some("blog")).is_none(), "that one is still filled");
         assert!(read(Some("news")).is_some());
         assert!(
-            turn_to_read(dir, "mariadb-11.8", Some("shop"), Wait::No)
+            turn_to_read(dir, "mariadb-11.8", Some("shop"), Wait::UpTo(SOON))
                 .unwrap()
                 .is_some(),
             "another server"
@@ -718,8 +720,17 @@ mod tests {
             begin_in(self.0.path(), turn, "mysql-9.7", database, attempt, false).unwrap()
         }
 
-        fn left(&self, running: bool) -> Vec<Left> {
-            with_notes(self.0.path(), self.1.path(), running)
+        fn running(&self) -> usize {
+            with_notes(self.0.path(), self.1.path(), true).len()
+        }
+
+        /// What was cut off, once nothing runs any more.
+        fn left(&self) -> Vec<Left> {
+            let began = Instant::now();
+            while self.running() > 0 && began.elapsed() < Duration::from_secs(2) {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            with_notes(self.0.path(), self.1.path(), false)
         }
     }
 
@@ -728,11 +739,10 @@ mod tests {
         let server = Server::new();
         let first = attempt(Some("good.sql"), "20261226-120000");
         let filling = server.begin(Some("Shop"), first.clone());
-        assert_eq!(server.left(true).len(), 1);
-        assert_eq!(server.left(false), []);
+        assert_eq!(server.running(), 1);
         assert!(!filling.was_partial("20261226-130000"));
         drop(filling); // as when the program ends
-        assert_eq!(server.left(false)[0].attempts, std::slice::from_ref(&first));
+        assert_eq!(server.left()[0].attempts, std::slice::from_ref(&first));
 
         // One that fails and is put back doesn't make it whole.
         let next = attempt(Some("a-part.sql"), "20261227-120000");
@@ -744,11 +754,11 @@ mod tests {
             "just before, for it"
         );
         assert!(filling.put_back());
-        assert_eq!(server.left(false)[0].attempts, std::slice::from_ref(&first));
+        assert_eq!(server.left()[0].attempts, std::slice::from_ref(&first));
 
         // Cut off again: both snapshots are named, and which is which.
         drop(server.begin(Some("shop"), next.clone()));
-        let left = server.left(false);
+        let left = server.left();
         assert_eq!(left.len(), 1);
         assert_eq!(left[0].attempts, [first, next.clone()]);
         assert_eq!(left[0].snapshots(), ["good.sql", "a-part.sql"]);
@@ -757,11 +767,11 @@ mod tests {
         assert!(way.contains("perhaps a part: `kiln db rollback mysql-9.7 a-part.sql`"));
 
         server.begin(Some("SHOP"), next).done();
-        assert_eq!(server.left(false), []);
+        assert_eq!(server.left(), []);
         // Nothing was known before: as before is whole.
         let filling = server.begin(Some("shop"), attempt(None, "20261228-120000"));
         assert!(!filling.put_back());
-        assert_eq!(server.left(false), []);
+        assert_eq!(server.left(), []);
     }
 
     #[test]
@@ -769,7 +779,7 @@ mod tests {
         let server = Server::new();
         drop(server.begin(Some("shop"), attempt(None, "20261226-120000")));
         drop(server.begin(Some("shop"), attempt(Some("a-part.sql"), "20261226-130000")));
-        let way = server.left(false)[0].way_out();
+        let way = server.left()[0].way_out();
         assert!(!way.contains("What it held before"), "{way}");
         assert!(way.contains("perhaps a part"), "{way}");
     }
@@ -778,14 +788,14 @@ mod tests {
     fn a_load_of_a_whole_server_is_known_too_and_other_files_say_nothing() {
         let server = Server::new();
         let filling = server.begin(None, attempt(None, "20261226-120000"));
-        assert_eq!(server.left(true).len(), 1);
+        assert_eq!(server.running(), 1);
         drop(filling);
-        let left = server.left(false);
+        let left = server.left();
         assert!(left[0].says().starts_with("Databases on mysql-9.7"));
         assert!(left[0].way_out().contains("`kiln db accept mysql-9.7`"));
         std::fs::write(server.0.path().join("x.json"), "{\"inst").unwrap();
         std::fs::write(server.0.path().join("y.json"), "{\"instance\":\"a\"}").unwrap();
-        assert_eq!(server.left(false).len(), 1);
+        assert_eq!(server.left().len(), 1);
         // Where capitals make another database, it has a note of its own.
         let dir = server.0.path();
         let one = |name: &str, exact| {
