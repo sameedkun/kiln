@@ -653,9 +653,18 @@ fn a_copy_under_another_name_leaves_the_first_ones_database_alone() {
         WHERE schema_name LIKE 'shop%' ORDER BY schema_name";
     let as_made = "shop\tutf8mb4_bin\nshop2\tutf8mb4_general_ci";
 
+    // A load of that name was cut off once, before the database was made again (ADR 0116).
+    let notes = server.root().join("Local").join("Kiln").join("loading");
+    std::fs::create_dir_all(&notes).unwrap();
+    let note = r#"{"instance":"mysql-9.7","database":"shop2","attempts":[{"what":"a rollback to x.sql","before":null,"began":"20261226-120000"}]}"#;
+    std::fs::write(notes.join("note.json"), note).unwrap();
+    let (_, out) = server.kiln(&["db", "list", "mysql-9.7"]);
+    assert!(out.contains("never finished"), "{out}");
     let (ok, out) = migrate(&server, &["shop", "--as", "shop2", "--yes"]);
     assert!(ok, "{out}");
     assert_eq!(server.kilns_sql(collations), as_made);
+    let (_, out) = server.kiln(&["db", "list", "mysql-9.7"]);
+    assert!(!out.contains("never finished"), "the copy is whole: {out}");
 
     // The same for a file loaded by hand.
     let file = server.root().join("shop.sql");

@@ -33,6 +33,7 @@ mod history;
 mod init;
 mod kept;
 mod link_apps;
+mod loading;
 mod lock;
 mod logs;
 mod mcp;
@@ -69,6 +70,7 @@ mod toolchain;
 mod uninstall;
 mod updates;
 mod web;
+mod whole_postgres;
 mod wordpress;
 mod worktree;
 mod worktree_db;
@@ -703,6 +705,14 @@ enum DbAction {
         name: String,
         /// The snapshot's file name, from `kiln db snapshots`.
         snapshot: String,
+    },
+    /// Say that a database is right as it is, after a load of it was cut off (ADR 0116). The snapshots
+    /// from before are kept.
+    Accept {
+        /// The instance, e.g. mysql-8.4.
+        name: String,
+        /// The database; without it, everything a cut-off dump of the whole server was loading.
+        database: Option<String>,
     },
     /// Take the daily snapshots that are due (kilnd runs it hourly while daily snapshots are
     /// on; ADR 0086).
@@ -1793,6 +1803,9 @@ fn run_db(
         (Some(DbAction::Snapshots { name }), _) => snapshot::list(&name),
         (Some(DbAction::Rollback { name, snapshot }), _) => snapshot::rollback(&name, &snapshot),
         (Some(DbAction::Keep { name, snapshot }), _) => snapshot::keep(&name, &snapshot),
+        (Some(DbAction::Accept { name, database }), _) => {
+            loading::accept(&name, database.as_deref())
+        }
         (Some(DbAction::SnapshotDue), _) => snapshot::due(),
         (Some(DbAction::SnapshotSettings { auto, daily, keep }), _) => {
             snapshot::settings(auto.as_deref(), daily.as_deref(), keep)

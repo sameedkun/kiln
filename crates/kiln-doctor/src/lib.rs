@@ -205,6 +205,8 @@ pub struct ServicesFacts {
     pub instances: Vec<InstanceFacts>,
     /// The kinds Kiln can add, for the hint when there are none.
     pub kinds: Vec<String>,
+    /// Databases that were being loaded when it was cut off (ADR 0116): what is wrong, and the way out.
+    pub left: Vec<(String, String)>,
 }
 
 /// One service instance.
@@ -1052,6 +1054,9 @@ fn services(facts: &ServicesFacts) -> Vec<Finding> {
         };
         out.push(f);
     }
+    for (wrong, way_out) in &facts.left {
+        out.push(with_fix(finding(area, Status::Warn, wrong), way_out));
+    }
     out
 }
 
@@ -1370,7 +1375,15 @@ mod tests {
                 ..mailpit("mail-d")
             },
         ];
-        let report = diagnose(&facts);
+        facts.services.left = vec![("shop is only partly there".into(), "roll it back".into())];
+        let mut report = diagnose(&facts);
+        let left = report
+            .findings
+            .iter()
+            .position(|f| f.message.starts_with("shop is"));
+        let left = report.findings.remove(left.unwrap());
+        assert_eq!((left.area, left.status), (Area::Services, Status::Warn));
+        assert_eq!(left.fix.as_deref(), Some("roll it back"));
         let found = of(&report, Area::Services);
         let statuses: Vec<_> = found.iter().map(|f| f.status).collect();
         assert_eq!(

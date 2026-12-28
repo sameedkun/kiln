@@ -2032,3 +2032,46 @@ commits and PRs.
 - **Found:** 2026-12-26, when kilnd was ended while it was starting under the open app.
 - **Cause:** the app learnt of a job's end from one event only. If that was lost, "Working…" stayed.
 - **Fix:** it also asks every three seconds whether the job has ended.
+
+### I-194: a snapshot taken while the database was being loaded kept a part of it (fixed)
+
+- **Found:** 2026-12-26, by the first test of two changes to one database at once.
+- **Cause:** dumps and snapshots don't take the change lock, as a big database takes minutes. Nothing else kept them
+  apart from a rollback, a restore or a copy that was filling the same database.
+- **Effect:** a snapshot, a daily one too, a dump or a worktree's copy could have the tables that were there at that
+  moment, and be called good: 80,000 of 400,000 rows in the test. Two rollbacks at once were always kept apart.
+- **Fix:** what reads a database waits while Kiln fills it ([ADR 0116](adr/0116-one-use-of-a-database-at-a-time.md)).
+- **Tests:** `crates/kiln-cli/tests/database_changes.rs`, on a real MySQL. Four of the six it had then failed before.
+
+### I-195: a rollback that was cut off left a part of the database, and nobody said so (fixed)
+
+- **Found:** 2026-12-26, by the same tests.
+- **Cause:** `kiln shutdown` stopped the servers under a running rollback, and the installer runs it at every update of
+  Kiln. After that, or when a PC goes off or a terminal is closed, nothing told that database from a whole one. Kiln
+  had kept a snapshot first, and only the program that was cut off knew its name.
+- **Effect:** apps ran on a part of their data. Newer automatic snapshots, of that part, could push the good one out.
+- **Fix:** `kiln shutdown` waits. A filling that was cut off is said by `kiln db list`, `kiln doctor` and the service's page,
+  with the way back, and that snapshot stays until the user has dealt with it.
+- **Read by a reviewer before it was merged.** The first version lost the warning when putting the database right failed,
+  named the wrong snapshot after a second cut-off, and let a dump of a whole server hold up everything else.
+- A database that was dropped and not made again couldn't be rolled back at all: there was nothing to keep first. It can
+  now.
+
+### I-196: a snapshot that was cut off was listed as a good one (fixed)
+
+- **Found:** 2026-12-26, by the same tests.
+- **Cause:** a dump was written under its own name from its first byte.
+- **Effect:** after a shutdown during a snapshot, half a dump could be rolled back to, and load without a word.
+- **Fix:** a dump gets its name when it is whole.
+
+### I-197: a dump of a whole PostgreSQL server couldn't be loaded (fixed)
+
+- **Found:** 2026-12-26, by the reviewer of I-195, and tried on two servers.
+- **Cause:** `pg_dumpall` writes `CREATE ROLE postgres`. Every server has that user, and Kiln stops at the first error, as it
+  should.
+- **Effect:** `kiln db restore postgres-18 all.sql` never worked. The dumps themselves are good. The Scenario made one and never
+  loaded it.
+- **Fix:** what the file says about roles that the server has is left out as it is loaded, their passwords too: with
+  another server's, nobody could log in to this one any more. A dump that makes a database the server already has is refused
+  before anything is loaded, with the names: it would have stopped half-way.
+- **Tests:** `other_tools.rs`, and the Scenario loads its dump into an empty server.

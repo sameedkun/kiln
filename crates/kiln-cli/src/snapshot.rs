@@ -154,7 +154,7 @@ fn files(dir: &Path) -> Vec<(String, u64)> {
 
 /// The automatic snapshots of `database` beyond the newest `keep`: the ones to delete, never
 /// `spare` (the one being rolled back to, I-112).
-fn beyond(files: &[String], database: &str, keep: usize, spare: Option<&str>) -> Vec<String> {
+fn beyond(files: &[String], database: &str, keep: usize, spare: &[&str]) -> Vec<String> {
     let mut auto: Vec<&String> = files
         .iter()
         .filter(|f| {
@@ -164,9 +164,24 @@ fn beyond(files: &[String], database: &str, keep: usize, spare: Option<&str>) ->
     auto.sort_by_key(|f| std::cmp::Reverse(parse(f).map(|n| n.stamp.to_owned())));
     auto.into_iter()
         .skip(keep)
-        .filter(|f| Some(f.as_str()) != spare)
+        .filter(|f| !spare.contains(&f.as_str()))
         .cloned()
         .collect()
+}
+
+/// Parts of dumps that were cut off, once they are a day old: nothing writes to them any more.
+fn clear_parts(dir: &Path) {
+    let day = std::time::Duration::from_hours(24);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        let old = || {
+            let changed = entry.metadata().ok()?.modified().ok()?;
+            Some(changed.elapsed().ok()? > day)
+        };
+        if path.extension().is_some_and(|e| e == "part") && old() == Some(true) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
 }
 
 fn setting(key: &str) -> Option<String> {
@@ -182,21 +197,33 @@ fn keep_count() -> usize {
         .unwrap_or(KEEP_DEFAULT)
 }
 
-/// Dumps `database` as a snapshot of `kind`; after an automatic one, prunes older automatic
-/// ones of that database, except `spare`.
+/// Dumps `database` as a snapshot of `kind`, once Kiln isn't filling it; after an automatic one,
+/// prunes older automatic ones of that database, except `spare`.
 fn take(name: &str, database: &str, kind: Kind, spare: Option<&str>) -> Result<PathBuf, String> {
+    let turn = crate::loading::to_read(name, Some(database))?;
+    take_in(&turn, name, database, kind, spare)
+}
+
+fn take_in(
+    turn: &crate::loading::Turn,
+    name: &str,
+    database: &str,
+    kind: Kind,
+    spare: Option<&str>,
+) -> Result<PathBuf, String> {
     let dir = folder(name)?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-    let mut file = dir.join(file_name(database, kind));
     // Named to the second: a second one of the same kind in it takes the next.
-    while file.exists() {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        file = dir.join(file_name(database, kind));
-    }
-    crate::dump::dump(name, Some(database), Some(file.clone()))?;
+    let next = || dir.join(file_name(database, kind));
+    let file = crate::dump::dump_in(turn, name, Some(database), next(), Some(&next))?;
+    clear_parts(&dir);
     if matches!(kind, Kind::Auto(_)) {
+        // Those from before a load that was cut off may be all there is of that database.
+        let left = crate::loading::left(name, database);
+        let left = left.iter().flat_map(crate::loading::Left::snapshots);
+        let spare: Vec<&str> = spare.into_iter().chain(left).collect();
         let all: Vec<String> = files(&dir).into_iter().map(|(f, _)| f).collect();
-        for old in beyond(&all, database, keep_count(), spare) {
+        for old in beyond(&all, database, keep_count(), &spare) {
             let _ = std::fs::remove_file(dir.join(&old));
         }
     }
@@ -330,15 +357,35 @@ fn checked<'a>(name: &str, file: &'a str) -> Result<Name<'a>, String> {
 /// `kiln db rollback <instance> <snapshot>`: the database back as the snapshot has it, after
 /// asking (what it holds now is replaced; a snapshot of it is taken first).
 pub fn rollback(name: &str, file: &str) -> Result<(), String> {
-    let database = checked(name, file)?.database.to_owned();
+    let Name {
+        database, stamp, ..
+    } = checked(name, file)?;
+    let database = database.to_owned();
     let path = folder(name)?.join(file);
     if !path.is_file() {
         return Err(format!("{name} has no snapshot {file}"));
     }
-    say!(
-        "This replaces everything in {database} on {name} with the snapshot {file}. Kiln keeps a snapshot of it as it is now first."
-    );
+    // One of Kiln 0.1.8 or older can have been cut off itself, and would load without a word.
+    match crate::dump::ends_well(&path) {
+        Ok(true) => {}
+        Ok(false) => {
+            return Err(format!(
+                "{file} isn't whole: it lacks the line a dump ends with, so nothing was changed. If you know better: `kiln db restore {name} \"{}\" {database}`",
+                path.display()
+            ));
+        }
+        Err(e) => return Err(format!("cannot read {}: {e}", path.display())),
+    }
+    crate::dump::strict_name(&database)?;
     crate::dump::running(name)?;
+    let there = crate::dump::has(name, &database);
+    if there {
+        say!(
+            "This replaces everything in {database} on {name} with the snapshot {file}. Kiln keeps a snapshot of it as it is now first."
+        );
+    } else {
+        say!("{name} has no {database} now. This makes it again from the snapshot {file}.");
+    }
     let rounded = crate::dump::rounds_on(name, &database);
     if let Some(rounded) = &rounded {
         say!("{}", rounded.before());
@@ -348,31 +395,66 @@ pub fn rollback(name: &str, file: &str) -> Result<(), String> {
         return Ok(());
     }
     // Always, whatever `snapshots.auto` says: the user was told it would be kept.
-    let before = take(
-        name,
-        &database,
-        Kind::Auto(Reason::BeforeRollback),
-        Some(file),
-    )
-    .map_err(|e| format!("couldn't keep a snapshot first, so nothing was rolled back: {e}"))?;
+    let kind = Kind::Auto(Reason::BeforeRollback);
+    let before = there
+        .then(|| take(name, &database, kind, Some(file)))
+        .transpose()
+        .map_err(|e| format!("couldn't keep a snapshot first, so nothing was rolled back: {e}"))?;
+    let what = format!("a rollback to {file}");
+    let filling = crate::loading::begin(name, Some(&database), &what, before.as_deref())?;
+    // Asked again: an app can have made it while the question stood there.
+    if !there && crate::dump::has(name, &database) {
+        filling.put_back();
+        return Err(format!(
+            "{name} has a {database} again, which something else made meanwhile. Nothing was changed"
+        ));
+    }
+    let partial = filling.was_partial(stamp);
+    let Err(e) = crate::dump::replace(&filling, name, &database, &path) else {
+        if !partial {
+            filling.done();
+        } else if filling.put_back() {
+            crate::out::warning(&format!(
+                "{file} was taken after a load of {database} was cut off, so it may lack a part too: `kiln db list {name}` says what to do."
+            ));
+        }
+        say!("{database} on {name} is back as of {file}.");
+        return Ok(());
+    };
+    let Some(before) = before else {
+        if !crate::dump::has(name, &database) {
+            filling.put_back();
+        }
+        return Err(format!("{file} couldn't be loaded: {e}"));
+    };
     // The database is gone by the time a snapshot turns out not to load: put it back.
-    if let Err(e) = crate::dump::replace(name, &database, &path) {
-        return Err(match crate::dump::replace(name, &database, &before) {
-            Ok(()) => format!(
-                "{file} couldn't be loaded, so {database} {}: {e}",
-                crate::dump::as_before(rounded.as_ref())
-            ),
+    Err(
+        match crate::dump::replace(&filling, name, &database, &before) {
+            Ok(()) => {
+                filling.put_back();
+                format!(
+                    "{file} couldn't be loaded, so {database} {}: {e}",
+                    crate::dump::as_before(rounded.as_ref())
+                )
+            }
             Err(again) => format!(
                 "{file} couldn't be loaded, and {database} couldn't be put back either; what it held is in {}: {e}\n{again}",
                 before.display()
             ),
-        });
-    }
-    say!("{database} on {name} is back as of {file}.");
-    Ok(())
+        },
+    )
 }
 
-/// `kiln db snapshot keep <instance> <snapshot>`: an automatic snapshot kept past the limit.
+/// [`keep`], of a snapshot that may be gone.
+pub(crate) fn keep_if_there(name: &str, file: &str) -> Result<(), String> {
+    if folder(name)?.join(file).is_file() {
+        keep(name, file)
+    } else {
+        Ok(())
+    }
+}
+
+/// `kiln db keep <instance> <snapshot>`: an automatic snapshot kept past the limit.
 pub fn keep(name: &str, file: &str) -> Result<(), String> {
     let n = checked(name, file)?;
     let dir = folder(name)?;
@@ -384,6 +466,7 @@ pub fn keep(name: &str, file: &str) -> Result<(), String> {
             let kept = format!("{}--{}--kept.sql", n.database, n.stamp);
             kiln_sys::rename_replace(&dir.join(file), &dir.join(&kept))
                 .map_err(|e| format!("cannot keep {file}: {e}"))?;
+            crate::loading::renamed(name, n.database, file, &kept);
             say!("Kept {kept}: Kiln won't delete it.");
         }
         Kind::Taken | Kind::Kept => {
@@ -422,7 +505,26 @@ pub fn due() -> Result<(), String> {
             if newest.is_some_and(|s| s > day_ago) {
                 continue;
             }
-            match take(&record.name, &database, Kind::Auto(Reason::Daily), None) {
+            // An hour later is as good.
+            let turn = match crate::loading::to_read_now(&record.name, &database) {
+                Ok(turn) => turn,
+                Err(e) => {
+                    crate::out::warning(&format!(
+                        "daily snapshot of {database} on {}: {e}",
+                        record.name
+                    ));
+                    continue;
+                }
+            };
+            let Some(turn) = turn else {
+                say!(
+                    "{database} on {} is being loaded: its daily snapshot comes later.",
+                    record.name
+                );
+                continue;
+            };
+            let kind = Kind::Auto(Reason::Daily);
+            match take_in(&turn, &record.name, &database, kind, None) {
                 Ok(file) => {
                     taken += 1;
                     say!(
@@ -547,16 +649,16 @@ mod tests {
         .map(String::from)
         .to_vec();
         assert_eq!(
-            beyond(&files, "shop", 2, None),
+            beyond(&files, "shop", 2, &[]),
             [
                 "shop--20261102-000000--before-migrate.sql",
                 "shop--20261101-000000--daily.sql"
             ]
         );
-        assert_eq!(beyond(&files, "shop", 10, None), Vec::<String>::new());
-        assert_eq!(beyond(&files, "blog", 1, None), Vec::<String>::new());
+        assert_eq!(beyond(&files, "shop", 10, &[]), Vec::<String>::new());
+        assert_eq!(beyond(&files, "blog", 1, &[]), Vec::<String>::new());
         // The one being rolled back to stays, however old.
-        let oldest = beyond(&files, "shop", 2, None).pop().unwrap();
-        assert!(!beyond(&files, "shop", 2, Some(&oldest)).contains(&oldest));
+        let oldest = beyond(&files, "shop", 2, &[]).pop().unwrap();
+        assert!(!beyond(&files, "shop", 2, &[&oldest]).contains(&oldest));
     }
 }

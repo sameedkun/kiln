@@ -30,7 +30,7 @@ const LOG_KEEP: u32 = 3;
 const READ_LIMIT: Duration = Duration::from_secs(120);
 /// How long a job may take: long enough for the largest download on a slow line.
 const JOB_LIMIT: Duration = Duration::from_hours(2);
-/// Copying databases takes as long as they are big, and stopping it half way helps nobody.
+/// Copying and loading databases takes as long as they are big, and stopping it half way helps nobody.
 const COPY_LIMIT: Duration = Duration::from_hours(24);
 
 /// Where the daemon's files are.
@@ -1108,7 +1108,7 @@ impl Daemon {
             Arc::clone(&self.notices),
         );
         let began = Instant::now();
-        let limit = if args[0] == "migrate" {
+        let limit = if matches!(args[0].as_str(), "migrate" | "db") {
             COPY_LIMIT
         } else {
             JOB_LIMIT

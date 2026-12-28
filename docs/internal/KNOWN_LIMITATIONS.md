@@ -13,14 +13,20 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - Snapshots are on the same PC, so they aren't a backup. MySQL, MariaDB and PostgreSQL only.
 - Loading a dump of a whole server asks first, but takes no snapshots.
 - `kiln service remove --delete-data` deletes the instance's snapshots too.
-- `kiln shutdown` and `kiln uninstall` don't wait for a database that is being loaded.
+- A rollback or a load that is cut off, as when Windows shuts down, leaves a part of the database. Kiln says so
+  afterwards and has a snapshot from before ([ADR 0116](../adr/0116-one-use-of-a-database-at-a-time.md)). `kiln shutdown` and
+  `kiln uninstall` wait for a load, at most ten minutes. They don't wait for databases being moved in: copied again,
+  those are made anew.
+- MySQL 9.7 has no `MD5()` and `SHA1()` until its component is installed. Kiln leaves that to the user; the
+  [guide](../guides/troubleshooting.md) says how. A view that uses them can't be copied there before that.
+- A database of 3 GB was put through everything on 2026-12-26: 45 seconds for a snapshot, three minutes to roll back or
+  load. Larger ones weren't tried.
 - Kept data runs again only on the series that wrote it, and needs its space twice for that.
 - After a Kiln with a newer state format has run, an older one refuses to start. No release has changed the format since
   the first public one; a way back is designed ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)).
 - An older Kiln goes over a newer one only after uninstalling "Kiln's programs only", which keeps all data. One before
   0.1.6 can't start services while an app or a service of your own is set up.
-- A snapshot, a dump or a copy that is made while the same database is being loaded, by a rollback for one, can have
-  only the part that is there. Kiln doesn't say so yet.
+- What an app or another program writes to a database while Kiln loads it isn't kept apart.
 
 ## Copying databases
 

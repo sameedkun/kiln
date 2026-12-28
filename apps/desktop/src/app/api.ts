@@ -160,6 +160,9 @@ export interface ServiceSnapshotsList {
 export interface ServiceDatabases {
   /** `unfinished`: a copy of Kiln's that was cut off; the next one of its name replaces it. */
   databases: { name: string; bytes: number; used_by: string[]; unfinished?: boolean; /** Redis (ADR 0113): how many keys; it doesn't say how much they take. */ keys?: number }[];
+  /** Loads that were cut off (ADR 0116), oldest first for each database; `database` null: of the whole server. Only `before` the
+   * first was it surely whole. */
+  left?: { database: string | null; attempts: { what: string; before: string | null; began: string }[] }[];
 }
 /** `migrate.scan` (ADR 0097 §1): the database servers other tools have on this PC. */
 export interface MigrateScan {

@@ -117,6 +117,7 @@ const COMMANDS: &[(&[&str], bool)] = &[
     (&["db", "rollback"], true),
     // Kiln's own snapshots (ADR 0086): keep one past the limit, and the settings.
     (&["db", "keep"], false),
+    (&["db", "accept"], false),
     // Whole config files (ADR 0089): the changed lines shown first.
     (&["config", "save"], true),
     (&["config", "restore"], true),

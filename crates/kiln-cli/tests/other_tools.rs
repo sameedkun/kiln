@@ -87,3 +87,88 @@ fn a_postgres_of_another_tool_is_found_attached_with_its_own_programs_and_copied
     let (ok, out) = kiln(&["migrate", "databases", "theirs", "ours", "--yes"]);
     assert!(!ok && out.contains("won't replace"), "{out}");
 }
+
+/// A dump of a whole server, loaded into an empty one and into the one it is of (I-197).
+#[test]
+#[ignore = "needs PostgreSQL: see the top of this file"]
+fn a_dump_of_a_whole_postgres_loads_into_another_and_replaces_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let kiln = |args: &[&str]| {
+        let out = Command::new(env!("CARGO_BIN_EXE_kiln"))
+            .args(args)
+            .env("APPDATA", root.path().join("Roaming"))
+            .env("LOCALAPPDATA", root.path().join("Local"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&out.stderr));
+        (out.status.success(), text)
+    };
+    let programs = programs("KILN_TEST_POSTGRES_SOURCE");
+    let [full, empty] = ["full", "empty"].map(|name| {
+        let data = root.path().join(name).join("data");
+        let server = Postgres::serve(&programs, &data, &["--encoding=UTF8", "--locale=C"]);
+        let port = server.port.to_string();
+        let (ok, out) = kiln(&[
+            "service", "attach", "postgres", "--port", &port, "--name", name,
+        ]);
+        assert!(ok, "{out}");
+        server
+    });
+    full.sql(
+        "postgres",
+        "CREATE ROLE app LOGIN; CREATE DATABASE shop OWNER app; CREATE DATABASE \"my-blog\";",
+    );
+    full.sql(
+        "shop",
+        "CREATE TABLE t (v TEXT); INSERT INTO t VALUES ('kept'), ('CREATE ROLE postgres;');",
+    );
+    full.sql("postgres", "ALTER ROLE postgres PASSWORD 'theirs'");
+    let file = root.path().join("all.sql");
+    let file = file.to_str().unwrap();
+    let (ok, out) = kiln(&["db", "dump", "full", "--output", file]);
+    assert!(ok, "{out}");
+
+    // One of its roles is there already, and stays as it is.
+    empty.sql(
+        "postgres",
+        "CREATE ROLE app NOLOGIN; ALTER ROLE postgres PASSWORD 'ours'",
+    );
+    let logins = "SELECT rolname, rolcanlogin, rolpassword FROM pg_authid WHERE rolname IN ('app', 'postgres')";
+    let ours = empty.sql("postgres", logins);
+    let (ok, out) = kiln(&["db", "restore", "empty", file, "--yes"]);
+    assert!(ok, "{out}");
+    assert_eq!(empty.sql("postgres", logins), ours);
+    assert!(out.contains("keep their password"), "{out}");
+    let rows = "SELECT v FROM t ORDER BY v";
+    assert_eq!(empty.sql("shop", rows), full.sql("shop", rows));
+    assert_eq!(
+        empty.sql(
+            "postgres",
+            "SELECT COUNT(*) FROM pg_database WHERE datname = 'my-blog'"
+        ),
+        "1"
+    );
+
+    // A snapshot of one database, gone back to: the dump of this server's tool is known to be whole.
+    let (ok, out) = kiln(&["db", "snapshot", "empty", "shop"]);
+    assert!(ok, "{out}");
+    let (_, list) = kiln(&["db", "snapshots", "empty"]);
+    let taken = list
+        .split_whitespace()
+        .find(|w| w.starts_with("shop--"))
+        .unwrap();
+    empty.sql("shop", "DELETE FROM t");
+    let (ok, out) = kiln(&["--json", "--confirmed", "db", "rollback", "empty", taken]);
+    assert!(ok, "{out}");
+    assert_eq!(empty.sql("shop", rows), full.sql("shop", rows));
+
+    // It would stop half-way: said before anything is loaded.
+    full.sql("shop", "INSERT INTO t VALUES ('newer')");
+    let (ok, out) = kiln(&["db", "restore", "full", file, "--yes"]);
+    assert!(!ok && out.contains("my-blog, shop already"), "{out}");
+    assert_eq!(full.sql("shop", "SELECT COUNT(*) FROM t"), "3");
+    let (_, out) = kiln(&["db", "list", "full"]);
+    assert!(!out.contains("never finished"), "{out}");
+}

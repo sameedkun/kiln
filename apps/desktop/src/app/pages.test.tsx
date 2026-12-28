@@ -391,6 +391,40 @@ describe("a service's page (ADR 0068)", () => {
     expect(screen.getByText("DB_CONNECTION")).toBeTruthy();
   });
 
+  it("says which database was left half loaded, and puts it back (ADR 0116)", async () => {
+    const before = "shop--20261226-115900--before-rollback.sql";
+    const mysql = { name: "mysql-8.4", kind: "mysql", version: "8.4.13", ports: { mysql: 3306 }, main_port: 3306, used_by: [], web: null, databases: true, enabled: true, running: true, project: null, env: [] };
+    answers["services.list"] = () => ({ supervisor_running: true, instances: [mysql] });
+    answers["sites.list"] = () => ({ parked: [], sites: [], proxies: [], skipped: [], warnings: [] });
+    const attempt = (before: string | null) => ({ what: "a rollback to x.sql", before, began: "20261226-120000" });
+    answers["services.databases"] = () => ({
+      databases: ["shop", "blog"].map((name) => ({ name, bytes: 1, used_by: [] })),
+      left: [
+        { database: "shop", attempts: [attempt(before), attempt("shop--20261226-130000--before-rollback.sql")] },
+        { database: "news", attempts: [attempt(null)] },
+        { database: null, attempts: [attempt(null)] },
+      ],
+    });
+    answers["jobs.start"] = () => ({ job: 1 });
+    answers["jobs.get"] = () => ({ running: false, finished: { job: 1, ok: true, exit: 0, needs_confirmation: false, last: { type: "result" } }, events: [] });
+    shell(<ServicePage name="mysql-8.4" go={() => {}} />);
+    await userEvent.click(await screen.findByRole("tab", { name: "Databases" }));
+    expect(await screen.findByText("shop may be only partly there")).toBeTruthy();
+    expect(screen.getByText("news may be only partly there")).toBeTruthy();
+    expect(screen.getByText("Databases on mysql-8.4 may be only partly there")).toBeTruthy();
+    expect(screen.getByText(/It may lack a part too/)).toBeTruthy();
+    expect(screen.queryByText("blog may be only partly there")).toBeNull();
+
+    await userEvent.click(screen.getByRole("button", { name: "Put it back…" }));
+    expect(asked.find((a) => a.key === "jobs.start")).toBeUndefined();
+    await userEvent.click(await screen.findByRole("button", { name: "Put it back" }));
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["db", "rollback", "mysql-8.4", before], mode: "apply" }));
+
+    asked.length = 0;
+    await userEvent.click(screen.getAllByRole("button", { name: "It's right as it is" })[1]);
+    await vi.waitFor(() => expect(asked.find((a) => a.key === "jobs.start")?.args).toMatchObject({ args: ["db", "accept", "mysql-8.4", "news"] }));
+  });
+
   it("offers nothing for an attached server that Kiln can't do (ADR 0091)", async () => {
     const theirs = { name: "mysql-3390", kind: "mysql", version: "external", ports: { mysql: 3390 }, main_port: 3390, used_by: [], web: null, databases: true, enabled: true, running: true, external: true, project: null, env: [] };
     answers["services.list"] = () => ({ supervisor_running: true, instances: [theirs] });

@@ -84,6 +84,8 @@ fn say_databases(
                 // A copy that never finished: the next one of its name replaces it (ADR 0097).
                 "unfinished": unfinished(db),
             })).collect::<Vec<_>>(),
+            // Loads that were cut off, also of a database that isn't there now (ADR 0116).
+            "left": crate::loading::left_on(name).iter().map(crate::loading::Left::json).collect::<Vec<_>>(),
         }));
         return;
     }
@@ -97,6 +99,9 @@ fn say_databases(
             crate::uninstall::mb(*bytes),
             sites.unwrap_or_default()
         );
+    }
+    for left in crate::loading::left_on(name) {
+        say!("{}. {}.", left.says(), left.way_out());
     }
 }
 
@@ -190,6 +195,7 @@ pub fn drop(name: &str, database: &str) -> Result<(), String> {
         .drop_database(&dirs, &record.ports, database)
         .ok_or_else(|| format!("{} has no databases", provider.display_name()))?
         .map_err(|e| format!("cannot delete {database}: {e}"))?;
+    crate::loading::forget(name, Some(database));
     crate::migrate::forget(name, database);
     crate::worktree_db::forget(name, Some(database))?;
     say!("Deleted the database {database} on {name}.");
@@ -475,7 +481,44 @@ pub(crate) fn as_before(rounds: Option<&Rounds>) -> &'static str {
 /// `kiln db dump <instance> [database] [--output <file>]`.
 pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Result<(), String> {
     check_name(database)?;
+    running(name)?;
+    let output = match output {
+        Some(path) => path,
+        None => default_output(name, database)?,
+    };
+    // Said before a wait, and before minutes of dumping.
+    if output.exists() {
+        return Err(format!(
+            "cannot write {}: it is there already",
+            output.display()
+        ));
+    }
+    let turn = crate::loading::to_read(name, database)?;
+    dump_in(&turn, name, database, output, None).map(|_| ())
+}
+
+/// [`dump`], in a turn the caller has. Where `output` is taken by the time it is written, `next` gives another
+/// name, if there may be one; the answer is the name it has. The file has
+/// its name once it is whole and on the disk: half a dump that a snapshot's name stood on would be
+/// loaded one day, and a database is dropped on the strength of it.
+pub(crate) fn dump_in(
+    _turn: &crate::loading::Turn,
+    name: &str,
+    database: Option<&str>,
+    mut output: PathBuf,
+    next: Option<&dyn Fn() -> PathBuf>,
+) -> Result<PathBuf, String> {
     let (record, provider, dirs) = running(name)?;
+    for left in crate::loading::left_on(name).iter().filter(|l| {
+        let of = l.database.as_deref();
+        database.is_none()
+            || of.is_none()
+            || of
+                .zip(database)
+                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+    }) {
+        crate::out::warning(&format!("{}. {}.", left.says(), left.way_out()));
+    }
     let launch = provider
         .dump(&dirs, &record.ports, database)
         .ok_or_else(|| {
@@ -485,15 +528,37 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
                 dirs.data.display()
             )
         })?;
-    let output = match output {
-        Some(path) => path,
-        None => default_output(name, database)?,
-    };
-    // Never over an existing file: it may be an earlier dump.
-    let file =
-        File::create_new(&output).map_err(|e| format!("cannot write {}: {e}", output.display()))?;
-    let warned = run(&launch, None, Stdio::from(file)).inspect_err(|_| {
-        let _ = std::fs::remove_file(&output);
+    let shown = output.display().to_string();
+    let cannot = |e: std::io::Error| format!("cannot write {shown}: {e}");
+    let mut part = output.clone().into_os_string();
+    part.push(format!(".{}.part", std::process::id()));
+    let part = PathBuf::from(part);
+    let file = File::create_new(&part).map_err(cannot)?;
+    // Kept, not opened again after: a virus scanner can be in it by then.
+    let ours = file.try_clone().map_err(cannot)?;
+    let written = run(&launch, None, Stdio::from(file)).and_then(|warned| {
+        let on_the_disk = || match ours.sync_all() {
+            // Not every place can say so, and nothing is dropped on the strength of a dump that is
+            // the user's own.
+            Err(e) if next.is_some() => Err(cannot(e)),
+            _ => Ok(()),
+        };
+        on_the_disk()?;
+        // Never over an existing file: it may be an earlier dump.
+        while !named(&part, &output).map_err(cannot)? {
+            let Some(next) = next else {
+                return Err(cannot(std::io::ErrorKind::AlreadyExists.into()));
+            };
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            output = next();
+        }
+        // Its name as well.
+        on_the_disk()?;
+        Ok(warned)
+    });
+    std::mem::drop(ours);
+    let warned = written.inspect_err(|_| {
+        let _ = std::fs::remove_file(&part);
     })?;
     let size = std::fs::metadata(&output).map_or(0, |m| m.len());
     say!(
@@ -521,12 +586,17 @@ pub fn dump(name: &str, database: Option<&str>, output: Option<PathBuf>) -> Resu
         output.display(),
         database.map(|d| format!(" {d}")).unwrap_or_default()
     );
-    Ok(())
+    Ok(output)
 }
 
 /// A database replaced by `file` (a snapshot rolled back, ADR 0079): dropped, made empty,
 /// then loaded. The caller has asked.
-pub(crate) fn replace(name: &str, database: &str, file: &Path) -> Result<(), String> {
+pub(crate) fn replace(
+    _filling: &crate::loading::Filling,
+    name: &str,
+    database: &str,
+    file: &Path,
+) -> Result<(), String> {
     strict_name(database)?;
     let (record, provider, dirs) = running(name)?;
     // Readable before anything is dropped.
@@ -590,6 +660,18 @@ fn in_the_way(name: &str, database: Option<&str>) -> Result<Vec<String>, String>
         .collect())
 }
 
+/// Whether the server has `database`, or can't say.
+pub(crate) fn has(name: &str, database: &str) -> bool {
+    let listed = running(name)
+        .ok()
+        .and_then(|(record, provider, dirs)| provider.list_databases(&dirs, &record.ports)?.ok());
+    let exact = crate::loading::exact(name);
+    listed.is_none_or(|all| {
+        all.iter()
+            .any(|(db, _)| db == database || !exact && db.eq_ignore_ascii_case(database))
+    })
+}
+
 /// `kiln db restore <instance> <file> [database] [--yes]`: into `database` (made if missing),
 /// or into the server for a dump of every database.
 ///
@@ -599,6 +681,9 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
     check_name(database)?;
     // Readable before anything is asked.
     File::open(file).map_err(|e| format!("cannot read {}: {e}", file.display()))?;
+    if database.is_none() {
+        crate::whole_postgres::refuse_existing(name, file)?;
+    }
     let over = in_the_way(name, database)?;
     // A preview event, not only words: without one the app takes it that nothing changes.
     if crate::out::json() {
@@ -641,25 +726,92 @@ pub fn restore(name: &str, file: &Path, database: Option<&str>, yes: bool) -> Re
             return Ok(());
         }
     }
-    let (Some(db), false) = (database, over.is_empty()) else {
-        return load(name, file, database);
+    let what = format!("the loading of {}", file.display());
+    let Some(db) = database else {
+        let filling = crate::loading::begin(name, None, &what, None)?;
+        // What a dump that didn't load has changed on the server, nobody can tell.
+        load(name, file, None)?;
+        filling.done();
+        return Ok(());
     };
+    if over.is_empty() {
+        let new = !has(name, db);
+        let filling = crate::loading::begin(name, Some(db), &what, None)?;
+        let loaded = load(name, file, database);
+        match &loaded {
+            Ok(()) if new => filling.replaced()?,
+            Ok(()) => over_a_part(filling, db),
+            // What is there now is a part, unless nothing was made.
+            Err(_) if has(name, db) => {}
+            Err(_) => {
+                filling.put_back();
+            }
+        }
+        return loaded;
+    }
     let before = crate::snapshot::before_restore(name, db).map_err(|e| {
         format!("couldn't keep a snapshot of {db} first, so nothing was loaded: {e}")
     })?;
     say!("Kept a snapshot of {db} first: {}.", before.display());
-    load(name, file, database).map_err(|e| match replace(name, db, &before) {
-        Ok(()) => format!(
-            "{} couldn't be loaded, so {db} {}: {e}",
-            file.display(),
-            as_before(rounded.as_ref())
-        ),
+    let filling = crate::loading::begin(name, Some(db), &what, Some(&before))?;
+    let Err(e) = load(name, file, database) else {
+        over_a_part(filling, db);
+        return Ok(());
+    };
+    Err(match replace(&filling, name, db, &before) {
+        Ok(()) => {
+            filling.put_back();
+            format!(
+                "{} couldn't be loaded, so {db} {}: {e}",
+                file.display(),
+                as_before(rounded.as_ref())
+            )
+        }
         Err(again) => format!(
             "{} couldn't be loaded, and {db} couldn't be put back either; what it held is in {}: {e}\n{again}",
             file.display(),
             before.display()
         ),
     })
+}
+
+/// A file was loaded over a database: it replaces the tables it has. If the database was only a part
+/// before, others may still be missing.
+fn over_a_part(filling: crate::loading::Filling, database: &str) {
+    if filling.put_back() {
+        crate::out::warning(&format!(
+            "{database} may still lack tables this file doesn't have, as an earlier load of it was cut off: `kiln db list` says what to do."
+        ));
+    }
+}
+
+/// `part` gets the name `to`, if nothing has it.
+fn named(part: &Path, to: &Path) -> std::io::Result<bool> {
+    // Another name for the same file is made only where there is none, whoever comes in between.
+    match std::fs::hard_link(part, to) {
+        Ok(()) => {
+            let _ = std::fs::remove_file(part);
+            Ok(true)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+        // Not every file system has them, such as a USB stick's.
+        Err(_) if to.try_exists()? => Ok(false),
+        Err(_) => kiln_sys::rename_replace(part, to).map(|()| true),
+    }
+}
+
+/// Whether the dump in `file` ends as the dump tools end one that is whole.
+pub(crate) fn ends_well(file: &Path) -> std::io::Result<bool> {
+    use std::io::{Seek, SeekFrom};
+    let mut dump = File::open(file)?;
+    let end = dump.metadata()?.len();
+    dump.seek(SeekFrom::Start(end.saturating_sub(4096)))?;
+    let mut tail = Vec::new();
+    dump.read_to_end(&mut tail)?;
+    Ok(tail.split(|b| *b == b'\n').any(|line| {
+        line.starts_with(b"-- Dump completed")
+            || line.starts_with(b"-- PostgreSQL database dump complete")
+    }))
 }
 
 /// Loads `file`, over what is there: the caller has asked and kept what was there.
@@ -673,6 +825,12 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
         Box::new(kiln_migrate::rewrite::Portable::renamed(BufReader::new(
             input,
         )))
+    } else if database.is_none() {
+        let roles = crate::whole_postgres::roles(&dirs, &record.ports)?;
+        say!(
+            "Users that {name} already has keep their password and rights, whatever the file says."
+        );
+        Box::new(crate::whole_postgres::WithoutRoles::new(input, roles))
     } else {
         Box::new(input)
     };

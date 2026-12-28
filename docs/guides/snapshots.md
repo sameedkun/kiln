@@ -52,6 +52,19 @@ kiln db snapshot-settings --daily on --keep 20
 
 Kiln doesn't take snapshots by itself of a [server it doesn't run](services.md#a-server-you-already-have).
 
+## If a rollback was cut off
+
+Going back to a snapshot, or loading a dump, empties the database and fills it again. If the PC goes off in the middle,
+only a part of it is there. Kiln then says so on the service's page, in `kiln db list` and in `kiln doctor`, and has kept a
+snapshot of what the database held before:
+
+- **Put it back…** on the service's **Databases** goes back to that one. In a terminal, `kiln db list mysql-9.7` shows the
+  command.
+- **It's right as it is** keeps that snapshot and ends the message. In a terminal: `kiln db accept mysql-9.7 shop`.
+
+Updating Kiln, `kiln shutdown` and stopping the service wait for a rollback or a load to finish. So does a snapshot or a dump
+of it.
+
 ## Write a dump
 
 ```powershell
@@ -70,7 +83,9 @@ kiln db restore mysql-9.7 shop.sql shop
 The database is made if it isn't there. If it is, Kiln asks, and keeps a snapshot first. If the file
 doesn't load, the database is put back.
 
-Loading a dump of a whole server, without naming a database, asks first but takes **no** snapshots.
+Loading a dump of a whole server, without naming a database, asks first but takes **no** snapshots. A PostgreSQL one
+replaces no database: Kiln refuses it while the server has one of the databases in it. Users the server has keep their
+password and rights.
 
 ## Other services
 

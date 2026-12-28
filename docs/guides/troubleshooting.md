@@ -47,6 +47,7 @@ It looks at the project's `.env`, packages, database and PHP extensions, and ask
 |---|---|
 | It won't start | Its page has its log. Often another program has its port, and the message names it |
 | The site can't log in to the database | Open the site's **Check** tab. The port in `.env` may be another server's |
+| "FUNCTION shop.MD5 does not exist", or `SHA1` | MySQL 9.7 has them only when asked for. Once for each server, in `kiln db mysql-9.7`: `INSTALL COMPONENT 'file://component_classic_hashing';`. Production on 8.4? Use `mysql-8.4` here too |
 | "Class Redis not found" | Turn on `redis` for that PHP version: `kiln php ext add redis --php 8.4` |
 
 ## Undo a change

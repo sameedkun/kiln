@@ -234,7 +234,7 @@ function ServiceDatabasesTab({
   onDump: (db: string) => void;
 }) {
   const list = useRead<ServiceDatabases>(running ? "services.databases" : null, { name: i.name });
-  const { run } = useChanges();
+  const { ask, run } = useChanges();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
   const valid = name ? databaseName(name) : null;
@@ -267,6 +267,42 @@ function ServiceDatabasesTab({
           }
         />
       </form>
+      {list.data?.left?.map(({ database: db, attempts }) => {
+        const [good, ...later] = attempts.map((a) => a.before);
+        const taken = (file: string) => stampTime(file.slice((db ?? "").length + 2)) ?? file;
+        const maybe = later.filter((file) => file !== null).at(-1);
+        return (
+          <Notice
+            key={db ?? ""}
+            tone="attention"
+            title={`${db ?? `Databases on ${i.name}`} may be only partly there`}
+            actions={
+              <>
+                <Button onClick={() => run(["db", "accept", i.name, ...(db ? [db] : [])], `${db ?? i.name} is taken for whole.`)}>It's right as it is</Button>
+                {db && good && (
+                  <Button
+                    variant="ink"
+                    onClick={() =>
+                      ask(
+                        `Put ${db} back?`,
+                        `Everything in ${db} on ${i.name} is replaced by the snapshot from ${taken(good)}. What was changed since then is lost from it. Kiln keeps a snapshot of it as it is now first.`,
+                        "Put it back",
+                        ["db", "rollback", i.name, good],
+                        `${db} is back as of ${taken(good)}.`,
+                      )
+                    }
+                  >
+                    Put it back…
+                  </Button>
+                )}
+              </>
+            }
+          >
+            Loading it was cut off. {good ? `Kiln has a snapshot from ${taken(good)}, just before that.` : db ? "Delete it, then load it again." : "Load it again."}
+            {maybe && ` A later one, from ${taken(maybe)}, is under Snapshots. It may lack a part too.`}
+          </Notice>
+        );
+      })}
       <Section
         title="Databases"
         meta={list.data ? `${list.data.databases.length} · ${size(total)}` : undefined}

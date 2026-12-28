@@ -2356,6 +2356,9 @@ Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
     $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
     Run-Built 'databases'
 }
+Check 'tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs' {
+    Run-Built 'database_changes'
+}
 Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers' {
     $env:KILN_TEST_REDIS = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.10.*").FullName
     $env:KILN_TEST_REDIS_SOURCE = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.8.*").FullName
@@ -2395,6 +2398,24 @@ Check 'PostgreSQL: pg_dump kiln_ci, restored as kiln_copy' {
 Check 'kiln db dump postgres-18: every database (pg_dumpall)' {
     Kiln db dump postgres-18 --output "$dumps\postgres-all.sql" | Out-Null
     Expect 'kiln_copy' (Get-Content "$dumps\postgres-all.sql" -Raw)
+}
+Check 'PostgreSQL: a snapshot, and back to it' {
+    Kiln db snapshot postgres-18 kiln_copy | Out-Null
+    $taken = (Kiln db snapshots postgres-18) -split '\s+' | Where-Object { $_ -like 'kiln_copy--*' } | Select-Object -First 1
+    Client 'postgres-18' 'kiln_copy' 'DROP TABLE t;' | Out-Null
+    Expect 'is back as of' (Kiln --json --confirmed db rollback postgres-18 $taken)
+    Expect 'kept' (Client 'postgres-18' 'kiln_copy' 'SELECT v FROM t;')
+}
+Check 'that dump loads into an empty PostgreSQL, and is refused where its databases are (I-197)' {
+    Kiln service add postgres --version 18 --name postgres-empty | Out-Null
+    Kiln db restore postgres-empty "$dumps\postgres-all.sql" --yes | Out-Null
+    Expect 'kept' (Client 'postgres-empty' 'kiln_ci' 'SELECT v FROM t;')
+    Kiln service remove postgres-empty --delete-data | Out-Null
+    $out = & $Kiln db restore postgres-18 "$dumps\postgres-all.sql" --yes 2>&1 | Out-String
+    $code = $LASTEXITCODE
+    $global:LASTEXITCODE = 0
+    # PowerShell breaks a program's errors into lines, also inside a word.
+    if ($code -eq 0 -or ($out -replace '\s') -notmatch 'replacesnodatabase') { throw "it wasn't refused:`n$out" }
 }
 Say '== A service''s databases (ADR 0068)'
 Check 'kiln db create, list and drop: made, listed with its size, kept when the drop is declined, then gone' {
