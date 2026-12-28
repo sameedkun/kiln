@@ -827,6 +827,9 @@ fn load(name: &str, file: &Path, database: Option<&str>) -> Result<(), String> {
         )))
     } else if database.is_none() {
         let roles = crate::whole_postgres::roles(&dirs, &record.ports)?;
+        say!(
+            "Users that {name} already has keep their password and rights, whatever the file says."
+        );
         Box::new(crate::whole_postgres::WithoutRoles::new(input, roles))
     } else {
         Box::new(input)

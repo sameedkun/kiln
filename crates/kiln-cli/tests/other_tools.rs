@@ -140,6 +140,7 @@ fn a_dump_of_a_whole_postgres_loads_into_another_and_replaces_nothing() {
     let (ok, out) = kiln(&["db", "restore", "empty", file, "--yes"]);
     assert!(ok, "{out}");
     assert_eq!(empty.sql("postgres", logins), ours);
+    assert!(out.contains("keep their password"), "{out}");
     let rows = "SELECT v FROM t ORDER BY v";
     assert_eq!(empty.sql("shop", rows), full.sql("shop", rows));
     assert_eq!(
