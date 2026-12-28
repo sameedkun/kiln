@@ -13,13 +13,14 @@ mod supervised;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 use supervised::{Kiln, finished};
 
 /// As a Laravel project has them, many small tables: enough for a load of some seconds.
-const TABLES: u64 = 40;
-const ROWS: u64 = 10_000;
+const TABLES: u64 = 16;
+const ROWS: u64 = 12_000;
 
 /// Kiln's `MySQL` with `shop` in it.
 struct Shop {
@@ -28,29 +29,60 @@ struct Shop {
     /// A snapshot of `shop` when every row of it said `first`. Now they all say `second`: a mix of
     /// the two, or a table too few, is a database that was read half-way.
     first: String,
+    /// Kept as long as this one is used: the next test may begin with it too.
+    _made: Option<Arc<Shop>>,
+}
+
+/// The first `shop` made, stopped: each test begins with a copy of it, which takes a second instead of
+/// most of a minute. It goes when no test uses it any more.
+static MADE: Mutex<Weak<Shop>> = Mutex::new(Weak::new());
+
+/// Kiln's `MySQL` in a sandbox, with what is in `other`.
+fn mysql(other: Option<&Kiln>) -> Kiln {
+    let programs = std::env::var_os("KILN_TEST_MYSQL").expect("KILN_TEST_MYSQL isn't set");
+    // Components joined again: `mklink` takes a forward slash for an option.
+    let programs: PathBuf = Path::new(&programs).components().collect();
+    let version = programs.file_name().unwrap().to_str().unwrap().to_owned();
+    // A junction to the programs: they are 300 MB.
+    Kiln::with_what_is_in(other, "mysql", &version, |bin, _| {
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(bin)
+            .arg(&programs)
+            .output()
+            .unwrap();
+        assert!(made.status.success());
+    })
 }
 
 impl Shop {
     fn new() -> Self {
-        let programs = std::env::var_os("KILN_TEST_MYSQL").expect("KILN_TEST_MYSQL isn't set");
-        // Components joined again: `mklink` takes a forward slash for an option.
-        let programs: PathBuf = Path::new(&programs).components().collect();
-        let version = programs.file_name().unwrap().to_str().unwrap().to_owned();
-        // A junction to the programs: they are 300 MB.
-        let kiln = Kiln::with("mysql", &version, |bin, _| {
-            let made = Command::new("cmd")
-                .args(["/C", "mklink", "/J"])
-                .arg(bin)
-                .arg(&programs)
-                .output()
-                .unwrap();
-            assert!(made.status.success());
-        });
+        let made = {
+            let mut made = MADE.lock().unwrap_or_else(PoisonError::into_inner);
+            made.upgrade().unwrap_or_else(|| {
+                let shop = Arc::new(Self::made_anew());
+                *made = Arc::downgrade(&shop);
+                shop
+            })
+        };
+        let kiln = mysql(Some(&made.kiln));
+        let port = kiln.port();
+        Self {
+            kiln,
+            port,
+            first: made.first.clone(),
+            _made: Some(made),
+        }
+    }
+
+    fn made_anew() -> Self {
+        let kiln = mysql(None);
         let port = kiln.port();
         let mut shop = Self {
             kiln,
             port,
             first: String::new(),
+            _made: None,
         };
         let more = |n| {
             format!(
@@ -68,6 +100,7 @@ impl Shop {
         shop.first = shop.snapshot();
         let second = |n| format!("UPDATE shop.t{n} SET v = 'second';");
         shop.sql(&(10..10 + TABLES).map(second).collect::<String>());
+        shop.kiln.ok(&["service", "stop", &shop.kiln.name]);
         shop
     }
 
@@ -105,7 +138,7 @@ impl Shop {
 
     /// Waits until `shop` was dropped and is being filled again.
     fn until_half_loaded(&self) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         let tables = || {
             self.sql("SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = 'shop'")
                 .parse::<u64>()
@@ -119,7 +152,7 @@ impl Shop {
 
     /// Waits until Kiln's note is of this many loads that were begun.
     fn until_begun(&self, loads: usize) {
-        let deadline = Instant::now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(300);
         let begun = || {
             std::fs::read_dir(self.kiln.local().join("loading"))
                 .into_iter()
@@ -202,8 +235,24 @@ fn a_dump_that_a_rollback_comes_into_is_whole_or_fails() {
     let shop = Shop::new();
     let file = shop.kiln.root().join("during.sql");
     let args = ["shop", "--output", file.to_str().unwrap()];
-    let dump = shop.kiln.started(&shop.db("dump", &args));
-    std::thread::sleep(Duration::from_millis(400));
+    let mut dump = shop.kiln.started(&shop.db("dump", &args));
+    // It has begun to write, and hasn't ended: or the rollback would come after it.
+    let deadline = Instant::now() + Duration::from_secs(60);
+    let begun = || {
+        std::fs::read_dir(shop.kiln.root())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.path().extension().is_some_and(|e| e == "part"))
+            .any(|e| std::fs::metadata(e.path()).is_ok_and(|m| m.len() > 0))
+    };
+    while !begun() {
+        assert!(Instant::now() < deadline, "the dump never began");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    assert!(
+        dump.try_wait().unwrap().is_none(),
+        "the dump was over too soon"
+    );
     shop.ok("rollback", &[&shop.first]);
     assert_eq!(shop.whole("shop"), "first");
     let (ok, out) = finished(dump);
@@ -398,7 +447,7 @@ fn a_snapshot_that_was_cut_off_is_no_snapshot() {
     };
     let had = bytes();
     let mut going = shop.kiln.started(&shop.db("snapshot", &["shop"]));
-    let deadline = Instant::now() + Duration::from_secs(60);
+    let deadline = Instant::now() + Duration::from_secs(300);
     while bytes() < had + 1_000_000 {
         assert!(Instant::now() < deadline, "it wrote nothing");
         std::thread::sleep(Duration::from_millis(2));

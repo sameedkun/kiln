@@ -267,10 +267,19 @@ host these VMs.
   - After a host restart the VM's address changes. Find it by its MAC, and check that its
     host key matches the one in `known_hosts` before adding the new address.
 - **On CI (Windows, ADR 0039):** `.github/workflows/scenario.yml` runs
-  `tests/ci/windows-services.ps1 -Kiln <kiln.exe>` on `windows-latest` on every pull request
-  and push to `main` that touches what it exercises: services, ports, data and uninstall, with
-  the VM's snapshot before and after. Its log and snapshots are kept as the run's
-  `windows-scenario` artifact. There's no desktop and no Herd, so Herd coexistence and the
+  `tests/ci/windows-services.ps1 -Kiln <kiln.exe> -Group <sites | databases | daemon>` on `windows-latest` on every
+  pull request that touches what it exercises: services, ports, data and uninstall, with the VM's snapshot before and after.
+  - The three groups run at once, each on a machine of its own, and set up what they need. The programs and tests are
+    built once, before them. `sites` ends with `uninstall --keep-data`, `databases` with `--delete-data`.
+  - **A new check** goes into the section it belongs to, and its name into `tests/ci/windows-services.checks.txt`. The last job
+    fails unless every name there ran exactly once. For a new test in one of the Rust suites it runs, raise
+    the number behind its `Run-Built`.
+  - A pull request begins with the downloads that `main`'s last nightly run kept. The nightly run downloads everything anew.
+  - After a merge `main` only builds, to keep its cache warm, if the pull request's run tested exactly these files.
+    Otherwise it runs everything.
+  - By hand: `gh workflow run scenario.yml --ref <branch> -f downloads=kept`.
+  - Each group's log and snapshots are kept as `windows-scenario-<group>`.
+  There's no desktop and no Herd, so Herd coexistence and the
   certificate dialog are checked by hand before a release, on a developer machine that runs
   Herd.
 - **Merging:** changes go through a pull request. `main` requires CI's jobs and "scenario

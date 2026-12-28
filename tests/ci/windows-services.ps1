@@ -1,14 +1,20 @@
-# Kiln's services scenario on a GitHub Actions Windows runner (ADR 0039 §3, P3-13): snapshot,
+# Kiln's services scenario on GitHub Actions Windows runners (ADR 0039 §3, P3-13): snapshot,
 # services added and exercised, uninstall, snapshot again, compare. No desktop session and no
 # Herd here: those are checked by hand in the Windows VM before a release.
-#   windows-services.ps1 -Kiln <path to kiln.exe>
+#   windows-services.ps1 -Kiln <path to kiln.exe> -Group <sites | databases | daemon>
+# The groups run at once, each on a machine of its own, and each sets up what it needs: a section
+# is in one `if (Runs '<group>') { … }`. Every check runs in exactly one of them; the workflow compares
+# what ran with windows-services.checks.txt, where a new check has to be added.
 # Reuses the VM scenario's helpers (lib.ps1) and snapshot (snapshot.ps1). The runner's image
 # may run its own MySQL or PostgreSQL, so the checks read the port Kiln chose instead of
 # assuming the usual one: another service on it is a coexistence check for free.
 param(
     [Parameter(Mandatory)] [string] $Kiln,
-    # How the run ends: `kiln uninstall --keep-data` or `--delete-data`.
-    [ValidateSet('keep-data', 'delete-data')] [string] $Uninstall = 'keep-data'
+    # `sites` ends with `kiln uninstall --keep-data`, `databases` with `--delete-data`.
+    [Parameter(Mandatory)] [ValidateSet('sites', 'databases', 'daemon')] [string] $Group,
+    # Kiln's own downloads from an earlier run, checked again by Kiln before it uses one; and where to
+    # leave this run's.
+    [string] $Downloads
 )
 $ErrorActionPreference = 'Continue'
 $dir = Join-Path $env:RUNNER_TEMP 'kiln-ci'
@@ -23,6 +29,23 @@ $script:failed = $false
 # Everything Say writes goes to the job's output as well.
 $sayToFile = ${function:Say}
 function Say($text) { & $sayToFile $text; Write-Host $text }
+# (Another name than the parameter's: PowerShell takes `$group` for `$Group`.)
+function Runs($name) { $script:Group -eq $name }
+# And each check's name goes to a list.
+$checkAlone = ${function:Check}
+$ran = Join-Path $dir "checks-$Group.txt"
+function Check($desc, [scriptblock] $test) { [IO.File]::AppendAllText($ran, "$desc`n"); & $checkAlone $desc $test }
+# What a group needs from another one's sections. It isn't a check, and nothing can be said without it.
+function SetUp($what, [scriptblock] $make) {
+    $started = Get-Date
+    $global:LASTEXITCODE = 0
+    try {
+        & $make | Out-Null
+        Say "     set up: $what ($([int]((Get-Date) - $started).TotalSeconds) s)"
+    } catch {
+        Say "FAIL set-up of $what`: $_"; Say '== FAILED'; exit 1
+    }
+}
 
 & (Join-Path $vm 'snapshot.ps1') | Set-Content (Join-Path $dir 'before.txt') -Encoding utf8
 if (Select-String -Path (Join-Path $dir 'before.txt') -Pattern 'Kiln present' -Quiet) {
@@ -36,12 +59,193 @@ Get-NetTCPConnection -State Listen -ErrorAction SilentlyContinue |
 # The port an add printed: "running as <name>: <role> 127.0.0.1:<port>".
 function PortOf($out, $role) { [int][regex]::Match($out, "$role 127\.0\.0\.1:(\d+)").Groups[1].Value }
 
-Say '== Mailpit'
-$script:smtp = 0; $script:http = 0
-Check 'service add mailpit: downloaded, checked, running on loopback' {
+function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
+# The hosts file isn't touched in CI: curl resolves the sites' names to 127.0.0.1 itself.
+$jar = Join-Path $dir 'cookies.txt'
+function Page($url, [string[]] $more = @()) {
+    $uri = [Uri] $url
+    curl.exe -sS -L --max-time 60 -c $jar -b $jar --resolve "$($uri.Host):$($uri.Port):127.0.0.1" @more $url 2>&1 | Out-String
+}
+function Clean($page) {
+    if ($page -match '(Deprecated|Warning|Fatal error|Notice): ') { throw "PHP reported a problem:`n$($page.Substring([Math]::Max(0, $page.IndexOf($Matches[0]) - 200), 600))" }
+}
+# A client's commands go through files, not a pipe: Windows PowerShell puts a byte-order mark
+# in front of what it pipes to a program, and redis-cli reads it as part of the first command.
+function Client($instance, $database, $commands) {
+    $in = Join-Path $dir 'client-in.txt'; $out = Join-Path $dir 'client-out.txt'
+    [IO.File]::WriteAllText($in, $commands + "`n")
+    $arguments = @('db', $instance) + @($database | Where-Object { $null -ne $_ })
+    # -PassThru and WaitForExit, not -Wait: Windows PowerShell's -Wait throws "the process has
+    # exited" when the program ends before it is attached to (I-105).
+    $process = Start-Process $Kiln -ArgumentList $arguments -RedirectStandardInput $in `
+        -RedirectStandardOutput $out -NoNewWindow -PassThru
+    $process.WaitForExit()
+    [IO.File]::ReadAllText($out)
+}
+# Whether only 127.0.0.1 listens for the program `name`, on at least `count` ports.
+function OnlyLoopback($name, $count) {
+    $listening = Get-NetTCPConnection -State Listen | Where-Object {
+        (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName -eq $name
+    }
+    if (@($listening).Count -lt $count) { throw "$name listens on $(@($listening).Count) port(s)" }
+    $wide = $listening | Where-Object LocalAddress -ne '127.0.0.1'
+    if ($wide) { throw "listening beyond loopback: $(($wide | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ', ')" }
+}
+# Outside $dir, which is uploaded after the run: the app's vendor folder stays out of it.
+$projects = Join-Path $env:RUNNER_TEMP 'projects'
+New-Item -ItemType Directory -Force $projects | Out-Null
+$shop = Join-Path $projects 'shop'
+$envFile = Join-Path $shop '.env'
+function Php { $exe = Join-Path (Get-ChildItem "$env:LOCALAPPDATA\Kiln\php" -Directory | Select-Object -First 1).FullName 'php.exe'; & $exe @args 2>&1 | Out-String }
+function EnvHash { (Get-FileHash $envFile -Algorithm SHA256).Hash }
+# Laravel keeps its sessions in the database by default, so a page load reads and writes it.
+function ShopPage {
+    $page = Page (SiteBase 'shop')
+    Clean $page
+    if ($page -notmatch 'Laravel') { throw "no Laravel page:`n$($page.Substring(0, [Math]::Min(600, $page.Length)))" }
+}
+# A page of a site over HTTPS, checked against Kiln's root only; its body also when it is a 503.
+function SecurePage($url) {
+    $uri = [Uri] $url
+    curl.exe -sS --max-time 60 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" `
+        --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
+}
+# The process listening on a port, whoever started it.
+function ListenerOn($port) { (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess }
+function AppOf($site) { ((& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.sites | Where-Object { $_.host -eq $site }).app }
+# Text as a program's files have it: no byte order mark, which go.mod may not have.
+function PlainFile($path, $text) { [IO.File]::WriteAllText($path, $text.Replace("`r`n", "`n")) }
+# API version 2 (ADR 0053): the CLI's --json mode, reads through it, and changes as jobs.
+function JsonLines($lines) { @($lines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }) }
+function WaitJob($id) {
+    $deadline = (Get-Date).AddSeconds(180)
+    do {
+        Start-Sleep -Milliseconds 500
+        $job = (Kiln daemon call jobs.get ('{\"job\":' + $id + '}')) | ConvertFrom-Json
+    } until (-not $job.running -or (Get-Date) -gt $deadline)
+    if ($job.running) { throw "job $id still running after 180 s" }
+    $job
+}
+# A test of the real kiln, built with it, on servers of its own run with the programs named here.
+function Run-Built([string]$name, [int]$count, [string[]]$only = @()) {
+    $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter "$name-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
+    if (-not $test) { throw "$name was not built: cargo test --workspace --test $name --no-run" }
+    # Their servers go where the runner's own work is, which is its faster disk.
+    $was = $env:TEMP, $env:TMP
+    $env:TEMP = $env:TMP = (New-Item -ItemType Directory -Force (Join-Path $env:RUNNER_TEMP 'built')).FullName
+    # Kiln runs services without administrator rights, and there only administrators may write.
+    icacls $env:TEMP /grant "$($env:USERNAME):(OI)(CI)F" | Out-Null
+    # Written as it goes, and ended when it hangs: then the file says where.
+    $said = Join-Path $dir "built-$name.txt"
+    try {
+        $run = Start-Process $test.FullName -ArgumentList (@('--ignored') + $only) -RedirectStandardOutput $said `
+            -RedirectStandardError "$said.err" -NoNewWindow -PassThru
+        $null = $run.Handle   # or its exit code is gone with it
+        $ended = $run.WaitForExit(15 * 60 * 1000)
+        if (-not $ended) { taskkill /PID $run.Id /T /F 2>&1 | Out-Null; $global:LASTEXITCODE = 0 }
+    } finally { $env:TEMP, $env:TMP = $was }
+    $out = (Get-Content $said, "$said.err" -Raw -ErrorAction SilentlyContinue) -join "`n"
+    if (-not $ended) { throw "it was still running after 15 minutes:`n$out" }
+    # So many, no fewer: a test that was renamed or isn't ignored any more would be left out without a word.
+    if ($run.ExitCode -ne 0 -or $out -notmatch "result: ok\. $count passed; 0 failed") {
+        # Only a failure's last lines are shown, and a test's end doesn't say why.
+        $lines = $out -split "`r?`n"
+        $why = foreach ($n in 0..($lines.Count - 1)) { if ($lines[$n] -match 'panicked at') { $lines[$n..($n + 2)] } }
+        throw "$out`n$((@($why) | Select-Object -First 8) -join "`n")"
+    }
+}
+# Kiln's web server answers on port 80, or the next free one.
+function SiteBase($name) {
+    $port = (& $Kiln --json settings | Select-Object -Last 1 | ConvertFrom-Json).data.http.port
+    if (-not $port) { throw 'kiln settings gives no port for the web server' }
+    "http://$name.test:$port/"
+}
+# A site over HTTPS, wherever it leads, as a browser would.
+function SecureSite($name) {
+    $url = [regex]::Match((Kiln sites), "https://$([regex]::Escape($name))\.test[^\s]*").Value
+    if (-not $url) { return "no HTTPS address for $name.test" }
+    $uri = [Uri] $url
+    curl.exe -sS -L --max-time 60 -c $jar -b $jar --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" `
+        --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
+}
+
+# Made in one group's checks, and in the others' set-up.
+$script:smtp = 0; $script:http = 0; $script:redisPort = 0
+function Add-Mailpit {
     $out = Kiln service add mailpit
-    Expect 'running as mailpit-1' $out
     $script:smtp = PortOf $out 'smtp'; $script:http = PortOf $out 'http'
+    $out
+}
+function Send-Mail {
+    Send-MailMessage -SmtpServer 127.0.0.1 -Port $script:smtp -From app@example.test -To you@example.test `
+        -Subject 'from CI' -Body 'hello from kiln' -WarningAction SilentlyContinue -ErrorAction Stop
+}
+function Add-Redis {
+    $out = Kiln service add redis
+    $script:redisPort = PortOf $out 'redis'
+    $out
+}
+function Start-Web {
+    Kiln php install 8.5
+    Kiln web install | Out-Null
+    Kiln web start | Out-Null
+}
+function New-Shop { Kiln new shop --path $projects --db mysql-8.4 }
+function Get-Reverb {
+    Push-Location $shop
+    # -W: Laravel 13 locks guzzlehttp/psr7 3.x, and Reverb 1.12 still needs 2.x (ADR 0047).
+    try { $out = Php "$env:LOCALAPPDATA\Kiln\bin\composer.phar" require laravel/reverb -W --no-interaction }
+    finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) {
+        throw (($out -split "`n" | Where-Object { $_ -match 'Problem|^\s+- ' } | Select-Object -First 8) -join "`n")
+    }
+}
+function Add-Reverb {
+    # The app's own keys, as `php artisan install:broadcasting --reverb` writes them.
+    Add-Content $envFile "`nREVERB_APP_ID=kiln`nREVERB_APP_KEY=kiln-key`nREVERB_APP_SECRET=kiln-secret`n" -Encoding ascii
+    Kiln service add reverb --project $shop
+}
+
+$cache = Join-Path $env:LOCALAPPDATA 'Kiln\downloads'
+if ($Downloads -and (Test-Path $Downloads)) {
+    New-Item -ItemType Directory -Force $cache | Out-Null
+    Copy-Item (Join-Path $Downloads '*') $cache -Force
+    Say "     $(@(Get-ChildItem $cache -File).Count) downloads kept from an earlier run"
+}
+# Before Kiln's cache is emptied, by a check or by the uninstall.
+function Save-Downloads {
+    if (-not $Downloads -or -not (Test-Path $cache)) { return }
+    New-Item -ItemType Directory -Force $Downloads | Out-Null
+    Get-ChildItem $cache -File | Where-Object { $_.Extension -ne '.partial' } | Copy-Item -Destination $Downloads -Force
+}
+
+if (-not (Runs 'databases')) {
+    # The services first and the CA after them, as pages of services added later are HTTPS only.
+    SetUp 'mailpit-1 with a mail' { Add-Mailpit; Send-Mail; if ((MailTotal) -ne 1) { throw 'the mail was not caught' } }
+    SetUp 'mysql-8.4' { Kiln service add mysql --version 8.4 }
+    SetUp 'mariadb-11.8' { Kiln service add mariadb --version 11.8 }
+    SetUp 'postgres-18' { Kiln service add postgres }
+    SetUp 'redis-8.10' { Add-Redis }
+    SetUp 'PHP 8.5, the web server and the CA' { Start-Web; Kiln ca init }
+}
+if (Runs 'daemon') {
+    # One of each kind, for the checks that end them all and count who comes back; with Meilisearch below.
+    SetUp 'redis-8.8, a second one of a kind' { Kiln service add redis --version 8.8 }
+    SetUp 'rustfs-1' { Kiln service add rustfs }
+    SetUp 'mongodb-9' { Kiln service add mongodb }
+    SetUp 'a Laravel app on mysql-8.4, with Reverb' { New-Shop; ShopPage; Get-Reverb; Add-Reverb }
+    SetUp 'a second mail, and a second site asked' { Send-Mail; Page (SiteBase 'mailpit'); if ((MailTotal) -ne 2) { throw 'the mail was not caught' } }
+    # As a team's project has it: `kiln init` of a copy sets up what it lists.
+    SetUp 'its kiln.toml' { PlainFile (Join-Path $shop 'kiln.toml') "[services]`nmysql = `"8.4`"`nredis = `"8.10`"`n" }
+    # mailpit, mysql, mariadb, postgres, two of redis, rustfs, mongodb, reverb and meilisearch.
+    $inDaemon = 10
+}
+
+if (Runs 'databases') {
+Say '== Mailpit'
+Check 'service add mailpit: downloaded, checked, running on loopback' {
+    $out = Add-Mailpit
+    Expect 'running as mailpit-1' $out
     if (-not $script:smtp -or -not $script:http) { throw "no ports in:`n$out" }
     Expect "mailpit.test proxies to http://127.0.0.1:$($script:http)" $out   # its inbox as a site (ADR 0044)
 }
@@ -172,10 +376,8 @@ Check 'the page of a service of the user''s own (I-160): it takes no site''s nam
         $global:LASTEXITCODE = 0
     }
 }
-function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 Check 'a mail sent over SMTP is caught (Mailpit''s API counts 1)' {
-    Send-MailMessage -SmtpServer 127.0.0.1 -Port $script:smtp -From app@example.test -To you@example.test `
-        -Subject 'from CI' -Body 'hello from kiln' -WarningAction SilentlyContinue
+    Send-Mail
     if ((MailTotal) -ne 1) { throw "Mailpit has $(MailTotal) message(s)" }
 }
 Check 'service stop closes its ports; start brings it back with its mail' {
@@ -186,7 +388,9 @@ Check 'service stop closes its ports; start brings it back with its mail' {
     Kiln service start mailpit-1 | Out-Null
     if ((MailTotal) -ne 1) { throw 'the caught mail is gone after a restart' }
 }
+}
 
+if (Runs 'databases') {
 Say '== Ports next to other programs (ADR 0037)'
 Check 'a second instance moves off the first one''s ports and says whose they are' {
     # With --json, as the app runs it: the steps after the download show (P4C-01).
@@ -237,7 +441,9 @@ Check 'service start works once the other program is gone' {
     Kiln service start mailpit-1 | Out-Null
     if ((MailTotal) -ne 1) { throw 'Mailpit is not back with its mail' }
 }
+}
 
+if (Runs 'databases') {
 Say '== MySQL and MariaDB (ADR 0038)'
 function Sql($instance, $statement) { ($statement | & $Kiln db $instance 2>&1 | ForEach-Object { "$_" }) -join "`n" }
 $script:mysqlPort = 0
@@ -302,7 +508,9 @@ Check 'a stop shuts it down cleanly (its own log says so), and start brings it b
     Kiln service start mariadb-11.8 | Out-Null
     Expect 'kept' (Sql 'mariadb-11.8' 'SELECT v FROM kiln_ci.t;')
 }
+}
 
+if (Runs 'databases') {
 Say '== PostgreSQL (ADR 0040)'
 function Psql($instance, $database, $statement) {
     ($statement | & $Kiln db $instance $database 2>&1 | ForEach-Object { "$_" }) -join "`n"
@@ -346,12 +554,12 @@ Check 'a stop shuts PostgreSQL down cleanly (its log says so), and start brings 
     Kiln service start postgres-17 | Out-Null
     Expect 'kept' (Psql 'postgres-17' 'kiln_ci' 'SELECT v FROM t;')
 }
+}
 
+if (Runs 'databases') {
 Say '== phpMyAdmin and Adminer (ADR 0043)'
 Check 'php install 8.5 (with phpredis, ADR 0072), web install and web start (plain HTTP, for the tools)' {
-    Expect 'Added phpredis' (Kiln php install 8.5)
-    Kiln web install | Out-Null
-    $script:web = Kiln web start
+    Expect 'Added phpredis' (Start-Web)
 }
 $script:pma = ''; $script:adminer = ''
 Check 'tool add phpmyadmin: from phpmyadmin.net, served as pma.test' {
@@ -371,15 +579,6 @@ Check 'both are listed as tools, not projects, so the app shows them with the pr
         $site = $sites | Where-Object { $_.host -eq $pair[0] }
         if ($site.tool.name -ne $pair[1]) { throw "$($pair[0]): $($site | ConvertTo-Json -Depth 4)" }
     }
-}
-# The hosts file isn't touched in CI: curl resolves the sites' names to 127.0.0.1 itself.
-$jar = Join-Path $dir 'cookies.txt'
-function Page($url, [string[]] $more = @()) {
-    $uri = [Uri] $url
-    curl.exe -sS -L --max-time 60 -c $jar -b $jar --resolve "$($uri.Host):$($uri.Port):127.0.0.1" @more $url 2>&1 | Out-String
-}
-function Clean($page) {
-    if ($page -match '(Deprecated|Warning|Fatal error|Notice): ') { throw "PHP reported a problem:`n$($page.Substring([Math]::Max(0, $page.IndexOf($Matches[0]) - 200), 600))" }
 }
 Check 'phpMyAdmin opens logged in, with Kiln''s MySQL and MariaDB instances, on PHP 8.5' {
     $page = Page $script:pma
@@ -407,8 +606,6 @@ Check 'Adminer lists Kiln''s instances and logs in to PostgreSQL without a passw
         throw "no kiln_ci; heading: $heading; error: $error"
     }
 }
-# Kiln's web server answers on the port in the tools' URL (80, or the next free one).
-function SiteBase($name) { $uri = [Uri] $script:pma; "http://$name.test:$($uri.Port)/" }
 Check 'mailpit.test serves the inbox through Kiln''s web server, with its mail' {
     $page = Page (SiteBase 'mailpit')
     Expect 'Mailpit' $page
@@ -439,6 +636,9 @@ Check 'https://mailpit.test: the inbox over HTTPS, with a certificate from Kiln'
     if ($doctor -notmatch 'https://mailpit\.test\S* answers [23]\d\d') { throw "kiln doctor mailpit:`n$doctor" }
     Expect '0 problem(s)' $doctor
 }
+}
+
+if (Runs 'databases') {
 Say '== pgAdmin, on request (ADR 0071)'
 Check 'service add pgadmin: from PostgreSQL 18''s zip, on loopback, its own settings, Kiln''s servers listed' {
     $out = Kiln service add pgadmin
@@ -462,8 +662,8 @@ print('psycopg', psycopg.pq.__impl__, psycopg.pq.version())
     if ($loaded -notmatch 'psycopg (c|python|binary) \d+') { throw "its PostgreSQL driver didn't load on its own:`n$loaded" }
     $port = PortOf $out 'http'
     $deadline = (Get-Date).AddSeconds(150)
-    do { Start-Sleep -Seconds 3; $page = Page (SiteBase 'pgadmin') } until ($page -match 'pgAdmin' -or (Get-Date) -gt $deadline)
-    if ($page -notmatch 'pgAdmin') { throw "no pgAdmin page:`n$($page.Substring(0, [Math]::Min(400, $page.Length)))`n$(Kiln service logs pgadmin-9)" }
+    do { Start-Sleep -Seconds 3; $page = SecureSite 'pgadmin' } until ($page -match '<title>\s*pgAdmin' -or (Get-Date) -gt $deadline)
+    if ($page -notmatch '<title>\s*pgAdmin') { throw "no pgAdmin page:`n$($page.Substring(0, [Math]::Min(400, $page.Length)))`n$(Kiln service logs pgadmin-9)" }
     $listening = @(Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue)
     if (-not $listening -or ($listening | Where-Object { $_.LocalAddress -ne '127.0.0.1' })) { throw "listens on: $($listening.LocalAddress -join ', ')" }
     Expect 'Kiln: servers loaded' (Kiln service logs pgadmin-9)
@@ -473,25 +673,18 @@ print('psycopg', psycopg.pq.__impl__, psycopg.pq.version())
     Kiln service remove pgadmin-9 --delete-data | Out-Null
     if ((Kiln sites) -match 'pgadmin.test') { throw 'pgadmin.test is still served after removing it' }
 }
-Say '== Redis (ADR 0041)'
-# A client's commands go through files, not a pipe: Windows PowerShell puts a byte-order mark
-# in front of what it pipes to a program, and redis-cli reads it as part of the first command.
-function Client($instance, $database, $commands) {
-    $in = Join-Path $dir 'client-in.txt'; $out = Join-Path $dir 'client-out.txt'
-    [IO.File]::WriteAllText($in, $commands + "`n")
-    $arguments = @('db', $instance) + @($database | Where-Object { $null -ne $_ })
-    # -PassThru and WaitForExit, not -Wait: Windows PowerShell's -Wait throws "the process has
-    # exited" when the program ends before it is attached to (I-105).
-    $process = Start-Process $Kiln -ArgumentList $arguments -RedirectStandardInput $in `
-        -RedirectStandardOutput $out -NoNewWindow -PassThru
-    $process.WaitForExit()
-    [IO.File]::ReadAllText($out)
 }
-$script:redisPort = 0
+
+if (Runs 'databases') {
+    # What the sections below look at: a project that uses these servers.
+    SetUp 'a Laravel app on mysql-8.4' { New-Shop; ShopPage }
+}
+
+if (Runs 'databases') {
+Say '== Redis (ADR 0041)'
 Check 'service add redis: from redis-windows, running on loopback' {
-    $out = Kiln service add redis
+    $out = Add-Redis
     Expect 'running as redis-8.10' $out
-    $script:redisPort = PortOf $out 'redis'
 }
 Check 'service add redis --version 8.8: beside it, on another port' {
     $out = Kiln service add redis --version 8.8
@@ -529,17 +722,9 @@ Check 'a stop shuts Redis down cleanly (its log says so)' {
     if ($out -notmatch 'ready to exit, bye bye') { throw "no clean shutdown in:`n$out" }
     Kiln service start redis-8.8 | Out-Null
 }
-
-# Whether only 127.0.0.1 listens for the program `name`, on at least `count` ports.
-function OnlyLoopback($name, $count) {
-    $listening = Get-NetTCPConnection -State Listen | Where-Object {
-        (Get-Process -Id $_.OwningProcess -ErrorAction SilentlyContinue).ProcessName -eq $name
-    }
-    if (@($listening).Count -lt $count) { throw "$name listens on $(@($listening).Count) port(s)" }
-    $wide = $listening | Where-Object LocalAddress -ne '127.0.0.1'
-    if ($wide) { throw "listening beyond loopback: $(($wide | ForEach-Object { "$($_.LocalAddress):$($_.LocalPort)" }) -join ', ')" }
 }
 
+if (Runs 'daemon') {
 Say '== Meilisearch (ADR 0042)'
 $script:meili = 0
 Check 'service add meilisearch: from GitHub, running on loopback' {
@@ -571,7 +756,9 @@ Check 'Meilisearch data survives a restart' {
     $hits = (Meili POST '/indexes/books/search' '{"q": "kept"}').hits
     if ($hits.Count -ne 1) { throw "hits after the restart: $($hits.Count)" }
 }
+}
 
+if (Runs 'sites') {
 Say '== RustFS (ADR 0042)'
 $script:s3 = 0; $script:console = 0
 Check 'service add rustfs: from GitHub, running on loopback' {
@@ -651,7 +838,9 @@ Check 'RustFS data survives a restart' {
     $read = S3Text '/kiln-ci/hello.txt'
     if ($read -ne 'kept by kiln') { throw "read back: $read" }
 }
+}
 
+if (Runs 'databases') {
 Say '== MongoDB (ADR 0042)'
 Check 'service add mongodb: from MongoDB, with mongosh, running on loopback' {
     $out = Kiln service add mongodb
@@ -675,17 +864,12 @@ Check 'mongosh left nothing outside Kiln''s folders and sent no usage data' {
         if (Test-Path $d) { throw "$d exists" }
     }
 }
+}
 
+if (Runs 'sites') {
 Say '== A Laravel app wired to Kiln''s services (ADR 0045)'
-# Outside $dir, which is uploaded after the run: the app's vendor folder stays out of it.
-$projects = Join-Path $env:RUNNER_TEMP 'projects'
-New-Item -ItemType Directory -Force $projects | Out-Null
-$shop = Join-Path $projects 'shop'
-$envFile = Join-Path $shop '.env'
-function Php { $exe = Join-Path (Get-ChildItem "$env:LOCALAPPDATA\Kiln\php" -Directory | Select-Object -First 1).FullName 'php.exe'; & $exe @args 2>&1 | Out-String }
-function EnvHash { (Get-FileHash $envFile -Algorithm SHA256).Hash }
 Check 'kiln new shop --db mysql-8.4: created, its .env pointed at MySQL, migrated there' {
-    $out = Kiln new shop --path $projects --db mysql-8.4
+    $out = New-Shop
     Expect 'Created the database shop on mysql-8.4' $out
     Expect 'now points at mysql-8.4' $out
     $count = Client 'mysql-8.4' 'shop' 'SELECT COUNT(*) FROM migrations;'
@@ -693,12 +877,6 @@ Check 'kiln new shop --db mysql-8.4: created, its .env pointed at MySQL, migrate
     # Its own address, not artisan serve's (I-153).
     $address = (SiteBase 'shop').TrimEnd('/')
     if ((Get-Content (Join-Path $projects 'shop\.env') -Raw) -notmatch "(?m)^APP_URL=$([regex]::Escape($address))\s*$") { throw "APP_URL isn't $address" }
-}
-# Laravel keeps its sessions in the database by default, so a page load reads and writes it.
-function ShopPage {
-    $page = Page (SiteBase 'shop')
-    Clean $page
-    if ($page -notmatch 'Laravel') { throw "no Laravel page:`n$($page.Substring(0, [Math]::Min(600, $page.Length)))" }
 }
 Check 'the app serves pages on MySQL 8.4' { ShopPage }
 Check 'kiln init (ADR 0080): a clone without vendor, .env or its storage link set up on MySQL and served; a second run has nothing to do; kiln doctor <site> (ADR 0081) finds what it lacks first, and nothing after' {
@@ -1161,6 +1339,9 @@ Check 'kiln undo puts the .env back byte for byte' {
     if ((EnvHash) -ne $script:beforeRedis) { throw 'the .env differs from before the wiring' }
 }
 Check 'kiln history lists the wiring that is still in effect' { Expect 'DB_CONNECTION' (Kiln history) }
+}
+
+if (Runs 'sites') {
 Say '== Project services: kiln.toml [services] and herd.yml (ADR 0046)'
 Check 'kiln import herd maps herd.yml''s services into kiln.toml' {
     Set-Content (Join-Path $shop 'herd.yml') -Encoding ascii -Value @'
@@ -1193,22 +1374,16 @@ Check 'kiln services up in the project: reuses, adds, starts and wires what kiln
         if ($text -notmatch "(?m)^$([regex]::Escape($line))\r?$") { throw "$line isn't in the .env" }
     }
 }
+}
 
+if (Runs 'sites') {
 Say '== Laravel Reverb in the project (ADR 0047)'
 Check 'composer require laravel/reverb -W' {
-    Push-Location $shop
-    # -W: Laravel 13 locks guzzlehttp/psr7 3.x, and Reverb 1.12 still needs 2.x (ADR 0047).
-    try { $out = Php "$env:LOCALAPPDATA\Kiln\bin\composer.phar" require laravel/reverb -W --no-interaction }
-    finally { Pop-Location }
-    if ($LASTEXITCODE -ne 0) {
-        throw (($out -split "`n" | Where-Object { $_ -match 'Problem|^\s+- ' } | Select-Object -First 8) -join "`n")
-    }
+    Get-Reverb
 }
 $script:reverb = 0
 Check 'kiln service add reverb --project shop: php artisan reverb:start, kept up by Kiln, on loopback' {
-    # The app's own keys, as `php artisan install:broadcasting --reverb` writes them.
-    Add-Content $envFile "`nREVERB_APP_ID=kiln`nREVERB_APP_KEY=kiln-key`nREVERB_APP_SECRET=kiln-secret`n" -Encoding ascii
-    $out = Kiln service add reverb --project $shop
+    $out = Add-Reverb
     Expect 'running as reverb-shop' $out
     $script:reverb = PortOf $out 'reverb'
     if (-not $script:reverb) { throw "no port in:`n$out" }
@@ -1246,10 +1421,14 @@ Check 'service restart reverb-shop: it comes back' {
     Kiln service restart reverb-shop | Out-Null
     Expect '101 Switching Protocols' (Handshake)
 }
+}
 
+if (Runs 'sites') {
 Say '== Dev processes (ADR 0060)'
 function QueueProcesses { @(Get-CimInstance Win32_Process -Filter "Name='php.exe'" | Where-Object { $_.CommandLine -match 'queue:(listen|work)' }) }
 Check 'kiln service add queue --project shop: php artisan queue:listen, kept up by Kiln' {
+    # The worker listens on the connection the .env has when it starts.
+    Kiln env use redis-8.10 --project $shop --queue --yes | Out-Null
     Expect 'running as queue-shop' (Kiln service add queue --project $shop)
     $deadline = (Get-Date).AddSeconds(10)
     while ((QueueProcesses).Count -lt 1 -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 250 }
@@ -1269,8 +1448,7 @@ echo 'kiln-dispatched on ' . config('queue.default') . "\n";
     Push-Location $shop
     try { $sent = Php kiln-dispatch.php } finally { Pop-Location }
     Expect 'kiln-dispatched' $sent
-    # On the sync queue the script would run the job itself: the worker must be the one.
-    if ($sent -match 'kiln-dispatched on sync') { throw "the queue is sync:`n$sent" }
+    Expect 'kiln-dispatched on redis' $sent
     $deadline = (Get-Date).AddSeconds(60)
     while (-not (Test-Path $done) -and (Get-Date) -lt $deadline) { Start-Sleep -Milliseconds 500 }
     if (-not (Test-Path $done)) { throw "the job didn't run within 60 s:`n$(Kiln service logs queue-shop)" }
@@ -1337,7 +1515,9 @@ Check 'the dev processes are removed; the project stays' {
     foreach ($name in 'queue-shop', 'scheduler-shop', 'dumps-shop') { Kiln service remove $name | Out-Null }
     if (-not (Test-Path (Join-Path $shop 'artisan'))) { throw 'the project lost its artisan' }
 }
+}
 
+if (Runs 'sites') {
 Say '== PECL extensions (ADR 0067)'
 Check 'every pinned PECL build matches its SHA-256 on downloads.php.net' {
     $pins = Get-Content (Join-Path $PSScriptRoot '..\..\crates\kiln-php\src\pecl.rs') -Raw
@@ -1361,7 +1541,9 @@ Check 'kiln php ext add redis: checked, placed, turned on; phpredis talks to Kil
     Expect 'ok' (Php $script)
     Expect 'redis' ((Php -m) -join "`n")
 }
+}
 
+if (Runs 'sites') {
 Say '== Stripe webhooks (ADR 0073)'
 Check 'the Stripe CLI pin is the SHA-256 in Stripe''s own checksums file' {
     $sums = curl.exe -sSL --max-time 60 'https://github.com/stripe/stripe-cli/releases/download/v1.55.11/stripe-windows-checksums.txt' 2>&1 | Out-String
@@ -1399,7 +1581,9 @@ Check 'service add stripe --project shop: refused without a key, then stripe lis
         [IO.File]::WriteAllText($envFile, $saved)
     }
 }
+}
 
+if (Runs 'sites') {
 Say '== Xdebug on demand (ADR 0061)'
 Check 'every pinned Xdebug build matches its SHA-256 on xdebug.org' {
     $pins = Get-Content (Join-Path $PSScriptRoot '..\..\crates\kiln-php\src\xdebug.rs') -Raw
@@ -1573,19 +1757,10 @@ Check 'kiln php xdebug off: the debug worker is gone, the cookie gets the plain 
     } while ($debug.Count -and (Get-Date) -lt $deadline)
     if ($debug.Count) { throw "a debug worker is left:`n$($debug.CommandLine -join "`n")" }
 }
-
-Say '== Sites that serve themselves (ADR 0102)'
-# A page of a site over HTTPS, checked against Kiln's root only; its body also when it is a 503.
-function SecurePage($url) {
-    $uri = [Uri] $url
-    curl.exe -sS --max-time 60 --ssl-revoke-best-effort --cacert "$env:APPDATA\Kiln\ca\root.crt" `
-        --resolve "$($uri.Host):$($uri.Port):127.0.0.1" $url 2>&1 | Out-String
 }
-# The process listening on a port, whoever started it.
-function ListenerOn($port) { (Get-NetTCPConnection -State Listen -LocalPort $port -ErrorAction SilentlyContinue | Select-Object -First 1).OwningProcess }
-function AppOf($site) { ((& $Kiln --json sites | Select-Object -Last 1 | ConvertFrom-Json).data.sites | Where-Object { $_.host -eq $site }).app }
-# Text as a program's files have it: no byte order mark, which go.mod may not have.
-function PlainFile($path, $text) { [IO.File]::WriteAllText($path, $text.Replace("`r`n", "`n")) }
+
+if (Runs 'daemon') {
+Say '== Sites that serve themselves (ADR 0102)'
 
 # Shows it, starts it, and checks it is served at its name, comes back when killed, and stops whole.
 function AppChecks($site, $folder, $command, $says) {
@@ -1737,7 +1912,9 @@ if (Get-Command node -ErrorAction SilentlyContinue) {
         foreach ($name in 'web', 'admin') { Expect 'Stopped its app' (Kiln unlink "$name.market") }
     }
 } else { Say 'SKIP a repository with two apps: this runner has no Node' }
+}
 
+if (Runs 'daemon') {
 Say '== kilnd and services (ADR 0048)'
 Check 'services keep running through kiln web stop' {
     Kiln web stop | Out-Null
@@ -1758,17 +1935,6 @@ Check 'service.restart through the API (the CLI does it, under its lock)' {
     $global:LASTEXITCODE = 0
 }
 
-# API version 2 (ADR 0053): the CLI's --json mode, reads through it, and changes as jobs.
-function JsonLines($lines) { @($lines | Where-Object { $_ } | ForEach-Object { $_ | ConvertFrom-Json }) }
-function WaitJob($id) {
-    $deadline = (Get-Date).AddSeconds(180)
-    do {
-        Start-Sleep -Milliseconds 500
-        $job = (Kiln daemon call jobs.get ('{\"job\":' + $id + '}')) | ConvertFrom-Json
-    } until (-not $job.running -or (Get-Date) -gt $deadline)
-    if ($job.running) { throw "job $id still running after 180 s" }
-    $job
-}
 Check 'kiln --json service list: shop.test uses mysql-8.4, read from its .env (ADR 0056)' {
     $last = (JsonLines @(& $Kiln --json service list))[-1]
     $mysql = $last.data.instances | Where-Object { $_.name -eq 'mysql-8.4' }
@@ -1954,6 +2120,7 @@ Check 'kiln updates: PHP patches from windows.php.net; GitHub only once turned o
     $global:LASTEXITCODE = 0   # refused, as it should be: not this check's failure
     if (-not $code -or $out -notmatch "wasn't installed with its setup") { throw "a build tried to update itself: $out" }
 }
+Save-Downloads
 Check 'kiln cache clear: the download cache is emptied; what is installed keeps working' {
     $out = (Kiln --json cache clear) -split "`n" | Where-Object { $_ } | Select-Object -Last 1 | ConvertFrom-Json
     if ($out.data.freed_bytes -le 0) { throw "nothing freed: $($out | ConvertTo-Json)" }
@@ -1989,6 +2156,9 @@ Check 'API v2: kiln.hello says 2; sites, services and the catalog are read throu
     # A service's databases for its page (ADR 0068).
     Expect '"shop"' (Kiln daemon call services.databases '{\"name\":\"mysql-8.4\"}')
 }
+}
+
+if (Runs 'daemon') {
 Say '== Names without the hosts file (ADR 0078)'
 # Left on: the uninstall at the end must take the rule out again (the snapshots compare it).
 Check 'kiln dns on: Kiln''s rule added through the helper, kilnd answers, any .test name reaches this PC' {
@@ -2216,7 +2386,7 @@ Check 'the services supervisor crashes: the daemon brings every service back' {
         Get-Content "$env:LOCALAPPDATA\Kiln\services\supervisor\supervisor.log" -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Say "     supervisor: $_" }
     }
     Expect 'Services restarted by the daemon: 1' $status
-    Expect 'Services: 12 of 12 running' $status
+    Expect "Services: $inDaemon of $inDaemon running" $status
 }
 if (Get-Command go -ErrorAction SilentlyContinue) {
     Check 'a project''s app has a supervisor of its own (ADR 0102): killed, the daemon brings the app back, and the services never notice' {
@@ -2260,7 +2430,7 @@ Check 'after a reboot (daemon and supervisor gone, daemon started as at login): 
         Get-Content "$env:LOCALAPPDATA\Kiln\services\supervisor\supervisor.log" -Tail 10 -ErrorAction SilentlyContinue | ForEach-Object { Say "     supervisor: $_" }
     }
     Expect 'Services restarted by the daemon: 1' $status
-    Expect 'Services: 12 of 12 running' $status
+    Expect "Services: $inDaemon of $inDaemon running" $status
     if ((MailTotal) -ne 2) { throw "Mailpit is back with $(MailTotal) message(s)" }
 }
 Check 'Windows shutting down (ADR 0094): the databases close by themselves, nothing is restarted meanwhile, and all come back' {
@@ -2318,10 +2488,28 @@ public static class KilnSession {
         $status = Kiln daemon status
     } until ($status -match 'Services restarted by the daemon: 2' -or (Get-Date) -gt $deadline)
     Expect 'Services restarted by the daemon: 2' $status
-    Expect 'Services: 12 of 12 running' $status
+    Expect "Services: $inDaemon of $inDaemon running" $status
 }
 Check 'daemon stop' { Kiln daemon stop | Out-Null }
+}
 
+# Kiln has a MySQL in each group; these run on servers of their own with its programs.
+if (Runs 'daemon') {
+Say '== The real kiln on throwaway MySQL servers'
+Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
+    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
+    Run-Built 'databases' 15
+}
+}
+if (Runs 'sites') {
+Say '== Two changes to one database, on a MySQL Kiln runs'
+Check 'tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs' {
+    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
+    Run-Built 'database_changes' 7
+}
+}
+
+if (Runs 'databases') {
 Say '== Data safety: dump and restore (ADR 0049)'
 $dumps = Join-Path $dir 'dumps'
 New-Item -ItemType Directory -Force $dumps | Out-Null
@@ -2340,34 +2528,15 @@ Check 'kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the sam
     $copy = Client 'mysql-8.4' 'shop_copy' 'SELECT COUNT(*) FROM migrations;'
     if ($copy -ne $original -or $copy -notmatch '[1-9]') { throw "original:`n$original`ncopy:`n$copy" }
 }
-# A test of the real kiln, built with it, on servers of its own run with the programs named here.
-function Run-Built([string]$name, [string[]]$only = @()) {
-    $test = Get-ChildItem (Join-Path (Split-Path $Kiln) 'deps') -Filter "$name-*.exe" | Sort-Object LastWriteTime | Select-Object -Last 1
-    if (-not $test) { throw "$name was not built: cargo test --workspace --test $name --no-run" }
-    $out = & $test.FullName --ignored @only 2>&1 | Out-String
-    if ($LASTEXITCODE -ne 0 -or $out -notmatch '[1-9]\d* passed; 0 failed') {
-        # Only a failure's last lines are shown, and a test's end doesn't say why.
-        $lines = $out -split "`r?`n"
-        $why = foreach ($n in 0..($lines.Count - 1)) { if ($lines[$n] -match 'panicked at') { $lines[$n..($n + 2)] } }
-        throw "$out`n$((@($why) | Select-Object -First 8) -join "`n")"
-    }
-}
-Check 'tests/databases.rs: the real kiln against throwaway MySQL servers' {
-    $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
-    Run-Built 'databases'
-}
-Check 'tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs' {
-    Run-Built 'database_changes'
-}
 Check 'tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers' {
     $env:KILN_TEST_REDIS = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.10.*").FullName
     $env:KILN_TEST_REDIS_SOURCE = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\redis\8.8.*").FullName
-    Run-Built 'redis_copy'
-    Run-Built 'redis'
+    Run-Built 'redis_copy' 14
+    Run-Built 'redis' 4
 }
 Check 'tests/service_update.rs (ADR 0090): Redis and MariaDB from an older patch to Kiln''s and back, with data' {
     $env:KILN_TEST_DOWNLOADS = "$env:LOCALAPPDATA\Kiln\downloads"
-    Run-Built 'service_update' @('redis_there_and_back', 'mariadb_there_and_back')
+    Run-Built 'service_update' 2 @('redis_there_and_back', 'mariadb_there_and_back')
 }
 Check 'kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln''s own, into a number that is free' {
     Client 'redis-8.8' 9 'SET moved yes' | Out-Null
@@ -2380,7 +2549,7 @@ Check 'kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln''s o
 }
 Check 'tests/mongodb.rs (ADR 0113): MongoDB copied with its own tools, downloaded for it, on throwaway servers' {
     $env:KILN_TEST_MONGODB = (Get-Item "$env:LOCALAPPDATA\Kiln\services\bin\mongodb\9.0.*").FullName
-    Run-Built 'mongodb'
+    Run-Built 'mongodb' 6
 }
 Check 'kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it' {
     $out = '' | & $Kiln db restore mysql-8.4 "$dumps\shop.sql" shop_copy 2>&1 | Out-String
@@ -2417,6 +2586,9 @@ Check 'that dump loads into an empty PostgreSQL, and is refused where its databa
     # PowerShell breaks a program's errors into lines, also inside a word.
     if ($code -eq 0 -or ($out -replace '\s') -notmatch 'replacesnodatabase') { throw "it wasn't refused:`n$out" }
 }
+}
+
+if (Runs 'databases') {
 Say '== A service''s databases (ADR 0068)'
 Check 'kiln db create, list and drop: made, listed with its size, kept when the drop is declined, then gone' {
     Expect 'Created the database kiln_scratch' (Kiln db create mysql-8.4 kiln_scratch)
@@ -2796,7 +2968,11 @@ Check 'notifications (ADR 0087): kilnd tells of mail Mailpit caught and of a lon
         $global:LASTEXITCODE = 0
     }
 }
+}
+
 Say '== uninstall'
+Save-Downloads
+if (Runs 'databases') {
 Check 'kiln uninstall refuses while services hold data, and changes nothing' {
     $out = (& $Kiln uninstall --yes 2>&1 | ForEach-Object { "$_" }) -join "`n"
     if ($LASTEXITCODE -eq 0) { throw "uninstall went ahead without --delete-data:`n$out" }
@@ -2810,16 +2986,20 @@ Check '--keep-data and --delete-data can''t be given together' {
     if ($LASTEXITCODE -eq 0) { throw "both were taken:`n$out" }
     $global:LASTEXITCODE = 0
 }
+}
 $script:kept = ''
-# The workflow runs the scenario once per uninstall mode (P3-12): both must leave the machine
-# as it was, apart from the kept data folder.
-if ($Uninstall -eq 'delete-data') {
+# Both ways to uninstall (P3-12), each in a group: they must leave the machine as it was, apart from the
+# kept data folder.
+if (Runs 'databases') {
     Check 'kiln uninstall --delete-data: the services'' data deleted with Kiln' {
         $out = Kiln uninstall --yes --delete-data
         $out -split "`n" | ForEach-Object { Say "     $_" }
         if ($out -match 'Copied the services') { throw 'it kept data without --keep-data' }
     }
-} else { Check 'kiln uninstall --keep-data: the services'' data copied to the home folder first' {
+} elseif (Runs 'sites') {
+    # A change to Windows, for this way to uninstall to take out too.
+    SetUp 'names answered by Kiln' { Kiln dns on --yes; Kiln daemon stop }
+Check 'kiln uninstall --keep-data: the services'' data copied to the home folder first' {
     $out = Kiln uninstall --yes --keep-data
     $out -split "`n" | ForEach-Object { Say "     $_" }
     $script:kept = [regex]::Match($out, 'Copied the services'' data to (.+)\.').Groups[1].Value.Trim()
@@ -2834,11 +3014,16 @@ if ($Uninstall -eq 'delete-data') {
     }
     $was = Get-Content (Join-Path $script:kept 'kiln-services.json') -Raw | ConvertFrom-Json
     if ($was.'mysql-8.4'.kind -ne 'mysql' -or $was.'mailpit-1'.version -notmatch '^\d') { throw "the list of what was kept: $($was | ConvertTo-Json)" }
-} }
+} } else {
+    # Not a check of its own: this group's part is that Kiln's DNS rule goes too, in the comparison below.
+    SetUp 'the end, without Kiln' { (Kiln uninstall --yes --delete-data) -split "`n" | ForEach-Object { Say "     $_" } }
+}
 # The kept data is the one thing uninstall leaves; the test removes it before comparing.
 if ($script:kept) { Remove-Item $script:kept -Recurse -Force -ErrorAction SilentlyContinue }
+if (Runs 'sites') {
 Check 'uninstall left the project''s .env as it was: still pointed at MySQL' {
     if ((Get-Content $envFile -Raw) -notmatch '(?m)^DB_CONNECTION=mysql') { throw 'the .env was changed' }
+}
 }
 Start-Sleep -Seconds 2
 & (Join-Path $vm 'snapshot.ps1') | Set-Content (Join-Path $dir 'after.txt') -Encoding utf8

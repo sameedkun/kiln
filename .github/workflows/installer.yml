@@ -38,6 +38,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         if: github.ref_type != 'tag'
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: |
             .
             apps/desktop/src-tauri -> ../../../target
