@@ -333,6 +333,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "Kiln has no MySQL for macOS")]
     fn only_a_server_of_the_same_series_and_not_an_older_one_gets_it() {
         let mysql = kiln_services::provider("mysql").unwrap();
         let newest = kiln_services::release_for_this_platform(mysql, None).unwrap();
@@ -361,6 +362,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(target_os = "macos", ignore = "Kiln has no MySQL for macOS")]
     fn a_folder_is_looked_at_before_anything_is_made() {
         let store = StateStore::open_in_memory().unwrap();
         let get = |kind: &str| kiln_services::provider(kind).unwrap();
