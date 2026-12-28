@@ -163,6 +163,8 @@ pub struct Watch {
     workers: Option<Vec<(String, u16, bool)>>,
     /// Looks left in which readers are told again.
     settling: u8,
+    /// Of Kiln's own records.
+    pub(crate) state: crate::daemon::StateWatch,
 }
 
 /// How many looks tell readers after a worker's state changed: its process is up a moment

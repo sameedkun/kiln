@@ -25,7 +25,8 @@ pub trait Handler: Send + Sync {
 /// The clients subscribed to events.
 #[derive(Debug, Default)]
 pub struct Events {
-    subscribers: Mutex<Vec<Sender<String>>>,
+    subscribers: Mutex<Vec<(u64, Sender<String>)>>,
+    next: std::sync::atomic::AtomicU64,
 }
 
 impl Events {
@@ -37,16 +38,46 @@ impl Events {
         self.subscribers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .retain(|subscriber| subscriber.send(line.clone()).is_ok());
+            .retain(|(_, subscriber)| subscriber.send(line.clone()).is_ok());
     }
 
-    fn subscribe(&self) -> mpsc::Receiver<String> {
+    /// Whether anybody is listening: the app, when it is open.
+    #[must_use]
+    pub fn has_subscribers(&self) -> bool {
+        !self
+            .subscribers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_empty()
+    }
+
+    fn subscribe(&self) -> (u64, mpsc::Receiver<String>) {
         let (sender, receiver) = mpsc::channel();
+        let id = self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         self.subscribers
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .push(sender);
-        receiver
+            .push((id, sender));
+        (id, receiver)
+    }
+
+    fn unsubscribe(&self, ids: &[u64]) {
+        self.subscribers
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|(id, _)| !ids.contains(id));
+    }
+}
+
+/// What a connection subscribed to, for as long as it is open.
+struct Listening<'a> {
+    events: &'a Events,
+    ids: Vec<u64>,
+}
+
+impl Drop for Listening<'_> {
+    fn drop(&mut self) {
+        self.events.unsubscribe(&self.ids);
     }
 }
 
@@ -79,6 +110,10 @@ pub fn serve_connection(
     let writer = Arc::new(Mutex::new(stream.try_clone()?));
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
+    let mut listening = Listening {
+        events,
+        ids: Vec::new(),
+    };
     loop {
         line.clear();
         // One byte over the limit tells a too-long line from one that just fits.
@@ -121,7 +156,8 @@ pub fn serve_connection(
             continue;
         }
         let outcome = if request.jsonrpc == "2.0" {
-            let receiver = events.subscribe();
+            let (id, receiver) = events.subscribe();
+            listening.ids.push(id);
             let writer = Arc::clone(&writer);
             std::thread::spawn(move || {
                 for note in receiver {

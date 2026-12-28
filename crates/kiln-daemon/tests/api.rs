@@ -63,6 +63,15 @@ fn calls_errors_and_events_round_trip() {
     // The subscribed connection still answers calls, skipping events in between.
     events.publish("web.repaired", json!({"ok": false}));
     assert_eq!(watcher.call("test.echo", json!(5)).unwrap(), json!(5));
+
+    // Gone, it doesn't count as somebody who listens.
+    assert!(events.has_subscribers());
+    drop(watcher);
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while events.has_subscribers() {
+        assert!(std::time::Instant::now() < deadline, "still counted");
+        std::thread::sleep(Duration::from_millis(20));
+    }
 }
 
 #[test]

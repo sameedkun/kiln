@@ -233,8 +233,9 @@ fn run_inner(tool: Tool, args: Vec<OsString>) -> Result<i32, String> {
     if !db.is_file() {
         return Err("Kiln has no state yet; run `kiln php install 8.4` first".into());
     }
-    // Read-only use: never migrate or import from a shim.
-    let store = kiln_state::StateStore::open(&db).map_err(|e| e.to_string())?;
+    // Only read. A shim never brings the state to a new format (ADR 0114): scripts run many at once, and
+    // nobody sees what one of them says. The installer has done it before it puts new shims in place.
+    let store = kiln_state::StateStore::open_current(&db).map_err(|e| e.to_string())?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = crate::php_for_dir(&store, &cwd).map_err(|e| e.to_string())?;
     drop(store);
@@ -274,7 +275,7 @@ fn run_node(tool: Tool, args: Vec<OsString>) -> Result<i32, String> {
         command.args(args);
         return finish(command);
     }
-    let default = read_setting(crate::node::DEFAULT_KEY);
+    let default = read_setting(crate::node::DEFAULT_KEY)?;
     let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
     let here = crate::node::node_for_dir(&installed, default.as_deref(), &cwd);
     let node = here.node.ok_or("no Node installed by Kiln")?;
@@ -298,13 +299,20 @@ fn run_node(tool: Tool, args: Vec<OsString>) -> Result<i32, String> {
 }
 
 /// A setting from Kiln's state, if there is any state.
-fn read_setting(key: &str) -> Option<String> {
-    let db = kiln_state::default_state_dir()?.join(kiln_state::DB_FILE);
+///
+/// # Errors
+/// There is one, and it can't be read: the wrong Node is worse than none.
+fn read_setting(key: &str) -> Result<Option<String>, String> {
+    let Some(dir) = kiln_state::default_state_dir() else {
+        return Ok(None);
+    };
+    let db = dir.join(kiln_state::DB_FILE);
     if !db.is_file() {
-        return None;
+        return Ok(None);
     }
-    let store = kiln_state::StateStore::open(&db).ok()?;
-    store.setting(key).ok().flatten()
+    kiln_state::StateStore::open_current(&db)
+        .and_then(|store| store.setting(key))
+        .map_err(|e| e.to_string())
 }
 
 /// Runs `command` in the shim's place and returns the exit code to end with.

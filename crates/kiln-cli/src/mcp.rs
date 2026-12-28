@@ -94,7 +94,12 @@ impl Needs {
 impl Allowed {
     /// As the user has it now; only reading when that can't be read.
     pub fn now() -> Self {
-        let store = crate::web::open_store().ok();
+        // On standard error: standard output is the protocol's.
+        let store = crate::web::open_store()
+            .inspect_err(|e| {
+                eprintln!("Only reading is allowed, as Kiln can't read its settings: {e}");
+            })
+            .ok();
         let setting = |key: &str| store.as_ref().and_then(|s| s.setting(key).ok().flatten());
         Self {
             access: Access::parse(&setting(ACCESS_KEY).unwrap_or_default()),

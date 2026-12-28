@@ -771,6 +771,7 @@ dependencies = [
  "kiln-sys",
  "kiln-web",
  "proptest",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -917,6 +918,7 @@ dependencies = [
  "kiln-sites",
  "kiln-state",
  "kiln-sys",
+ "rusqlite",
  "serde_json",
  "tempfile",
 ]
@@ -961,6 +963,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "time",
 ]
 
 [[package]]

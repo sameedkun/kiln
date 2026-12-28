@@ -242,7 +242,7 @@ fn main_url(store: &StateStore, name: &str) -> Option<String> {
 }
 
 fn gather(target: &str) -> Result<SiteFacts, String> {
-    let store = crate::doctor::open_read_only()?;
+    let store = crate::doctor::open_existing()?;
     let (name, folder, kind, url) = find(&store, target)?;
     let answer = match &url {
         None => Answer::NotServed,

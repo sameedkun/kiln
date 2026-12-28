@@ -79,12 +79,6 @@ are features wait.
 - [x] A documentation site from the guides, with a command reference that can't go stale
       ([ADR 0104](../adr/0104-documentation-site.md))
 - [x] Online since 2026-12-26. It is published by hand after each release: the workflow "Publish the documentation"
-- [ ] A copy of the state database before its format changes, and a way back to an older Kiln: approved, its design
-      waits for the owner's yes ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md))
+- [x] A copy of the state database before its format changes, and a way back to an older Kiln
+      ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md))
 - [ ] A new logo
-
-## Needs the owner's decision
-
-| Decision | Why it can't wait for its milestone |
-|---|---|
-| The design of the copy of the state database ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)) | It has to be in a release before the first one that changes the format |

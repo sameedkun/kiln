@@ -76,6 +76,19 @@ impl Paths {
 pub const EXE_NAME: &str = if cfg!(windows) { "kilnd.exe" } else { "kilnd" };
 const KILN_EXE: &str = if cfg!(windows) { "kiln.exe" } else { "kiln" };
 
+/// How often `kiln shims refresh` is tried again when one was in use.
+const SHIMS_EVERY: Duration = Duration::from_mins(5);
+
+/// What the notifier remembers of the state from one look to the next.
+#[derive(Debug, Default)]
+pub struct StateWatch {
+    /// What was wrong the last time, how often in a row, and whether the app was told.
+    wrong: Option<String>,
+    times: u32,
+    said: bool,
+    shims_tried: Option<Instant>,
+}
+
 /// An append-only log that rotates at [`LOG_LIMIT`].
 #[derive(Debug)]
 pub struct Log {
@@ -240,6 +253,7 @@ pub struct Daemon {
     /// When daily snapshots were last looked for, and whether a run is going (ADR 0086 §3).
     snapshots_checked: Mutex<Option<Instant>>,
     snapshots_running: Arc<std::sync::atomic::AtomicBool>,
+    shims_running: Arc<std::sync::atomic::AtomicBool>,
     renewals: Mutex<Vec<Value>>,
     /// Jobs started through the API ([ADR 0053] §4).
     ///
@@ -279,6 +293,7 @@ impl Daemon {
             ca_checked: Mutex::new(None),
             snapshots_checked: Mutex::new(None),
             snapshots_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            shims_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             renewals: Mutex::new(Vec::new()),
             jobs: Arc::new(Jobs::default()),
             notices,
@@ -422,9 +437,66 @@ impl Daemon {
         });
     }
 
+    /// Those in terminals are an older Kiln's, and can't read what is there now. On a thread of its own:
+    /// it waits for whatever else is changing something.
+    fn refresh_the_shims(&self) {
+        use std::sync::atomic::Ordering;
+        if self.shims_running.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let (running, log) = (Arc::clone(&self.shims_running), Arc::clone(&self.log));
+        std::thread::spawn(move || {
+            log.line(&match run_kiln(&["shims", "refresh"]) {
+                Ok(text) => format!("shims: {}", text.trim_end()),
+                Err(e) => format!("shims not brought up to date: {e}"),
+            });
+            running.store(false, Ordering::SeqCst);
+        });
+    }
+
+    /// Looks at the state (ADR 0114): brings it to a new format if it must, as any opening does, and tells
+    /// the app of that once, or of what is wrong with it. Elsewhere a state that can't be opened looks like
+    /// one with nothing in it. It waits until the app is there to say it.
+    fn look_at_the_state(&self, watch: &mut StateWatch, now: Instant) {
+        let mut store = match kiln_state::StateStore::open_dir(&self.paths.state) {
+            Ok((store, _)) => store,
+            Err(e) => {
+                let why = e.to_string();
+                if watch.wrong.as_ref() != Some(&why) {
+                    self.log.line(&format!("the state can't be used: {why}"));
+                    watch.wrong = Some(why.clone());
+                }
+                watch.times += 1;
+                // A lock is mostly gone the next time.
+                let lasts = watch.times >= 3 || !why.contains("locked");
+                if lasts && !watch.said && self.events.has_subscribers() {
+                    watch.said = true;
+                    self.notice("state", "Kiln can't use its records", &why);
+                }
+                return;
+            }
+        };
+        // Told again only when it was fine in between.
+        (watch.wrong, watch.times, watch.said) = (None, 0, false);
+        let tried_lately = watch
+            .shims_tried
+            .is_some_and(|at| now.duration_since(at) < SHIMS_EVERY);
+        if store.shims_due().unwrap_or(false) && !tried_lately {
+            watch.shims_tried = Some(now);
+            self.refresh_the_shims();
+        }
+        if !self.events.has_subscribers() {
+            return;
+        }
+        if let Ok(Some(upgrade)) = store.take_unsaid_upgrade() {
+            self.notice("state", "A copy of Kiln's records", &upgrade.to_string());
+        }
+    }
+
     /// One pass of the notifier (ADR 0087 §1): Mailpit's counts, and the services
     /// supervisor's log for programs that failed.
     pub fn watch_notices(&self, watch: &mut crate::notify::Watch, now: Instant) {
+        self.look_at_the_state(&mut watch.state, now);
         if let Ok((store, _)) = kiln_state::StateStore::open_dir(&self.paths.state) {
             let mailpits = store
                 .services()

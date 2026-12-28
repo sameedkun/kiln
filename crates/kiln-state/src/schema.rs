@@ -1,9 +1,15 @@
+use std::path::Path;
+
 use rusqlite::{Connection, TransactionBehavior};
 
-use crate::store::StateError;
+use crate::before;
+use crate::store::{StateError, Upgrade};
 
 /// Schema migrations, applied in order. Index `n` upgrades `user_version` `n` → `n + 1`.
 /// Never edit a migration that has shipped; append a new one.
+///
+/// A new one is also due when no table changes but a value is kept that an older Kiln can't cope with
+/// (ADR 0114 §6): the number is all that an older Kiln goes by. It may be a comment only.
 const MIGRATIONS: &[&str] = &[
     // v1: settings + operation journal with full event history.
     "CREATE TABLE settings (
@@ -80,34 +86,106 @@ const MIGRATIONS: &[&str] = &[
     // v9: the folder a service instance was made in, when the user chose one (ADR 0092 §5);
     // NULL for Kiln's own services folder.
     "ALTER TABLE services ADD COLUMN data_root TEXT;",
+    #[cfg(feature = "next-format")]
+    NEXT,
 ];
+
+/// A format nobody has: it moves something, as a real one may.
+#[cfg(any(test, feature = "next-format"))]
+const NEXT: &str = "ALTER TABLE settings RENAME COLUMN value TO worth;
+     ALTER TABLE settings RENAME COLUMN worth TO value;
+     CREATE TABLE next_things (name TEXT PRIMARY KEY) STRICT;
+     INSERT INTO next_things SELECT name FROM services;";
 
 /// Schema version this build creates and understands.
 #[allow(clippy::cast_possible_wrap)] // a handful of migrations; `try_from` is not const
 pub const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
-pub(crate) fn migrate(conn: &mut Connection, location: &str) -> Result<(), StateError> {
-    // One step at a time, each in a transaction that takes the write lock first and reads the
-    // version under it: on a fresh PC the app starts several `kiln` processes at once,
-    // and without the lock two of them both saw version 0 and both created the tables
-    // ("table settings already exists").
-    loop {
-        let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        if current > SCHEMA_VERSION {
-            return Err(StateError::TooNew {
-                location: location.to_owned(),
-                found: current,
-                supported: SCHEMA_VERSION,
-            });
-        }
-        if current == SCHEMA_VERSION {
-            return Ok(());
-        }
-        tx.execute_batch(MIGRATIONS[usize::try_from(current).unwrap_or(0)])?;
-        tx.pragma_update(None, "user_version", current + 1)?;
-        tx.commit()?;
+/// Where an upgrade is remembered until somebody has been told (ADR 0114 §5).
+pub(crate) const UPGRADED_KEY: &str = "state.upgraded";
+/// Set by an upgrade until the shims are this Kiln's: an older one can't read the new format.
+pub(crate) const SHIMS_DUE_KEY: &str = "state.shims_due";
+
+/// Brings the state up to this build's format, in one step; what was done, if anything. `file` is
+/// the database's, for the copy from before; None for one in memory.
+pub(crate) fn migrate(
+    conn: &mut Connection,
+    location: &str,
+    file: Option<&Path>,
+) -> Result<Option<Upgrade>, StateError> {
+    migrate_with(conn, location, file, MIGRATIONS)
+}
+
+pub(crate) fn migrate_with(
+    conn: &mut Connection,
+    location: &str,
+    file: Option<&Path>,
+    migrations: &[&str],
+) -> Result<Option<Upgrade>, StateError> {
+    let newest = i64::try_from(migrations.len()).unwrap_or(i64::MAX);
+    // One transaction that takes the write lock first and reads the version under it: on a fresh PC
+    // the app starts several `kiln` processes at once, and without the lock two of them both saw
+    // version 0 and both created the tables ("table settings already exists"). It is held from before
+    // the copy until the new format is complete, so the copy is of exactly what is changed, and
+    // a program that ends in between leaves the old format, not a mix.
+    let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    let from: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if from > newest {
+        return Err(StateError::TooNew {
+            location: location.to_owned(),
+            found: from,
+            supported: newest,
+        });
     }
+    if from == newest {
+        return Ok(None);
+    }
+    // A new, empty state has nothing to keep.
+    let copy = match file {
+        Some(file) if from > 0 => {
+            Some(before::keep(file, from).map_err(|detail| StateError::NoCopy { detail })?)
+        }
+        _ => None,
+    };
+    let steps = || -> Result<Option<Upgrade>, StateError> {
+        for (at, step) in (0..).zip(migrations) {
+            if at >= from {
+                tx.execute_batch(step)?;
+            }
+        }
+        tx.pragma_update(None, "user_version", newest)?;
+        let upgrade = copy.clone().map(|copy| Upgrade {
+            from,
+            to: newest,
+            copy,
+        });
+        if let Some(upgrade) = &upgrade {
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, ?2)",
+                [UPGRADED_KEY, &upgrade.to_json()],
+            )?;
+            tx.execute(
+                "INSERT OR REPLACE INTO settings (key, value) VALUES (?1, 'yes')",
+                [SHIMS_DUE_KEY],
+            )?;
+        }
+        Ok(upgrade)
+    };
+    let done = steps();
+    if let (Err(_), Some(copy)) = (&done, &copy) {
+        // Nothing was changed, and each try would leave another one.
+        let _ = std::fs::remove_file(copy);
+    }
+    let upgrade = done.map_err(|e| StateError::NoUpgrade {
+        detail: e.to_string(),
+    })?;
+    // One that fails here may be found done after a crash, so its copy stays.
+    let committed = tx.commit();
+    if let (Some(copy), Some(dir)) = (&copy, file.and_then(Path::parent)) {
+        before::prune(dir, copy);
+    }
+    committed?;
+    Ok(upgrade)
 }
 
 #[cfg(test)]
@@ -356,6 +434,185 @@ mod tests {
     }
 
     /// After an update the app, kilnd and a terminal can all come first.
+    /// This build's formats and one more.
+    fn with_next() -> Vec<&'static str> {
+        let mut all = MIGRATIONS[..9].to_vec();
+        all.push(NEXT);
+        all
+    }
+
+    /// As [`StateStore::open`] does it, with other formats.
+    fn upgrade(path: &Path, formats: &[&str]) -> Result<Option<Upgrade>, StateError> {
+        let mut conn = Connection::open(path).unwrap();
+        conn.busy_timeout(std::time::Duration::from_secs(10))
+            .unwrap();
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))
+            .unwrap();
+        migrate_with(&mut conn, "state.db", Some(path), formats)
+    }
+
+    fn format_of(path: &Path) -> i64 {
+        let conn = Connection::open(path).unwrap();
+        conn.pragma_query_value(None, "user_version", |row| row.get(0))
+            .unwrap()
+    }
+
+    /// A state of format 9 with data, at a path with a space in it, still open somewhere: the last
+    /// change is only in the write-ahead log.
+    fn in_use() -> (tempfile::TempDir, PathBuf, Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("a b");
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("state.db");
+        let conn = left_by(9, &path);
+        conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))
+            .unwrap();
+        conn.execute("INSERT INTO settings VALUES ('last', 'in the log')", [])
+            .unwrap();
+        (dir, path, conn)
+    }
+
+    #[test]
+    fn a_copy_is_kept_before_the_format_changes_and_an_older_kiln_runs_on_it() {
+        let (_dir, path, _open) = in_use();
+        let done = upgrade(&path, &with_next()).unwrap().expect("an upgrade");
+        assert_eq!((done.from, done.to), (9, 10));
+        assert_eq!(format_of(&path), 10);
+        assert!(done.to_string().contains(done.copy.to_str().unwrap()));
+
+        let folder = path.parent().unwrap();
+        let kept = before::copies(folder);
+        assert_eq!(kept.len(), 1);
+        assert_eq!((kept[0].format, &kept[0].path), (9, &done.copy));
+        let beside: Vec<_> = std::fs::read_dir(folder.join(before::BEFORE_DIR))
+            .unwrap()
+            .collect();
+        assert_eq!(beside.len(), 1, "nothing else is left: {beside:?}");
+
+        // This Kiln is the older one here: it refuses the new format, and runs on the copy.
+        assert!(matches!(
+            StateStore::open(&path),
+            Err(StateError::TooNew { found: 10, .. })
+        ));
+        let back = folder.join("back.db");
+        std::fs::copy(&done.copy, &back).unwrap();
+        let mut store = StateStore::open(&back).unwrap();
+        assert_eq!(
+            store.setting("last").unwrap().as_deref(),
+            Some("in the log")
+        );
+        assert_eq!(store.take_unsaid_upgrade().unwrap(), None);
+        is_all_there(9, &mut store);
+
+        // Once is enough.
+        assert_eq!(upgrade(&path, &with_next()).unwrap(), None);
+        assert_eq!(before::copies(folder).len(), 1);
+    }
+
+    #[test]
+    fn without_a_copy_nothing_is_changed() {
+        let (_dir, path, _open) = in_use();
+        // A file where the folder should be: no copy can be written.
+        let before = path.with_file_name(before::BEFORE_DIR);
+        std::fs::write(&before, "in the way").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        let e = upgrade(&path, &with_next()).unwrap_err();
+        assert!(matches!(e, StateError::NoCopy { .. }), "{e}");
+        assert!(e.to_string().contains("nothing was changed"), "{e}");
+        assert_eq!(std::fs::read(&path).unwrap(), bytes);
+        assert_eq!(format_of(&path), 9);
+        StateStore::open(&path).unwrap();
+
+        // Room again: it goes on as if nothing had been.
+        std::fs::remove_file(&before).unwrap();
+        assert!(upgrade(&path, &with_next()).unwrap().is_some());
+    }
+
+    /// What `kilnd` tells the app of once must be the same words the next time.
+    #[test]
+    fn a_failure_is_told_in_the_same_words_each_time() {
+        let (_dir, path, _open) = in_use();
+        let folder = path.with_file_name(before::BEFORE_DIR);
+        // The folder is there and the copy's name is taken by another folder: now, and two seconds on.
+        let now = time::OffsetDateTime::now_utc();
+        for later in 0..5 {
+            let at = before::stamp(now + time::Duration::seconds(later));
+            std::fs::create_dir_all(folder.join(format!("state-9--{at}.new")).join("x")).unwrap();
+        }
+        let words = || upgrade(&path, &with_next()).unwrap_err().to_string();
+        let first = words();
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert_eq!(first, words());
+        assert!(first.contains(before::BEFORE_DIR), "{first}");
+    }
+
+    #[test]
+    fn a_step_that_fails_leaves_the_old_format_and_no_copy() {
+        let (_dir, path, _open) = in_use();
+        let mut formats = with_next();
+        formats.push("CREATE TABLE half (x TEXT); NONSENSE;");
+        for _ in 0..2 {
+            let e = upgrade(&path, &formats).unwrap_err();
+            assert!(matches!(e, StateError::NoUpgrade { .. }), "{e}");
+            assert_eq!(format_of(&path), 9, "not the one in between");
+            assert_eq!(before::copies(path.parent().unwrap()), []);
+        }
+        is_all_there(9, &mut StateStore::open(&path).unwrap());
+    }
+
+    #[test]
+    fn two_programs_at_once_make_one_copy_and_one_of_them_says_it() {
+        let (_dir, path, open) = in_use();
+        drop(open);
+        let done: Vec<bool> = std::thread::scope(|s| {
+            let all: Vec<_> = (0..6)
+                .map(|_| s.spawn(|| upgrade(&path, &with_next()).unwrap().is_some()))
+                .collect();
+            all.into_iter().map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(done.iter().filter(|d| **d).count(), 1);
+        assert_eq!(before::copies(path.parent().unwrap()).len(), 1);
+    }
+
+    #[test]
+    fn a_new_state_and_one_in_memory_need_no_copy_and_nobody_is_told() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        let mut store = StateStore::open(&path).unwrap();
+        assert_eq!(store.take_unsaid_upgrade().unwrap(), None);
+        assert!(!dir.path().join(before::BEFORE_DIR).exists());
+    }
+
+    /// The real way, from format 8: what was done is told once, whoever asks.
+    #[test]
+    fn an_upgrade_waits_in_the_state_until_it_was_told_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("state.db");
+        drop(left_by(8, &path));
+        assert!(matches!(
+            StateStore::open_current(&path),
+            Err(StateError::TooOld { found: 8, .. })
+        ));
+        let looked = StateStore::open_read_only(&path).unwrap();
+        assert_eq!(looked.schema_version().unwrap(), 8);
+        assert_eq!(before::copies(dir.path()), [], "looking changes nothing");
+        drop(looked);
+
+        drop(StateStore::open(&path).unwrap());
+        let mut store = StateStore::open(&path).unwrap();
+        let told = store.take_unsaid_upgrade().unwrap().expect("not told yet");
+        assert_eq!((told.from, told.to), (8, SCHEMA_VERSION));
+        assert!(told.copy.is_file());
+        assert_eq!(
+            StateStore::open(&path)
+                .unwrap()
+                .take_unsaid_upgrade()
+                .unwrap(),
+            None
+        );
+        StateStore::open_current(&path).unwrap();
+    }
+
     #[test]
     fn several_programs_that_find_an_older_state_at_once_change_it_once() {
         for format in [1, 6, SCHEMA_VERSION - 1] {

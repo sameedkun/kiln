@@ -63,6 +63,7 @@ mod share;
 mod site_app;
 mod site_doctor;
 mod snapshot;
+mod state_format;
 mod stop;
 mod tinker;
 mod tool;
@@ -1449,13 +1450,24 @@ fn state_info(dir: Option<PathBuf>) -> Result<(), String> {
         }
         return Ok(());
     }
-    let store = kiln_state::StateStore::open(&db).map_err(|e| e.to_string())?;
+    // Only looked at: it may be a copy somebody put aside.
+    let store = kiln_state::StateStore::open_read_only(&db).map_err(|e| e.to_string())?;
+    let format = store.schema_version().map_err(|e| e.to_string())?;
     say!("Database:        {}", db.display());
     say!(
-        "Schema version:  {} (this build: {})",
-        store.schema_version().map_err(|e| e.to_string())?,
+        "Schema version:  {format} (this build: {})",
         kiln_state::SCHEMA_VERSION
     );
+    if format < kiln_state::SCHEMA_VERSION {
+        say!("The next command that uses it brings it up to date, and keeps a copy first.");
+    }
+    for copy in kiln_state::copies(&dir) {
+        say!(
+            "Copy from before: version {}, {}",
+            copy.format,
+            copy.path.display()
+        );
+    }
     let counts = store.counts_by_state().map_err(|e| e.to_string())?;
     let total: u64 = counts.iter().map(|(_, n)| n).sum();
     say!("Operations:      {total}");
@@ -1696,6 +1708,9 @@ fn kiln_main() -> ExitCode {
         return out::finish(Err(
             "--confirmed goes with --json; on a terminal, use the command's --yes".into(),
         ));
+    }
+    if let Err(e) = state_format::before(&cli.command) {
+        return out::finish(Err(e));
     }
     if let Command::Doctor { site } = &cli.command {
         // A failed check is still a successful read: the final line says so, the exit code

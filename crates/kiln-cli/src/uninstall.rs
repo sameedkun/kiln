@@ -149,6 +149,9 @@ fn build_plan() -> Result<Plan, String> {
     // Without the state there is no telling what to undo, nor which folders are projects: a
     // plan made anyway would delete the only record of the changes and leave them (I-117).
     let store = crate::web::open_store().map_err(|e| {
+        if e.contains("nothing was changed") {
+            return format!("{e}\nSolve that, then uninstall again: Kiln needs its records to know what to undo.");
+        }
         format!(
             "Kiln can't read its own record of what it changed on this PC: {e}\n\
              Nothing was changed. If a newer Kiln made it, install that version and uninstall with it.\n\

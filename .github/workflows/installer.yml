@@ -89,11 +89,15 @@ jobs:
           printf 'x' >> "../../target/updates/tampered/$name"
           sign ours 98.0.0 "../../target/updates/renamed/$name"
           ls ../../target/updates/*
+      # A Kiln with a made-up next format of its state, put over the installed one (ADR 0114).
+      - name: a Kiln with a newer state format
+        if: github.ref_type != 'tag'
+        run: cargo build --locked -p kiln-cli -p kiln-daemon -p kiln-runtime --features kiln-state/next-format --target-dir target/next
       - name: install, update, upgrade, uninstall
         shell: powershell
         run: |
           $setup = Get-Item target\release\bundle\nsis\*-setup.exe
-          tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release" -Updates "$pwd\target\updates"
+          tests\ci\windows-installer.ps1 -Setup $setup.FullName -Build "$pwd\target\release" -Updates "$pwd\target\updates" -Next "$pwd\target\next\debug"
       - uses: actions/upload-artifact@v7
         with:
           name: kiln-setup

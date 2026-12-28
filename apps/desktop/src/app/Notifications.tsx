@@ -48,7 +48,7 @@ export function ago(at: number, now = Date.now() / 1000): string {
   return new Date(at * 1000).toLocaleDateString([], { day: "numeric", month: "short" });
 }
 
-const kindWord: Record<string, string> = { mail: "Mail", process: "Process", job: "Job" };
+const kindWord: Record<string, string> = { mail: "Mail", process: "Process", job: "Job", state: "Kiln" };
 
 const none: Notice[] = [];
 
