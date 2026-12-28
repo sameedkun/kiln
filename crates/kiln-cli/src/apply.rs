@@ -498,25 +498,56 @@ mod system {
     /// brings the ones in place up to date. PATH and shims that were never installed stay.
     ///
     /// [ADR 0096]: ../../../docs/adr/0096-in-app-updates.md
-    #[cfg(windows)]
     pub fn shims_refresh() -> Result<(), String> {
-        use kiln_runtime::shim::{SHIMS_DIR, Tool};
-        let shims = kiln_state::default_local_dir()
-            .ok_or("cannot determine Kiln's local data directory")?
-            .join(SHIMS_DIR);
-        let source = std::env::current_exe()
-            .map_err(|e| e.to_string())?
-            .with_file_name(format!("kiln-shim{}", std::env::consts::EXE_SUFFIX));
-        let mut count = 0;
-        for tool in Tool::ALL {
-            let target = shims.join(tool.file_name());
-            if target.is_file() {
-                copy_shim(&source, &target)?;
-                count += 1;
-            }
+        let (count, failed) = refresh_shims();
+        if !failed.is_empty() {
+            return Err(failed.join("\n"));
         }
+        crate::web::open_store()?
+            .shims_done()
+            .map_err(|e| e.to_string())?;
         say!("{count} shims are this Kiln's now.");
         Ok(())
+    }
+
+    fn same_file(a: &std::path::Path, b: &std::path::Path) -> bool {
+        let size = |p| std::fs::metadata(p).map(|m| m.len()).ok();
+        size(a).is_some()
+            && size(a) == size(b)
+            && matches!((std::fs::read(a), std::fs::read(b)), (Ok(a), Ok(b)) if a == b)
+    }
+
+    /// Brings every shim in place up to date, whatever becomes of the others: how many, and what went
+    /// wrong.
+    pub fn refresh_shims() -> (usize, Vec<String>) {
+        use kiln_runtime::shim::{SHIMS_DIR, Tool};
+        let (Some(local), Ok(me)) = (kiln_state::default_local_dir(), std::env::current_exe())
+        else {
+            return (0, Vec::new());
+        };
+        let source = me.with_file_name(format!("kiln-shim{}", std::env::consts::EXE_SUFFIX));
+        let mut count = 0;
+        let mut failed = Vec::new();
+        for tool in Tool::ALL {
+            let target = local.join(SHIMS_DIR).join(tool.file_name());
+            if !target.is_file() {
+                continue;
+            }
+            // One in use can't always be replaced, and this one needn't be.
+            if same_file(&source, &target) {
+                count += 1;
+                continue;
+            }
+            #[cfg(windows)]
+            let copied = copy_shim(&source, &target);
+            #[cfg(not(windows))]
+            let copied = install_executable(&source, &target);
+            match copied {
+                Ok(()) => count += 1,
+                Err(e) => failed.push(e),
+            }
+        }
+        (count, failed)
     }
 
     #[cfg(windows)]
@@ -613,14 +644,6 @@ mod system {
             .and_then(|_| std::fs::set_permissions(&temp, std::fs::Permissions::from_mode(0o755)))
             .and_then(|()| kiln_sys::rename_replace(&temp, dest))
             .map_err(|e| format!("cannot write {}: {e}", dest.display()))
-    }
-
-    /// Kiln has no setup outside Windows, so nothing runs this there.
-    #[cfg(not(windows))]
-    #[allow(clippy::unnecessary_wraps)] // the same signature as on Windows
-    pub fn shims_refresh() -> Result<(), String> {
-        say!("`kiln shims install` writes the shims again.");
-        Ok(())
     }
 
     /// `kiln shims install` on Linux ([ADR 0023]): copies of `kiln-shim` as `php` and
@@ -1002,7 +1025,7 @@ pub fn ca_info() -> Result<(), String> {
 
 pub use system::{
     LoginWords, apply_quietly, autostart_disable, autostart_enable, ca_trust, hosts_set,
-    login_item_enable, revert_quietly, shims_install, shims_refresh, undo,
+    login_item_enable, refresh_shims, revert_quietly, shims_install, shims_refresh, undo,
 };
 #[cfg(windows)]
 pub use system::{dns_set, path_off, path_on};

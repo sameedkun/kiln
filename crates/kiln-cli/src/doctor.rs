@@ -40,7 +40,7 @@ fn gather() -> Facts {
     let listeners = Listeners::now();
     let system = coexist::system_services();
     let php_on_path = crate::apply::which_on(&std::env::var("PATH").unwrap_or_default(), "php");
-    let store = match open_read_only() {
+    let store = match open_existing() {
         Ok(store) => store,
         Err(e) => {
             facts.state.open_error = Some(e);
@@ -71,13 +71,12 @@ fn gather() -> Facts {
     facts
 }
 
-/// The database as it is: no migration, no journal import (the doctor changes nothing).
 /// `kiln setup` ([ADR 0057] §1): what first-run onboarding asks about, from the same facts
 /// `kiln doctor` gathers. Reads only.
 ///
 /// [ADR 0057]: ../../../docs/adr/0057-first-run-onboarding.md
 pub fn setup() -> Result<(), String> {
-    let store = open_read_only()?;
+    let store = open_existing()?;
     let web = web_facts(&store);
     let php: Vec<String> = store
         .php_versions()
@@ -174,7 +173,10 @@ pub fn setup() -> Result<(), String> {
     Ok(())
 }
 
-pub(crate) fn open_read_only() -> Result<StateStore, String> {
+/// The state, for what only reads it: never created, and no journal imported. An older format is
+/// brought up to date as for any other command (ADR 0114), since the facts are read from tables of the new
+/// one.
+pub(crate) fn open_existing() -> Result<StateStore, String> {
     let dir = kiln_state::default_state_dir().ok_or("cannot determine the state directory")?;
     let db = dir.join(kiln_state::DB_FILE);
     if !db.is_file() {

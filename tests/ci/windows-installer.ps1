@@ -2,12 +2,14 @@
 # in another folder, an upgrade over a running Kiln, Kiln updating itself (ADR 0096), and both
 # ways to uninstall.
 #   windows-installer.ps1 -Setup <Kiln_x.y.z_x64-setup.exe> -Build <folder with the release programs>
-#       -Updates <folder of signed setups installer.yml made>
+#       -Updates <folder of signed setups installer.yml made> [-Next <folder with a newer Kiln's programs>]
 # For a throwaway machine only: it ends by removing everything of Kiln's.
 param(
     [Parameter(Mandatory)] [string] $Setup,
     [Parameter(Mandatory)] [string] $Build,
-    [Parameter(Mandatory)] [string] $Updates
+    [Parameter(Mandatory)] [string] $Updates,
+    # Programs of a Kiln whose state has a newer, made-up format. Not for a tag.
+    [string] $Next
 )
 $ErrorActionPreference = 'Continue'
 if (-not $env:CI) { throw 'this removes Kiln from the machine it runs on: CI only' }
@@ -263,6 +265,7 @@ Check 'Kiln 0.1.2 is installed, with sites, a proxy, a service that caught a mai
     try { Run "$installed\kiln.exe" park | Out-Null } finally { Pop-Location }
     Run "$installed\kiln.exe" proxy app 5173 | Out-Null
     Run "$installed\kiln.exe" group shop 'Client work' | Out-Null
+    Run "$installed\kiln.exe" shims install --yes | Out-Null
     Push-Location (Join-Path $projects 'shop')
     try { Run "$installed\kiln.exe" env use mailpit-1 --yes | Out-Null } finally { Pop-Location }
     if ([IO.File]::ReadAllText($script:dotenv) -notmatch 'MAIL_HOST=127\.0\.0\.1') { throw 'the .env was not changed' }
@@ -289,6 +292,85 @@ Check 'and back: programs only removed, 0.1.2 installed again, and it knows all 
     $different = Compare-Object $script:known @(Known)
     if ($different) { throw "not the same:`n$($different | Format-Table -AutoSize | Out-String -Width 200)" }
     if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
+}
+Check 'this Kiln again' {
+    Silent $Setup '/S'
+    if ((Run "$installed\kiln.exe" --version) -match '0\.1\.2') { throw 'still 0.1.2' }
+}
+if ($Next -and (Test-Path $Next)) {
+    $env:KILN_MADE_UP_FORMAT = '1'
+    Check 'a Kiln with a newer state format over it (ADR 0114): it keeps a copy, and knows all of that' {
+        Run "$installed\kiln.exe" shutdown | Out-Null
+        foreach ($program in 'kiln.exe', 'kilnd.exe', 'kiln-shim.exe') { Copy-Item (Join-Path $Next $program) $installed -Force }
+        # As the installer does after copying the files.
+        Run "$installed\kiln.exe" shutdown | Out-Null
+        if (Test-Path "$state\before") { throw 'stopping Kiln changed the state' }
+        # Not `shims refresh`: when that failed, the first command that upgrades has to do it.
+        Run "$installed\kiln.exe" services resume | Out-Null
+        $different = Compare-Object $script:known @(Known)
+        if ($different) { throw "not the same:`n$($different | Format-Table -AutoSize | Out-String -Width 200)" }
+        $script:copy = @(Get-ChildItem "$state\before")
+        if ($script:copy.Count -ne 1 -or $script:copy[0].Name -notmatch '^state-9--\d{8}-\d{6}\.db$') { throw "in before: $($script:copy.Name)" }
+        if ((Run "$installed\kiln.exe" state info) -notmatch 'Schema version:\s+10') { throw 'not the newer format' }
+        if (((& (Join-Path $shims 'php.exe') -v 2>&1 | Out-String) -replace '\s') -notmatch 'noPHPinstalledbyKiln') { throw 'the php shim can not read the newer format' }
+        New-Item -ItemType Directory -Force (Join-Path $projects 'late') | Out-Null
+        Set-Content (Join-Path $projects 'late\index.html') 'hello'
+        Push-Location (Join-Path $projects 'late')
+        try { Run "$installed\kiln.exe" link late | Out-Null } finally { Pop-Location }
+        Uninstall '/S'
+    }
+    # The very words of the guide, in both PowerShells, on a folder with a space and a write-ahead log in it.
+    $guide = [IO.File]::ReadAllText((Join-Path $PSScriptRoot '..\..\docs\guides\installing.md')) -replace "`r", ''
+    $steps = [regex]::Match($guide, '(?s)```powershell\n(   cd "\$env:APPDATA\\Kiln".*?)\n   ```').Groups[1].Value -replace '(?m)^   ', ''
+    foreach ($shell in 'powershell', 'pwsh') {
+        Check "the guide's step to put the copy in place, in $shell" {
+            if ($steps -notmatch 'FullName') { throw "not found in the guide: $steps" }
+            $away = Join-Path $env:RUNNER_TEMP "app data $shell"
+            New-Item -ItemType Directory -Force $away | Out-Null
+            Copy-Item $state (Join-Path $away 'Kiln') -Recurse -Force
+            Set-Content (Join-Path $away 'Kiln\state.db-wal') 'left over'
+            $script = Join-Path $env:RUNNER_TEMP 'steps.ps1'
+            [IO.File]::WriteAllText($script, "$steps`n")
+            $was = $env:APPDATA
+            # While a program has it open, nothing may change: a copy over it would destroy the newer records.
+            $db = Join-Path $away 'Kiln\state.db'
+            $newer = (Get-FileHash $db).Hash
+            $open = [IO.File]::Open($db, 'Open', 'Read', 'ReadWrite')
+            try { $env:APPDATA = $away; $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $script 2>&1 | Out-String } finally { $env:APPDATA = $was; $open.Dispose() }
+            if ($out -match 'Done\.') { throw "it says it is done with the file in use: $out" }
+            if ((Get-FileHash $db).Hash -ne $newer -or -not (Test-Path "$db-wal")) { throw "it changed a state in use: $out" }
+            # The folder it puts things aside in is named to the second.
+            Start-Sleep 1
+            try { $env:APPDATA = $away; $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $script 2>&1 | Out-String } finally { $env:APPDATA = $was }
+            if ($LASTEXITCODE -or $out -notmatch 'Done\.') { throw $out }
+            $now = Get-FileHash (Join-Path $away 'Kiln\state.db')
+            if ($now.Hash -ne (Get-FileHash $script:copy[0].FullName).Hash) { throw 'state.db is not the copy' }
+            if (@(Get-ChildItem (Join-Path $away 'Kiln') -Filter 'state.db*').Count -ne 1) { throw 'something of the newer state is left beside it' }
+            $aside = @(Get-ChildItem (Join-Path $away 'Kiln') -Recurse -File | Where-Object { $_.Name -like 'state.db*' -and $_.Directory.Name -like 'set-aside-*' })
+            if ($aside.Count -lt 2) { throw 'the newer state was not put aside' }
+            # Again, with no copy: nothing moves.
+            Remove-Item (Join-Path $away 'Kiln\before') -Recurse
+            try { $env:APPDATA = $away; $out = & $shell -NoProfile -ExecutionPolicy Bypass -File $script 2>&1 | Out-String } finally { $env:APPDATA = $was }
+            if ($now.Hash -ne (Get-FileHash (Join-Path $away 'Kiln\state.db')).Hash) { throw "without a copy it changed something: $out" }
+        }
+    }
+    Check 'and back by the guide: 0.1.2 knows what was known before the newer one, and the project is as it was' {
+        $script = Join-Path $env:RUNNER_TEMP 'steps.ps1'
+        $out = & powershell -NoProfile -ExecutionPolicy Bypass -File $script 2>&1 | Out-String
+        if ($LASTEXITCODE -or $out -notmatch 'Done\.') { throw $out }
+        Silent $oldSetup '/S'
+        if ((Run "$installed\kiln.exe" --version) -notmatch '0\.1\.2') { throw 'not 0.1.2' }
+        $different = Compare-Object $script:known @(Known)
+        if ($different) { throw "not the same:`n$($different | Format-Table -AutoSize | Out-String -Width 200)" }
+        if ((MailTotal) -ne 1) { throw 'the caught mail is gone' }
+        # Without spaces: PowerShell breaks a program's errors into lines, also inside a word.
+        # 0.1.2's setup leaves the newer shims, which say what to do.
+        $php = Join-Path $shims 'php.exe'
+        if (((& $php -v 2>&1 | Out-String) -replace '\s') -notmatch 'kilnshimsinstall') { throw 'the newer php shim does not say what to do' }
+        Run "$installed\kiln.exe" shims install --yes | Out-Null
+        if (((& $php -v 2>&1 | Out-String) -replace '\s') -notmatch 'noPHPinstalledbyKiln') { throw 'the php shim still is not 0.1.2''s' }
+    }
+    $env:KILN_MADE_UP_FORMAT = ''
 }
 Check 'this Kiln again, and it can undo what 0.1.2 changed in the project' {
     Silent $Setup '/S'

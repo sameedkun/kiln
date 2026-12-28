@@ -14,8 +14,9 @@
 | Two changes to one database, and one that is cut off | On a real MySQL that Kiln runs: snapshots and dumps during a rollback, two rollbacks, a shutdown, a `kiln` that is ended, a snapshot that is ended | `database_changes.rs`, in the Scenario |
 | A database of several gigabytes | Snapshot, rollback, load, drop, and every row compared | `big_database.rs`, by hand: ten minutes and 20 GB of room, more than CI should spend on each change. 3 GB on 2026-12-26; Kiln used 47 MB of memory |
 | Older states | Every format from 1 to 9 with data in every table; several programs that find an old one at once | `crates/kiln-state/src/schema.rs` |
+| A change of the state's format | With a made-up next format: the copy, a copy or a step that fails, who is told and where; no word of it in `--json`, a pipe, `kiln mcp`, `php` or `node` | `schema.rs`; `state_format.rs` in `kiln-cli`, `older_state.rs` in `kiln-daemon` and `kiln-runtime` |
 | Scenario | Real services end to end, crash and reboot, both ways to uninstall, the PC the same after | `tests/ci/windows-services.ps1`, on pull requests that touch what it tests |
-| Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused; the first public Kiln with sites, a service and a changed `.env`, this one over it, back, and forward again | `tests/ci/windows-installer.ps1`, same |
+| Installer | Install, upgrade over a running Kiln, signed update, tampered ones refused; the first public Kiln with sites, a service and a changed `.env`, this one over it, back, and forward again; a Kiln with a made-up next state format over it, and back by the very words of the guide, in PowerShell 5.1 and 7 | `tests/ci/windows-installer.ps1`, same |
 | App | Logic, pages, contrast; the built app end to end | Vitest, Playwright |
 | Documentation | The command reference and every `kiln` line against the program; links; each page with axe | `ci.yml` on Windows; `docs.yml` |
 | By hand | Beside a running Herd; trust prompts | `tests/manual` |

@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kiln_ops::{Journal, JournalEntry, JournalError, OpState, Receipt, Scope};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, Transaction, params};
 
 use crate::import::ImportReport;
 use crate::paths::{DB_FILE, LEGACY_JOURNAL_FILE};
@@ -21,6 +21,25 @@ pub enum StateError {
         found: i64,
         supported: i64,
     },
+    /// Only for something that reads and never upgrades, such as `php` in a terminal.
+    #[error(
+        "Kiln's records are still in an older Kiln's format ({found}, and this one uses {supported}). \
+         Open Kiln, or run `kiln sites`: that brings them up to date. If you went back to an older \
+         Kiln, run `kiln shims install` instead"
+    )]
+    TooOld { found: i64, supported: i64 },
+    #[error(
+        "this Kiln stores its records in a new format, and keeps a copy of the old ones first. That \
+         didn't work, so nothing was changed: {detail}"
+    )]
+    NoCopy { detail: String },
+    #[error(
+        "this Kiln couldn't bring its records to its new format, so nothing was changed: {detail}"
+    )]
+    NoUpgrade { detail: String },
+    /// The same as a moment ago, not tried again.
+    #[error("{0}")]
+    Lately(String),
     #[error("state database holds an invalid value in {column}: {detail}")]
     Invalid {
         column: &'static str,
@@ -42,6 +61,76 @@ pub enum StateError {
 pub struct OpenReport {
     /// Set when a legacy JSON Lines journal was found and imported.
     pub imported: Option<ImportReport>,
+}
+
+/// A change of the state's format, with the copy from before it ([ADR 0114]).
+///
+/// [ADR 0114]: ../../../docs/adr/0114-a-copy-before-the-format-changes.md
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upgrade {
+    pub from: i64,
+    pub to: i64,
+    pub copy: PathBuf,
+}
+
+impl Upgrade {
+    pub(crate) fn to_json(&self) -> String {
+        serde_json::json!({
+            "from": self.from,
+            "to": self.to,
+            "copy": self.copy.to_string_lossy(),
+        })
+        .to_string()
+    }
+
+    fn from_json(text: &str) -> Option<Self> {
+        let value: serde_json::Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            from: value["from"].as_i64()?,
+            to: value["to"].as_i64()?,
+            copy: value["copy"].as_str()?.into(),
+        })
+    }
+}
+
+impl std::fmt::Display for Upgrade {
+    /// For people, in full sentences.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "This Kiln stores its records in a new format ({}, before {}). A copy from before is in {}, for going back to an older Kiln.",
+            self.to,
+            self.from,
+            self.copy.display()
+        )
+    }
+}
+
+/// How long a program doesn't try an upgrade again that failed: `kilnd` opens the state many times a
+/// minute, and each try writes a copy.
+const NOT_AGAIN_FOR: std::time::Duration = std::time::Duration::from_secs(60);
+
+type Failed = Option<(PathBuf, std::time::Instant, String)>;
+static FAILED: std::sync::Mutex<Failed> = std::sync::Mutex::new(None);
+
+fn failed() -> std::sync::MutexGuard<'static, Failed> {
+    FAILED
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn failed_lately(file: &Path) -> Option<String> {
+    failed()
+        .as_ref()
+        .filter(|(path, at, _)| path == file && at.elapsed() < NOT_AGAIN_FOR)
+        .map(|(_, _, why)| why.clone())
+}
+
+fn remember_failed(file: &Path, e: &StateError) {
+    // Only what an upgrade failed with; a lock is gone a moment later.
+    if matches!(e, StateError::NoCopy { .. } | StateError::NoUpgrade { .. }) {
+        *failed() = Some((file.to_owned(), std::time::Instant::now(), e.to_string()));
+    }
 }
 
 /// The per-user state database. Implements [`Journal`], so the operation engine can use it
@@ -82,14 +171,91 @@ fn storage(e: impl std::error::Error + Send + Sync + 'static) -> JournalError {
 }
 
 impl StateStore {
-    /// Opens (creating if needed) the database at `path` and brings its schema up to date.
+    /// Opens (creating if needed) the database at `path` and brings its format up to date, after
+    /// keeping a copy of it as it was (ADR 0114). What was done waits in the state until it was said:
+    /// [`StateStore::take_unsaid_upgrade`].
     pub fn open(path: &Path) -> Result<Self, StateError> {
-        Self::init(Connection::open(path)?, path.display().to_string())
+        Self::init(
+            Connection::open(path)?,
+            path.display().to_string(),
+            Some(path),
+        )
+    }
+
+    /// Whether the shims are still an older Kiln's since the format changed.
+    pub fn shims_due(&self) -> Result<bool, StateError> {
+        Ok(self.setting(schema::SHIMS_DUE_KEY)?.is_some())
+    }
+
+    /// The shims are this Kiln's now.
+    pub fn shims_done(&mut self) -> Result<(), StateError> {
+        if self.shims_due()? {
+            self.conn.execute(
+                "DELETE FROM settings WHERE key = ?1",
+                [schema::SHIMS_DUE_KEY],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Opens the database at `path` to look at it, whatever older format it is in: nothing is created
+    /// or changed, and what a table lacks can't be read.
+    pub fn open_read_only(path: &Path) -> Result<Self, StateError> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        let store = Self {
+            conn,
+            location: path.display().to_string(),
+        };
+        let found = store.schema_version()?;
+        if found > schema::SCHEMA_VERSION {
+            return Err(StateError::TooNew {
+                location: store.location,
+                found,
+                supported: schema::SCHEMA_VERSION,
+            });
+        }
+        Ok(store)
+    }
+
+    /// [`StateStore::open_read_only`], for something that needs all of it and must not upgrade it.
+    ///
+    /// # Errors
+    /// [`StateError::TooOld`] while it is in an older format.
+    pub fn open_current(path: &Path) -> Result<Self, StateError> {
+        let store = Self::open_read_only(path)?;
+        match store.schema_version()? {
+            schema::SCHEMA_VERSION => Ok(store),
+            found => Err(StateError::TooOld {
+                found,
+                supported: schema::SCHEMA_VERSION,
+            }),
+        }
+    }
+
+    /// The change of format nobody has been told of yet. Whoever gets it says it: it is given once.
+    pub fn take_unsaid_upgrade(&mut self) -> Result<Option<Upgrade>, StateError> {
+        // Asked every few seconds, so it only writes when there is something.
+        if self.setting(schema::UPGRADED_KEY)?.is_none() {
+            return Ok(None);
+        }
+        let taken: Option<String> = self
+            .conn
+            .query_row(
+                "DELETE FROM settings WHERE key = ?1 RETURNING value",
+                [schema::UPGRADED_KEY],
+                |row| row.get(0),
+            )
+            .optional()?;
+        Ok(taken.as_deref().and_then(Upgrade::from_json))
     }
 
     /// A private in-memory database, for tests and dry runs.
     pub fn open_in_memory() -> Result<Self, StateError> {
-        Self::init(Connection::open_in_memory()?, ":memory:".into())
+        Self::init(Connection::open_in_memory()?, ":memory:".into(), None)
     }
 
     /// Opens `dir/state.db`, creating the directory if needed. If a legacy
@@ -114,8 +280,24 @@ impl StateStore {
         Ok((store, report))
     }
 
-    fn init(mut conn: Connection, location: String) -> Result<Self, StateError> {
+    fn init(
+        mut conn: Connection,
+        location: String,
+        file: Option<&Path>,
+    ) -> Result<Self, StateError> {
+        #[cfg(feature = "next-format")]
+        assert!(
+            std::env::var_os("KILN_MADE_UP_FORMAT").is_some(),
+            "this Kiln writes a made-up format, for tests: set KILN_MADE_UP_FORMAT to run it"
+        );
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        if let Some(why) = file.and_then(failed_lately) {
+            // Another program may have done it since.
+            let format: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+            if format < schema::SCHEMA_VERSION {
+                return Err(StateError::Lately(why));
+            }
+        }
         // WAL keeps readers (CLI) and the writer (daemon) from blocking each other; FULL
         // fsyncs every commit, so an acknowledged journal entry is durable.
         // Several processes setting up a fresh file at once can get "database is locked" here
@@ -127,7 +309,7 @@ impl StateStore {
                 conn.pragma_update_and_check(None, "journal_mode", "WAL", |_| Ok(()))?;
                 conn.pragma_update(None, "synchronous", "FULL")?;
                 conn.pragma_update(None, "foreign_keys", "ON")?;
-                schema::migrate(&mut conn, &location)
+                schema::migrate(&mut conn, &location, file).map(|_| ())
             })();
             match setup {
                 Ok(()) => break,
@@ -137,7 +319,12 @@ impl StateStore {
                 {
                     std::thread::sleep(std::time::Duration::from_millis(50));
                 }
-                Err(e) => return Err(e),
+                Err(e) => {
+                    if let (Some(file), false) = (file, matches!(e, StateError::TooNew { .. })) {
+                        remember_failed(file, &e);
+                    }
+                    return Err(e);
+                }
             }
         }
         Ok(Self { conn, location })

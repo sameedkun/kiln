@@ -23,7 +23,9 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
   load. Larger ones weren't tried.
 - Kept data runs again only on the series that wrote it, and needs its space twice for that.
 - After a Kiln with a newer state format has run, an older one refuses to start. No release has changed the format since
-  the first public one; a way back is designed ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)).
+  the first public one. One that does keeps a copy first, and the [guide](../guides/installing.md#go-back-to-an-older-kiln)
+  has the way back, by hand ([ADR 0114](../adr/0114-a-copy-before-the-format-changes.md)). What Kiln learnt since the update is
+  lost on that way.
 - An older Kiln goes over a newer one only after uninstalling "Kiln's programs only", which keeps all data. One before
   0.1.6 can't start services while an app or a service of your own is set up.
 - What an app or another program writes to a database while Kiln loads it isn't kept apart.

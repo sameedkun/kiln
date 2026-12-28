@@ -441,14 +441,15 @@ mod tests {
         u16,
         u16,
     ) {
+        // Below what systems hand out, and each test's own: another test beside this one can't get it.
+        static NEXT: std::sync::atomic::AtomicU16 = std::sync::atomic::AtomicU16::new(21_000);
         let dir = tempfile::tempdir().unwrap();
         let (store, _) = StateStore::open_dir(dir.path()).unwrap();
         let held = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let busy = held.local_addr().unwrap().port();
-        let free = (0..20)
-            .filter_map(|_| TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).ok())
-            .map(|l| l.local_addr().unwrap().port())
-            .find(|&p| p != busy && is_free(p))
+        let free = (0..200)
+            .map(|_| NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
+            .find(|&p| is_free(p))
             .expect("a free port");
         let preferred: &'static [u16] = Box::leak(vec![busy, free].into_boxed_slice());
         let kind = PortKind { preferred, ..HTTP };
