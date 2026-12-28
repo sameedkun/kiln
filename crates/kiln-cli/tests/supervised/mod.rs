@@ -21,6 +21,16 @@ impl Kiln {
     /// An instance of `version`, running, as `kiln service add` left it. `put` puts the programs into
     /// the folder it is given, and gets Kiln's own folder for downloads.
     pub fn with(kind: &str, version: &str, put: impl FnOnce(&Path, &Path)) -> Self {
+        Self::with_what_is_in(None, kind, version, put)
+    }
+
+    /// The same, beginning with the data and snapshots of a stopped `other` of that kind and version.
+    pub fn with_what_is_in(
+        other: Option<&Self>,
+        kind: &str,
+        version: &str,
+        put: impl FnOnce(&Path, &Path),
+    ) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let local = dir.path().join("Local").join("Kiln");
         let provider: &dyn ServiceProvider = kiln_services::provider(kind).unwrap();
@@ -43,11 +53,23 @@ impl Kiln {
             if let Some(user) = provider.user_config(&dirs)
                 && user.parent() == Some(dirs.instance())
             {
-                // What a user may have in it.
-                std::fs::write(user, "[mysqld]\nmax_connections=77\n").unwrap();
+                // What a user may have in it; and nothing here has to outlive the machine, so no write
+                // waits for the disk: many load at once on a slow one.
+                let own = "[mysqld]\nmax_connections=77\ninnodb_flush_log_at_trx_commit=0\ninnodb_doublewrite=0\n";
+                std::fs::write(user, own).unwrap();
             }
         }
-        provider.init_data(&dirs, &ports).unwrap();
+        match other {
+            None => provider.init_data(&dirs, &ports).unwrap(),
+            Some(other) => {
+                for folder in ["data", "snapshots"] {
+                    copy_tree(
+                        &other.instance().join(folder),
+                        &dirs.instance().join(folder),
+                    );
+                }
+            }
+        }
         let state = dir.path().join("Roaming").join("Kiln");
         let (mut store, _) = kiln_state::StateStore::open_dir(&state).unwrap();
         store
@@ -78,6 +100,11 @@ impl Kiln {
     /// Kiln's own folder in the sandbox.
     pub fn local(&self) -> PathBuf {
         self.root().join("Local").join("Kiln")
+    }
+
+    /// The instance's own folder.
+    pub fn instance(&self) -> PathBuf {
+        self.local().join("services").join(&self.name)
     }
 
     /// `kiln` with `args`, going on while the test does something else.
@@ -149,6 +176,19 @@ pub fn finished(child: Child) -> (bool, String) {
     let mut text = String::from_utf8_lossy(&out.stdout).into_owned();
     text.push_str(&String::from_utf8_lossy(&out.stderr));
     (out.status.success(), text)
+}
+
+pub fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
 }
 
 impl Drop for Kiln {
