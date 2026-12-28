@@ -2414,7 +2414,8 @@ Check 'that dump loads into an empty PostgreSQL, and is refused where its databa
     $out = & $Kiln db restore postgres-18 "$dumps\postgres-all.sql" --yes 2>&1 | Out-String
     $code = $LASTEXITCODE
     $global:LASTEXITCODE = 0
-    if ($code -eq 0 -or $out -notmatch 'replaces no database') { throw "it wasn't refused:`n$out" }
+    # PowerShell breaks a program's errors into lines, also inside a word.
+    if ($code -eq 0 -or ($out -replace '\s') -notmatch 'replacesnodatabase') { throw "it wasn't refused:`n$out" }
 }
 Say '== A service''s databases (ADR 0068)'
 Check 'kiln db create, list and drop: made, listed with its size, kept when the drop is declined, then gone' {
