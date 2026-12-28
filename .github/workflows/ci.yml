@@ -64,6 +64,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo clippy --workspace --all-targets --locked
       - run: cargo test --workspace --locked
         env:
@@ -125,6 +127,7 @@ jobs:
       # are repeated here. It embeds the pages built above.
       - uses: Swatinem/rust-cache@v2
         with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
           workspaces: apps/desktop/src-tauri -> ../../../target
       - name: the app's Rust side (fmt, clippy, tests, build)
         working-directory: apps/desktop/src-tauri

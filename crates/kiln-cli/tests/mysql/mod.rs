@@ -1,8 +1,11 @@
 //! A throwaway `MySQL` server and a sandbox for `kiln`, for the tests that need both.
 
+use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant};
 
 pub struct Server {
@@ -141,6 +144,50 @@ impl Drop for Server {
     }
 }
 
+/// The data of a new, empty server of each program, made once: a copy takes a second, and making it ten
+/// or more on a slow disk. It goes when no test uses it any more.
+static EMPTY: Mutex<BTreeMap<PathBuf, Weak<tempfile::TempDir>>> = Mutex::new(BTreeMap::new());
+
+thread_local! {
+    /// Kept by the test that runs here, so that those beside it needn't make it again.
+    static USED: RefCell<Vec<Arc<tempfile::TempDir>>> = const { RefCell::new(Vec::new()) };
+}
+
+fn empty_data(mysqld: &Path) -> Arc<tempfile::TempDir> {
+    let mut all = EMPTY.lock().unwrap_or_else(PoisonError::into_inner);
+    let kept = all.get(mysqld).and_then(Weak::upgrade);
+    let made = kept.unwrap_or_else(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let datadir = format!("--datadir={}", dir.path().join("data").display());
+        let made = Command::new(mysqld)
+            .args(["--no-defaults", "--initialize-insecure", &datadir])
+            .output()
+            .unwrap();
+        assert!(
+            made.status.success(),
+            "{}",
+            String::from_utf8_lossy(&made.stderr)
+        );
+        Arc::new(dir)
+    });
+    all.insert(mysqld.to_owned(), Arc::downgrade(&made));
+    USED.with(|used| used.borrow_mut().push(Arc::clone(&made)));
+    made
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let to = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &to);
+        } else {
+            std::fs::copy(entry.path(), to).unwrap();
+        }
+    }
+}
+
 /// Sets up `data` and serves it on a free port of 127.0.0.1.
 fn serve(bin: &Path, data: &Path) -> (u16, Child) {
     let mysqld = ["kiln-mysqld.exe", "mysqld.exe"]
@@ -148,18 +195,11 @@ fn serve(bin: &Path, data: &Path) -> (u16, Child) {
         .into_iter()
         .find(|p| p.is_file())
         .expect("KILN_TEST_MYSQL has no bin\\mysqld.exe");
-    // It makes the folder itself, but not the ones above it.
-    std::fs::create_dir_all(data.parent().unwrap()).unwrap();
+    let empty = empty_data(&mysqld);
+    copy_tree(&empty.path().join("data"), data);
+    // Who it is: the server gives itself a new one.
+    std::fs::remove_file(data.join("auto.cnf")).unwrap();
     let datadir = format!("--datadir={}", data.display());
-    let made = Command::new(&mysqld)
-        .args(["--no-defaults", "--initialize-insecure", &datadir])
-        .output()
-        .unwrap();
-    assert!(
-        made.status.success(),
-        "{}",
-        String::from_utf8_lossy(&made.stderr)
-    );
     // A port that is free now can be somebody's before the server gets to it, such as a client's own
     // end of a connection: then it ends, and another one is tried.
     for _ in 0..5 {
@@ -173,6 +213,9 @@ fn serve(bin: &Path, data: &Path) -> (u16, Child) {
                 "--no-defaults",
                 "--no-monitor",
                 "--mysqlx=OFF",
+                // Nothing here has to outlive the machine: no write waits for the disk.
+                "--innodb-flush-log-at-trx-commit=0",
+                "--innodb-doublewrite=0",
                 "--bind-address=127.0.0.1",
                 &datadir,
                 &format!("--port={port}"),

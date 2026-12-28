@@ -3,6 +3,9 @@ name: Scenario
 # The Windows services scenario on a clean runner (ADR 0039 §3, P3-13): real downloads, real
 # services, uninstall, and the machine compared before and after. Herd coexistence and the
 # certificate dialog need a desktop session and are checked by hand in the Windows VM.
+#
+# Three groups at once, each on a machine of its own, with the same programs built once. Every check
+# runs in exactly one of them, which the last job proves against tests/ci/windows-services.checks.txt.
 on:
   push:
     branches: [main]
@@ -22,12 +25,22 @@ on:
   schedule:
     - cron: "41 2 * * *"
   workflow_dispatch:
+    inputs:
+      downloads:
+        description: What Kiln downloads
+        type: choice
+        options: [fresh, kept]
+        default: fresh
 
 permissions:
   contents: read
+  # What a pull request's run tested, asked on main.
+  actions: read
+  pull-requests: read
 
 concurrency:
-  group: scenario-${{ github.ref }}
+  # A merge to main mustn't end the nightly run, which has the same ref.
+  group: scenario-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 
 env:
@@ -40,6 +53,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       run: ${{ steps.diff.outputs.run }}
+      build: ${{ steps.diff.outputs.build }}
       installer: ${{ steps.diff.outputs.installer }}
     steps:
       - uses: actions/checkout@v7
@@ -49,51 +63,131 @@ jobs:
         env:
           EVENT: ${{ github.event_name }}
           BASE: ${{ github.base_ref }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
-          if [ "$EVENT" != "pull_request" ]; then
+          # On main after a merge: whether the pull request's run tested exactly these files. It says so in
+          # an artifact, as main can have moved on since. Then only the build runs, which keeps its cache
+          # warm for the next pull request.
+          tested() {
+            local head run
+            head=$(gh api "repos/$GH_REPO/commits/$GITHUB_SHA/pulls" --jq '.[0].head.sha // empty') || return 1
+            [ -n "$head" ] || return 1
+            run=$(gh api "repos/$GH_REPO/actions/workflows/scenario.yml/runs?event=pull_request&status=success&head_sha=$head" --jq '.workflow_runs[0].id // empty') || return 1
+            [ -n "$run" ] || return 1
+            gh run download "$run" --name tested-tree --dir "$RUNNER_TEMP/tested" || return 1
+            [ "$(cat "$RUNNER_TEMP/tested/tree")" = "$(git rev-parse 'HEAD^{tree}')" ] || return 1
+            echo "tested by run $run"
+          }
+          # Its own line, so that a failure ends the step and isn't taken for "nothing changed".
+          files=
+          if [ "$EVENT" = "pull_request" ]; then files=$(git diff --name-only "origin/$BASE" HEAD); fi
+          echo "build=true" >> "$GITHUB_OUTPUT"
+          if [ "$EVENT" = "push" ] && tested; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+          elif [ "$EVENT" != "pull_request" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(crates/|Cargo\.(toml|lock)$|tests/ci/|tests/vm/windows/|\.github/workflows/scenario\.yml$)'; then
+          elif grep -qE '^(crates/|Cargo\.(toml|lock)$|tests/ci/|tests/vm/windows/|\.github/workflows/scenario\.yml$)' <<< "$files"; then
             echo "run=true" >> "$GITHUB_OUTPUT"
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "build=false" >> "$GITHUB_OUTPUT"
           fi
           # The installer (ADR 0093): what it is made of, and what stops, starts and removes Kiln.
           if [ "$EVENT" = "push" ]; then
             echo "installer=false" >> "$GITHUB_OUTPUT"
           elif [ "$EVENT" != "pull_request" ]; then
             echo "installer=true" >> "$GITHUB_OUTPUT"
-          elif git diff --name-only "origin/$BASE" HEAD | grep -qE '^(apps/desktop/(src-tauri/|package-lock\.json$)|Cargo\.toml$|scripts/release\.ps1$|crates/kiln-cli/src/(uninstall|daemon|updates|self_update)\.rs$|crates/kiln-state/|crates/kiln-cli/src/(state_format|apply)\.rs$|crates/kiln-runtime/src/shim\.rs$|docs/guides/installing\.md$|crates/kiln-supervisor/src/handle\.rs$|crates/kiln-sys/src/background\.rs$|tests/ci/windows-installer\.ps1$|\.github/workflows/(installer|scenario)\.yml$)'; then
+          elif grep -qE '^(apps/desktop/(src-tauri/|package-lock\.json$)|Cargo\.toml$|scripts/release\.ps1$|crates/kiln-cli/src/(uninstall|daemon|updates|self_update)\.rs$|crates/kiln-state/|crates/kiln-cli/src/(state_format|apply)\.rs$|crates/kiln-runtime/src/shim\.rs$|docs/guides/installing\.md$|crates/kiln-supervisor/src/handle\.rs$|crates/kiln-sys/src/background\.rs$|tests/ci/windows-installer\.ps1$|\.github/workflows/(installer|scenario)\.yml$)' <<< "$files"; then
             echo "installer=true" >> "$GITHUB_OUTPUT"
           else
             echo "installer=false" >> "$GITHUB_OUTPUT"
           fi
 
-  windows:
-    name: services, uninstall --${{ matrix.uninstall }} (windows-latest)
+  build:
+    name: programs and tests
     needs: changes
-    if: needs.changes.outputs.run == 'true'
+    if: needs.changes.outputs.build == 'true'
     runs-on: windows-latest
-    timeout-minutes: 60
-    # Both endings of a run: the data kept in the home folder, or deleted with Kiln (P3-12).
-    strategy:
-      fail-fast: false
-      matrix:
-        uninstall: [keep-data, delete-data]
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo build --workspace --bins --locked
-      # Run by the scenario, once it has a MySQL.
-      - run: cargo test --workspace --test databases --test redis --test redis_copy --test mongodb --test service_update --test database_changes --no-run --locked
+      # Only what was built now: an older test can be left in the cache's folder. The tests have the path of
+      # kiln.exe compiled in, so the groups put it all back where it is here.
+      - name: the tests on real servers
+        shell: bash
+        run: |
+          tests=(databases database_changes redis redis_copy mongodb service_update)
+          mkdir -p shared/deps
+          cargo test --workspace --locked --no-run --message-format=json "${tests[@]/#/--test=}" |
+            jq -r 'select(.reason == "compiler-artifact" and .executable != null and (.target.kind | index("test"))) | .executable' |
+            while IFS= read -r exe; do cp "$(cygpath "$exe")" shared/deps/; done
+          cp target/debug/kiln{,d,-supervisor,-helper,-shim}.exe shared/
+          ls -l shared shared/deps
+          [ "$(ls shared/deps | wc -l)" = "${#tests[@]}" ]
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.run == 'true'
+        with:
+          name: programs
+          path: shared
+          retention-days: 3
+          compression-level: 3
+          if-no-files-found: error
+
+  windows:
+    name: services, ${{ matrix.group }} (windows-latest)
+    needs: [changes, build]
+    if: needs.changes.outputs.run == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        group: [sites, databases, daemon]
+    env:
+      # The nightly run, and one by hand, download everything anew from its makers. A pull request begins
+      # with what main's last nightly run kept; Kiln checks each file again before it uses it.
+      KEPT: ${{ github.event_name == 'pull_request' || github.event_name == 'push' || inputs.downloads == 'kept' }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: programs
+          path: target/debug
+      - name: downloads of an earlier run
+        if: env.KEPT == 'true'
+        uses: actions/cache/restore@v6
+        with:
+          path: ${{ runner.temp }}/kiln-downloads
+          key: downloads-${{ matrix.group }}-${{ hashFiles('crates/kiln-services/src/**', 'crates/kiln-web/src/**') }}
+          restore-keys: downloads-${{ matrix.group }}-
       - name: scenario
         shell: powershell
-        run: tests\ci\windows-services.ps1 -Kiln "$pwd\target\debug\kiln.exe" -Uninstall ${{ matrix.uninstall }}
+        run: tests\ci\windows-services.ps1 -Kiln "$pwd\target\debug\kiln.exe" -Group ${{ matrix.group }} -Downloads "$env:RUNNER_TEMP\kiln-downloads"
+      # Only for main, whose caches every pull request can read; and by hand, to try a branch. While the pins
+      # stay the same it is kept as it is: a new PHP patch or Composer is downloaded until they change.
+      - name: keep the downloads
+        if: env.KEPT != 'true' && (github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch')
+        uses: actions/cache/save@v6
+        with:
+          path: ${{ runner.temp }}/kiln-downloads
+          key: downloads-${{ matrix.group }}-${{ hashFiles('crates/kiln-services/src/**', 'crates/kiln-web/src/**') }}
       - name: keep the scenario's log and snapshots
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: windows-scenario-${{ matrix.uninstall }}
+          name: windows-scenario-${{ matrix.group }}
           path: ${{ runner.temp }}/kiln-ci
+      - name: which checks ran
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: checks-${{ matrix.group }}
+          path: ${{ runner.temp }}/kiln-ci/checks-${{ matrix.group }}.txt
 
   installer:
     name: installer
@@ -101,20 +195,44 @@ jobs:
     if: needs.changes.outputs.installer == 'true'
     uses: ./.github/workflows/installer.yml
 
-  # The one check `main` requires of this workflow: both Windows jobs and the installer's
-  # passed, or a pull request had nothing for them to test.
+  # The one check `main` requires of this workflow: the groups ran every check once and passed, and so did
+  # the installer's, or there was nothing for them to test.
   done:
     name: scenario passed
-    needs: [changes, windows, installer]
+    needs: [changes, build, windows, installer]
     if: always()
     runs-on: ubuntu-latest
     steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        if: needs.changes.outputs.run == 'true'
+        with:
+          pattern: checks-*
+          path: ran
+          merge-multiple: true
+      # One more, one less, one twice or one renamed is a failure, whichever group it was in.
+      - name: every check ran exactly once
+        if: needs.changes.outputs.run == 'true'
+        run: |
+          wc -l ran/checks-*.txt
+          tr -d '\r' < tests/ci/windows-services.checks.txt | LC_ALL=C sort > want
+          cat ran/checks-*.txt | tr -d '\r' | LC_ALL=C sort > got
+          diff want got && echo "all $(wc -l < want), once each"
       - env:
           CHANGES: ${{ needs.changes.result }}
+          BUILD: ${{ needs.build.result }}
           WINDOWS: ${{ needs.windows.result }}
           INSTALLER: ${{ needs.installer.result }}
         run: |
-          echo "changes: $CHANGES, windows: $WINDOWS, installer: $INSTALLER"
+          echo "changes: $CHANGES, build: $BUILD, windows: $WINDOWS, installer: $INSTALLER"
           [ "$CHANGES" = "success" ] &&
+            { [ "$BUILD" = "success" ] || [ "$BUILD" = "skipped" ]; } &&
             { [ "$WINDOWS" = "success" ] || [ "$WINDOWS" = "skipped" ]; } &&
             { [ "$INSTALLER" = "success" ] || [ "$INSTALLER" = "skipped" ]; }
+      # What was tested, for main to compare after the merge.
+      - run: git rev-parse 'HEAD^{tree}' > tree
+      - uses: actions/upload-artifact@v7
+        if: needs.changes.outputs.run == 'true'
+        with:
+          name: tested-tree
+          path: tree

@@ -20,7 +20,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use kiln_services::{InstanceDirs, Release, provider};
-use supervised::Kiln;
+use supervised::{Kiln, copy_tree};
 
 /// An older patch of the series `Release` is of, with what differs.
 struct Older {
@@ -297,18 +297,5 @@ fn snapshots_come_first_and_a_patch_that_does_not_start_is_taken_back() {
             kept.contains(database) && kept.contains("before-update"),
             "{kept}"
         );
-    }
-}
-
-fn copy_tree(from: &Path, to: &Path) {
-    std::fs::create_dir_all(to).unwrap();
-    for entry in std::fs::read_dir(from).unwrap() {
-        let entry = entry.unwrap();
-        let to = to.join(entry.file_name());
-        if entry.file_type().unwrap().is_dir() {
-            copy_tree(&entry.path(), &to);
-        } else {
-            std::fs::copy(entry.path(), to).unwrap();
-        }
     }
 }

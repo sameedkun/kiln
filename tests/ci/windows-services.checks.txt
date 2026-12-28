@@ -1,0 +1,176 @@
+--keep-data and --delete-data can't be given together
+API v2: kiln.hello says 2; sites, services and the catalog are read through kiln --json
+Adminer lists Kiln's instances and logs in to PostgreSQL without a password
+Laravel broadcasts an event through it (a signed request Reverb checks)
+Laravel's cache, locks, tags, sessions, queues and limiters on Kiln's Redis (spike 03's checks)
+Meilisearch data survives a restart
+Meilisearch listens on 127.0.0.1 only
+MongoDB listens on 127.0.0.1 only
+OPcache (I-157, I-158): on in PHP 8.4 as in 8.5, an edit shows on the next request, and another copy of the same PHP doesn't keep Kiln's from starting
+PostgreSQL data survives a restart
+PostgreSQL listens on 127.0.0.1 only and runs without administrator rights
+PostgreSQL: a snapshot, and back to it
+PostgreSQL: pg_dump kiln_ci, restored as kiln_copy
+Redis data survives a restart (saved at shutdown)
+Redis listens on 127.0.0.1 only
+RustFS data survives a restart
+RustFS listens on 127.0.0.1 only (S3 and console)
+Windows shutting down (ADR 0094): the databases close by themselves, nothing is restarted meanwhile, and all come back
+Xdebug connects to an editor listening on 127.0.0.1:9003 (its init packet arrives)
+Xdebug modes (ADR 0088): profile on a trigger writes a cachegrind file, clear deletes it; a test run with --coverage gets Xdebug by itself
+a Go project: its command shown, then served at https://stock.test, back after a kill, its log read, gone with its site
+a Lua script run in database 1 acts on database 1
+a Python project: recognised by its manage.py, run by its own .venv, served at https://ledger.test, back after a kill
+a browser's WebSocket handshake is accepted
+a bucket is made, an object stored and read back
+a document is indexed and found
+a job dispatched by Laravel runs on it (the queue is Kiln's Redis)
+a mail sent by Laravel lands in Kiln's Mailpit
+a mail sent over SMTP is caught (Mailpit's API counts 1)
+a project's app has a supervisor of its own (ADR 0102): killed, the daemon brings the app back, and the services never notice
+a real FastAPI project, as its tutorial leaves it: known by its code, and each edit shows at https://menu.test
+a repository with two apps: linked in one go, each served at its own name, and nothing of the root
+a request the console signs for rustfs.test passes through the proxy (I-107)
+a request without a trigger stays on the plain workers
+a second instance moves off the first one's ports and says whose they are
+a second queue worker for the same site (ADR 0069): its own process, removed on its own
+a server Kiln doesn't run (ADR 0091): attached by port, its databases listed, made, dumped and snapshotted; never stopped by Kiln; detached
+a service defined through the API (ADR 0115): only from staged text, and kept only as the question showed it
+a service of the user's own (ADR 0110): defined from a file, run from its own folder, told from a stranger, and one bad file stops no other
+a service without a dump tool says where its data is and what keeps it
+a stop shuts MongoDB down through mongosh (its log says so), and its data survives
+a stop shuts PostgreSQL down cleanly (its log says so), and start brings it back
+a stop shuts Redis down cleanly (its log says so)
+a stop shuts it down cleanly (its own log says so), and start brings it back
+after a reboot (daemon and supervisor gone, daemon started as at login): services come back
+an existing dump is never overwritten
+automatic snapshots (ADR 0086): before migrations and a drop, pruned to the limit, kept past it, none while off
+back on MySQL 8.4
+both are listed as tools, not projects, so the app shows them with the proxies
+composer require laravel/reverb -W
+composer require predis/predis
+daemon start; services.status lists the instances through the API
+daemon stop
+data survives a restart
+data that was kept runs again as a new service (ADR 0111): a copy, the folder as it was, and never while it runs
+dump capture: dump() in a request goes to Kiln's dump server, not the page (ADR 0062)
+every pinned PECL build matches its SHA-256 on downloads.php.net
+every pinned Xdebug build matches its SHA-256 on xdebug.org
+https://mailpit.test: the inbox over HTTPS, with a certificate from Kiln's CA
+jobs: a preview stops at its confirmation, an apply runs, uninstall is refused
+kiln --json service list: shop.test uses mysql-8.4, read from its .env (ADR 0056)
+kiln --json sites: JSON Lines ending in one result, with the sites as data
+kiln --json undo without --confirmed: asks, stops with exit code 3, changes nothing
+kiln app enable: the login item starts the app in the tray; undo puts back what was there (ADR 0054 Â§6)
+kiln cache clear: the download cache is emptied; what is installed keeps working
+kiln code (ADR 0085): an editor found on PATH, chosen, opening a file at a line; nothing outside the site opens
+kiln config (ADR 0089): .env and php.ini checked before saving, backed up, restored; MySQL takes a setting and refuses a bad one
+kiln db create, list and drop: made, listed with its size, kept when the drop is declined, then gone
+kiln db dump mysql-8.4 shop: the Laravel app's database as a portable .sql file
+kiln db dump postgres-18: every database (pg_dumpall)
+kiln db mariadb-11.8: a database, a table, a row
+kiln db mongodb-9: a document in, the same document out
+kiln db mysql-8.4: a database, a table, a row
+kiln db postgres-17: a database, a table, a row
+kiln db postgres-18: a database, a table, a row
+kiln db redis-8.10: keys in database 0 and 1 stay apart
+kiln db restore mysql-8.4 shop.sql shop_copy: a new database with the same rows
+kiln db restore over a database that holds data (I-116): refused without --yes, a snapshot kept with it
+kiln db snapshot and rollback (ADR 0079): a table deleted after the snapshot is back, and the state before is kept too
+kiln dns on: Kiln's rule added through the helper, kilnd answers, any .test name reaches this PC
+kiln doctor warns about the instance
+kiln domain (ADR 0083): another name serves the site and goes again; APP_URL follows kiln secure and unsecure on the site's own name only
+kiln env show: the project's .env, secrets hidden, Kiln's keys marked in --json
+kiln env use mailpit-1
+kiln env use redis-8.10 --cache --session --queue: old and new values shown, then journaled
+kiln env use reverb-shop: its project by default, BROADCAST_CONNECTION and REVERB_*
+kiln footprint: Kiln's processes with their memory, and its folders on disk
+kiln git (ADR 0075): branches read, no switch over changes, a worktree served as its own site, then removed
+kiln group shop "Acme Corp" (ADR 0074): in the sites list with its group, then out of it
+kiln history lists the wiring that is still in effect
+kiln import herd maps herd.yml's services into kiln.toml
+kiln init (ADR 0080): a clone without vendor, .env or its storage link set up on MySQL and served; a second run has nothing to do; kiln doctor <site> (ADR 0081) finds what it lacks first, and nothing after
+kiln logs: every log Kiln knows of, and following one through the daemon (ADR 0059)
+kiln mcp access isolate (ADR 0100): two worktrees with their own databases made, tested and rolled back by an assistant; the main site's left alone; what it did is recorded
+kiln mcp: an MCP session reads sites; changes refused until allowed, then made (ADR 0066)
+kiln migrate databases (ADR 0097): PostgreSQL 17 to 18, checked; 18 to 17 refused
+kiln migrate databases redis-8.8 redis-8.10 (ADR 0113): between Kiln's own, into a number that is free
+kiln migrate sites (ADR 0101): the parked folder, link, secured site with its PHP and proxy of a made-up Herd are served; a second run changes nothing; --undo takes them back
+kiln new blog --template wordpress --db mysql-8.4 (P4D-07): from wordpress.org, its database made, wp-config.php written, its installer served
+kiln new hello --template empty (ADR 0070): a folder with a first page, served at once
+kiln new shop --db mysql-8.4: created, its .env pointed at MySQL, migrated there
+kiln php ext add redis: checked, placed, turned on; phpredis talks to Kiln's Redis
+kiln php xdebug off: the debug worker is gone, the cookie gets the plain workers
+kiln php xdebug on: fetched, checked, loaded by a debug worker of its own
+kiln queue (ADR 0107): what waits and what failed on a real app, run again, deleted only when asked, nothing it was given shown
+kiln record and kiln queries (ADR 0105): a loop found by its line on a real Laravel app, no value kept, other workers untouched
+kiln requests shop: the access log gives its count, median and slowest requests (ADR 0065)
+kiln run (ADR 0084): a site's artisan with its PHP, nothing but its own tools, a failure fails; a run job stops with the php it started, and only run jobs stop
+kiln service add queue --project shop: php artisan queue:listen, kept up by Kiln
+kiln service add reverb --project shop: php artisan reverb:start, kept up by Kiln, on loopback
+kiln service add scheduler --project shop: php artisan schedule:work
+kiln service add vite without node_modules: refused, naming npm install
+kiln service updates (ADR 0090): every instance on Kiln's pin; update and rollback say why they do nothing
+kiln services up in the project: reuses, adds, starts and wires what kiln.toml lists
+kiln settings: the TLD, the ports and who picked them, PHP workers (ADR 0058)
+kiln setup: what onboarding asks about, as it is on this runner (ADR 0057)
+kiln share shop (ADR 0076): a trycloudflare.com address that serves the site, and nothing new on the network
+kiln share shop --lan (ADR 0076 Â§4): one listener on the private address, serving that site to any name, gone after --stop
+kiln tinker shop (ADR 0079): PHP run in the app with its PHP
+kiln undo puts the .env back byte for byte
+kiln uninstall --delete-data: the services' data deleted with Kiln
+kiln uninstall --keep-data: the services' data copied to the home folder first
+kiln uninstall refuses while services hold data, and changes nothing
+kiln updates: PHP patches from windows.php.net; GitHub only once turned on (ADR 0064)
+mailpit.test serves the inbox through Kiln's web server, with its mail
+mongosh left nothing outside Kiln's folders and sent no usage data
+neither keeps a binary log (I-114)
+notifications (ADR 0087): kilnd tells of mail Mailpit caught and of a long job done, keeps them, clears them
+only loopback listens on their ports (no X plugin on 33060)
+php install 8.5 (with phpredis, ADR 0072), web install and web start (plain HTTP, for the tools)
+phpMyAdmin opens logged in, with Kiln's MySQL and MariaDB instances, on PHP 8.5
+public/hot without its Vite (I-110): a command that leaves it takes it away again, and the site check reports one
+rollback with GTIDs on, as in MySQL 9.7 (I-112): a new snapshot, one from an older Kiln, and one that does not load
+rustfs.test serves its web console (P4D-05)
+servers.json follows the services: instances added after the tools are listed
+service add mailpit: downloaded, checked, running on loopback
+service add mariadb --version 11.8: beside it, on another port
+service add meilisearch: from GitHub, running on loopback
+service add mongodb: from MongoDB, with mongosh, running on loopback
+service add mysql --version 8.4: from Oracle, set up and running on loopback
+service add pgadmin: from PostgreSQL 18's zip, on loopback, its own settings, Kiln's servers listed
+service add postgres (18): beside it, on another port
+service add postgres --version 17: from EDB, set up and running on loopback
+service add redis --version 8.8: beside it, on another port
+service add redis: from redis-windows, running on loopback
+service add rustfs: from GitHub, running on loopback
+service add stripe --project shop: refused without a key, then stripe listen with the key kept off its command line and log
+service data-folder: a new service is made in the folder chosen, the others stay (ADR 0092 Â§5)
+service port mailpit-1 http=8125: mailpit.test follows it
+service restart reverb-shop: it comes back
+service start refuses a port another program took, naming it
+service start works once the other program is gone
+service stop closes its ports; start brings it back with its mail
+service stop queue-shop: no queue process is left (its own process tree is ended)
+service.restart through the API (the CLI does it, under its lock)
+services keep running through kiln web stop
+tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs
+tests/databases.rs: the real kiln against throwaway MySQL servers
+tests/mongodb.rs (ADR 0113): MongoDB copied with its own tools, downloaded for it, on throwaway servers
+tests/redis.rs and redis_copy.rs (ADR 0113): Redis 8.8 copied into 8.10 key by key, on throwaway servers
+tests/service_update.rs (ADR 0090): Redis and MariaDB from an older patch to Kiln's and back, with data
+that dump loads into an empty PostgreSQL, and is refused where its databases are (I-197)
+the Stripe CLI pin is the SHA-256 in Stripe's own checksums file
+the XDEBUG_SESSION cookie and ?XDEBUG_SESSION_START reach the debug worker
+the app migrates and serves pages on mariadb-11.8
+the app migrates and serves pages on postgres-18
+the app serves pages on MySQL 8.4
+the console answers
+the dev processes are removed; the project stays
+the page of a service of the user's own (I-160): it takes no site's name, and goes when its file has none any more
+the services supervisor crashes: the daemon brings every service back
+tool add adminer: from GitHub, served as adminer.test
+tool add phpmyadmin: from phpmyadmin.net, served as pma.test
+tool remove adminer: the site and its files go
+uninstall left the project's .env as it was: still pointed at MySQL
+worktrees ready to use (ADR 0098): two made at once with their own databases, on the main site's PHP and HTTPS; a change in one reaches neither the other nor the main site; removal keeps a database unless told
