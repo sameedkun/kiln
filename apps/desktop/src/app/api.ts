@@ -325,8 +325,10 @@ export interface LogTail {
 }
 
 export interface Footprint {
-  processes: { label: string; count: number; memory_bytes: number; cpu_percent: number }[];
+  // private_bytes: their own memory, without what they share; null when Windows doesn't tell.
+  processes: { label: string; count: number; memory_bytes: number; private_bytes: number | null; cpu_percent: number }[];
   memory_bytes: number;
+  private_bytes: number | null;
   folders: { label: string; path: string; bytes: number }[];
   disk_bytes: number;
   cache_bytes: number;

@@ -13,6 +13,57 @@ use serde_json::json;
 const SAMPLE: Duration = Duration::from_millis(500);
 
 const SUPERVISOR: &str = "Kiln's supervisor";
+const APP: &str = "Kiln's app";
+/// The processes that draw the app's window. They are Microsoft's program, outside Kiln's
+/// folders, but run for Kiln's window only.
+#[cfg_attr(not(windows), allow(dead_code))]
+const APP_WEBVIEW: &str = "Kiln's app (WebView2)";
+#[cfg_attr(not(windows), allow(dead_code))]
+const WEBVIEW_EXE: &str = "msedgewebview2.exe";
+
+/// The processes of one kind, added up.
+#[derive(Debug, Clone, PartialEq)]
+struct Group {
+    label: String,
+    count: usize,
+    /// Working sets: what several processes share is in here once for each.
+    memory: u64,
+    /// Their own memory only, unless Windows didn't tell for one of them.
+    private: Option<u64>,
+    committed: u64,
+    cpu: f64,
+}
+
+/// The `WebView2` processes that belong to the apps `apps`: what they started, and what those
+/// started. Other programs' are left out. A process number is used again, so a parent counts
+/// only if it is older than its child (`started`).
+#[must_use]
+#[cfg_attr(not(windows), allow(dead_code))]
+pub fn webviews_of<S: std::hash::BuildHasher>(
+    apps: &[u32],
+    all: &[(u32, String)],
+    parents: &std::collections::HashMap<u32, u32, S>,
+    started: &dyn Fn(u32) -> Option<u64>,
+) -> Vec<u32> {
+    let mut found: Vec<u32> = Vec::new();
+    loop {
+        let more: Vec<u32> = all
+            .iter()
+            .filter(|(pid, exe)| exe.eq_ignore_ascii_case(WEBVIEW_EXE) && !found.contains(pid))
+            .filter(|(pid, _)| {
+                parents.get(pid).is_some_and(|parent| {
+                    (apps.contains(parent) || found.contains(parent))
+                        && matches!((started(*parent), started(*pid)), (Some(p), Some(c)) if p <= c)
+                })
+            })
+            .map(|(pid, _)| *pid)
+            .collect();
+        if more.is_empty() {
+            return found;
+        }
+        found.extend(more);
+    }
+}
 
 /// What a Kiln process is, from where its program is.
 #[must_use]
@@ -30,7 +81,7 @@ pub fn label_of(image: &Path, local: &Path, kiln_dir: &Path) -> Option<String> {
         return Some(
             match stem.as_str() {
                 "kilnd" => "Kiln's daemon",
-                "kiln-desktop" => "Kiln's app",
+                "kiln-desktop" => APP,
                 "kiln-supervisor" => SUPERVISOR,
                 "kiln" => "kiln (a command)",
                 _ => return Some(stem),
@@ -50,23 +101,36 @@ pub fn label_of(image: &Path, local: &Path, kiln_dir: &Path) -> Option<String> {
     })
 }
 
-/// Kiln's processes, grouped by what they are: (label, count, memory in bytes, CPU %).
+/// Kiln's processes, grouped by what they are.
 #[cfg(windows)]
-fn processes(local: &Path, kiln_dir: &Path) -> Vec<(String, usize, u64, f64)> {
+fn processes(local: &Path, kiln_dir: &Path) -> Vec<Group> {
     use kiln_sys::win::{Process, processes};
-    let mine = processes()
-        .unwrap_or_default()
-        .into_iter()
+    let all = processes().unwrap_or_default();
+    let open = |pid: u32| Process::open_for_query(pid).ok().flatten();
+    let mut mine = all
+        .iter()
+        .map(|(pid, _)| *pid)
         // Not this command itself.
-        .filter(|(pid, _)| *pid != std::process::id())
-        .filter_map(|(pid, _)| {
-            let process = Process::open_for_query(pid).ok().flatten()?;
+        .filter(|pid| *pid != std::process::id())
+        .filter_map(|pid| {
+            let process = open(pid)?;
             let label = label_of(&process.image_path().ok()?, local, kiln_dir)?;
             Some((pid, label, process))
         })
         .collect::<Vec<_>>();
-    // A supervisor's own child is no second one, but the companion of an app (ADR 0102 §7).
     let parents = kiln_sys::win::process_parents().unwrap_or_default();
+    let apps: Vec<u32> = mine
+        .iter()
+        .filter(|(_, label, _)| label == APP)
+        .map(|(pid, ..)| *pid)
+        .collect();
+    let started = |pid: u32| open(pid)?.started().ok();
+    for pid in webviews_of(&apps, &all, &parents, &started) {
+        if let Some(process) = open(pid) {
+            mine.push((pid, APP_WEBVIEW.to_owned(), process));
+        }
+    }
+    // A supervisor's own child is no second one, but the companion of an app (ADR 0102 §7).
     let supervisors: Vec<u32> = mine
         .iter()
         .filter(|(_, label, _)| label == SUPERVISOR)
@@ -89,29 +153,43 @@ fn processes(local: &Path, kiln_dir: &Path) -> Vec<(String, usize, u64, f64)> {
     std::thread::sleep(SAMPLE);
     let cpus = std::thread::available_parallelism()
         .map_or(1.0, |n| f64::from(u32::try_from(n.get()).unwrap_or(1)));
-    let mut groups: Vec<(String, usize, u64, f64)> = Vec::new();
+    let mut groups: Vec<Group> = Vec::new();
     for ((label, process), before) in mine.iter().zip(before) {
-        let Some((memory, cpu)) = process.usage().ok() else {
+        let Ok(now) = process.usage() else {
             continue;
         };
-        let used = before.map_or(Duration::ZERO, |(_, b)| cpu.saturating_sub(b));
+        let used = before.map_or(Duration::ZERO, |b| now.cpu.saturating_sub(b.cpu));
         let percent = used.as_secs_f64() / SAMPLE.as_secs_f64() / cpus * 100.0;
-        match groups.iter_mut().find(|g| g.0 == *label) {
+        match groups.iter_mut().find(|g| g.label == *label) {
             Some(g) => {
-                g.1 += 1;
-                g.2 += memory;
-                g.3 += percent;
+                g.count += 1;
+                g.memory += now.memory;
+                g.private = g.private.zip(now.private).map(|(a, b)| a + b);
+                g.committed += now.committed;
+                g.cpu += percent;
             }
-            None => groups.push((label.clone(), 1, memory, percent)),
+            None => groups.push(Group {
+                label: label.clone(),
+                count: 1,
+                memory: now.memory,
+                private: now.private,
+                committed: now.committed,
+                cpu: percent,
+            }),
         }
     }
-    groups.sort_by_key(|g| std::cmp::Reverse(g.2));
+    groups.sort_by_key(|g| std::cmp::Reverse(g.private.unwrap_or(g.memory)));
     groups
 }
 
 #[cfg(not(windows))]
-fn processes(_local: &Path, _kiln_dir: &Path) -> Vec<(String, usize, u64, f64)> {
+fn processes(_local: &Path, _kiln_dir: &Path) -> Vec<Group> {
     Vec::new()
+}
+
+/// All groups' own memory together, if it is known for each.
+fn private_together(groups: &[Group]) -> Option<u64> {
+    groups.iter().map(|g| g.private).sum()
 }
 
 /// The size of everything under `path`, not following links.
@@ -191,6 +269,38 @@ fn megabytes(bytes: u64) -> String {
     format!("{}.{} MB", tenths / 10, tenths % 10)
 }
 
+/// The processes' part of `kiln footprint`, as text.
+fn say_running(running: &[Group]) {
+    let own = |bytes: Option<u64>| bytes.map_or_else(|| "?".to_owned(), megabytes);
+    say!(
+        "{:<42} {:>10}  {:>11}",
+        "Running:",
+        "Own memory",
+        "With shared"
+    );
+    for g in running {
+        let many = if g.count > 1 {
+            format!(" ×{}", g.count)
+        } else {
+            String::new()
+        };
+        say!(
+            "  {:<40} {:>10}  {:>11}  {:>5.1}% CPU",
+            format!("{}{many}", g.label),
+            own(g.private),
+            megabytes(g.memory),
+            g.cpu
+        );
+    }
+    say!(
+        "  {:<40} {:>10}  {:>11}",
+        "Together",
+        own(private_together(running)),
+        megabytes(running.iter().map(|g| g.memory).sum())
+    );
+    say!("Memory that processes share is in \"With shared\" once for each of them.");
+}
+
 fn local_dir() -> Result<PathBuf, String> {
     kiln_state::default_local_dir()
         .ok_or_else(|| "cannot determine Kiln's local data directory".to_owned())
@@ -208,13 +318,17 @@ pub fn footprint() -> Result<(), String> {
     let disk = folders(&local, state.as_deref());
     if crate::out::json() {
         crate::out::data(json!({
-            "processes": running.iter().map(|(label, count, memory, cpu)| json!({
-                "label": label,
-                "count": count,
-                "memory_bytes": memory,
-                "cpu_percent": (cpu * 10.0).round() / 10.0,
+            "processes": running.iter().map(|g| json!({
+                "label": g.label,
+                "count": g.count,
+                "memory_bytes": g.memory,
+                "private_bytes": g.private,
+                "committed_bytes": g.committed,
+                "cpu_percent": (g.cpu * 10.0).round() / 10.0,
             })).collect::<Vec<_>>(),
-            "memory_bytes": running.iter().map(|g| g.2).sum::<u64>(),
+            "memory_bytes": running.iter().map(|g| g.memory).sum::<u64>(),
+            "private_bytes": private_together(&running),
+            "committed_bytes": running.iter().map(|g| g.committed).sum::<u64>(),
             "folders": disk.iter().map(|(label, path, bytes)| json!({
                 "label": label,
                 "path": path,
@@ -228,24 +342,7 @@ pub fn footprint() -> Result<(), String> {
     if running.is_empty() {
         say!("No Kiln process is running.");
     } else {
-        say!("Running:");
-        for (label, count, memory, cpu) in &running {
-            let many = if *count > 1 {
-                format!(" ×{count}")
-            } else {
-                String::new()
-            };
-            say!(
-                "  {:<40} {:>10}  {cpu:>5.1}% CPU",
-                format!("{label}{many}"),
-                megabytes(*memory)
-            );
-        }
-        say!(
-            "  {:<40} {:>10}",
-            "Together",
-            megabytes(running.iter().map(|g| g.2).sum())
-        );
+        say_running(&running);
     }
     say!("On disk:");
     for (label, path, bytes) in &disk {
@@ -336,6 +433,55 @@ mod tests {
             label("C:\\Users\\a\\AppData\\Local\\KilnOther\\x.exe"),
             None
         );
+    }
+
+    #[test]
+    fn the_apps_webviews_are_counted_and_nobody_elses() {
+        let all: Vec<(u32, String)> = [
+            (10, "kiln-desktop.exe"),
+            (11, "msedgewebview2.exe"), // the app's
+            (12, "MSEdgeWebView2.exe"), // its renderer
+            (13, "crashpad.exe"),       // started by it, but no WebView2
+            (20, "teams.exe"),
+            (21, "msedgewebview2.exe"), // another program's
+            (22, "msedgewebview2.exe"),
+            (30, "msedgewebview2.exe"), // its parent ended; the app got that number later
+        ]
+        .map(|(pid, exe)| (pid, exe.to_owned()))
+        .into();
+        let parents = std::collections::HashMap::from([
+            (10, 1),
+            (11, 10),
+            (12, 11),
+            (13, 11),
+            (21, 20),
+            (22, 21),
+            (30, 10),
+        ]);
+        let started = |pid: u32| Some(if pid == 30 { 5 } else { u64::from(pid) });
+        assert_eq!(webviews_of(&[10], &all, &parents, &started), [11, 12]);
+        assert_eq!(
+            webviews_of(&[], &all, &parents, &started),
+            Vec::<u32>::new()
+        );
+        assert_eq!(
+            webviews_of(&[10], &all, &parents, &|_| None),
+            Vec::<u32>::new()
+        );
+    }
+
+    #[test]
+    fn own_memory_is_only_added_up_when_it_is_known_for_all() {
+        let group = |private| Group {
+            label: "x".into(),
+            count: 1,
+            memory: 10,
+            private,
+            committed: 12,
+            cpu: 0.0,
+        };
+        assert_eq!(private_together(&[group(Some(3)), group(Some(4))]), Some(7));
+        assert_eq!(private_together(&[group(Some(3)), group(None)]), None);
     }
 
     #[test]

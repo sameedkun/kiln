@@ -212,8 +212,9 @@ describe("Settings", () => {
     answers["setup.status"] = () => ({ ready: true, web: { installed: true, running: true } });
     answers["updates.kiln"] = () => ({ kiln: { version: "0.1.0", checking: true, latest: "v0.2.0", update: true, can_install: false, error: null, page: "https://github.com/sameedkun/kiln/releases" } });
     answers["footprint.get"] = () => ({
-      processes: [{ label: "PHP 8.4.27 workers", count: 4, memory_bytes: 90_000_000, cpu_percent: 0.4 }],
-      memory_bytes: 90_000_000,
+      processes: [{ label: "PHP 8.4.27 workers", count: 4, memory_bytes: 94_371_840, private_bytes: 31_457_280, cpu_percent: 0.4 }],
+      memory_bytes: 94_371_840,
+      private_bytes: 31_457_280,
       folders: [{ label: "Download cache", path: "C:/k/downloads", bytes: 104_857_600 }],
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
@@ -221,6 +222,9 @@ describe("Settings", () => {
     const went: string[] = [];
     const { unmount } = shell(<Settings tab="about" setUp={() => {}} go={(page) => went.push(page)} />);
     expect(await screen.findByText("PHP 8.4.27 workers")).toBeTruthy();
+    // Their own memory; what they share is said on it, not added up.
+    expect(screen.getByText("30.0 MB").title).toBe("90.0 MB with what is shared");
+    expect(screen.getByText("30.0 MB together")).toBeTruthy();
     expect(screen.getByText("100.0 MB")).toBeTruthy();
     expect(screen.getByRole("button", { name: "Clear the download cache" })).toBeTruthy();
     expect(await screen.findByText("Kiln 0.2.0 is out.")).toBeTruthy();

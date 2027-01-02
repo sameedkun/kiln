@@ -1996,6 +1996,8 @@ Check 'kiln footprint: Kiln''s processes with their memory, and its folders on d
         if (-not ($data.processes | Where-Object { $_.label -like "$label*" -and $_.memory_bytes -gt 0 })) { throw "no $label process in: $($data.processes.label -join ', ')" }
     }
     if (-not ($data.processes | Where-Object { $_.label -like 'mysql *' })) { throw "no MySQL in: $($data.processes.label -join ', ')" }
+    # Their own memory is part of all they have in memory (a runner's Windows tells it).
+    foreach ($p in $data.processes) { if ($p.private_bytes -le 0 -or $p.private_bytes -gt $p.memory_bytes) { throw "$($p.label): $($p.private_bytes) own of $($p.memory_bytes)" } }
     if (-not ($data.folders | Where-Object { $_.label -eq 'PHP' -and $_.bytes -gt 10MB })) { throw "PHP's folder: $($data.folders | ConvertTo-Json)" }
     if ($data.cache_bytes -le 0) { throw 'the download cache is empty' }
     Expect '"memory_bytes"' (Kiln daemon call footprint.get)

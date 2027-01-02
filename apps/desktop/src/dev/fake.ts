@@ -857,11 +857,12 @@ export function fakeDaemon({ scenario, dns, webStopped = false }: { scenario: Sc
     "node.available": () => ({ releases: [{ line: 24, version: "24.11.0", lts: "Krypton", date: "2026-11-01", installed: true }] }),
     "footprint.get": () => ({
       processes: [
-        { label: "Web server", count: 1, memory_bytes: 38_000_000, cpu_percent: 0.1 },
-        { label: "PHP 8.5.1 workers", count: 4, memory_bytes: 92_000_000, cpu_percent: 0.3 },
-        { label: "Kiln's app (WebView2)", count: 7, memory_bytes: 123_000_000, cpu_percent: 0.4 },
+        { label: "Web server", count: 1, memory_bytes: 38_000_000, private_bytes: 21_000_000, cpu_percent: 0.1 },
+        { label: "PHP 8.5.1 workers", count: 4, memory_bytes: 92_000_000, private_bytes: 34_000_000, cpu_percent: 0.3 },
+        { label: "Kiln's app (WebView2)", count: 7, memory_bytes: 423_000_000, private_bytes: 160_000_000, cpu_percent: 0.4 },
       ],
-      memory_bytes: 253_000_000,
+      memory_bytes: 553_000_000,
+      private_bytes: 215_000_000,
       folders: [{ label: "Download cache", path: `${DIR}\\downloads`, bytes: 104_857_600 }],
       disk_bytes: 104_857_600,
       cache_bytes: 104_857_600,
