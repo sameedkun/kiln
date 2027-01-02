@@ -270,7 +270,7 @@ function FootprintSection() {
   const f = footprint.data;
   return (
     <>
-      <Section title="Memory and CPU" meta={f ? `${size(f.memory_bytes)} together` : undefined} action={<Button variant="quiet" size="sm" disabled={footprint.loading} onClick={footprint.reload}>{footprint.loading ? "Measuring…" : "Measure again"}</Button>}>
+      <Section title="Memory and CPU" meta={f ? `${size(f.private_bytes ?? f.memory_bytes)} together` : undefined} action={<Button variant="quiet" size="sm" disabled={footprint.loading} onClick={footprint.reload}>{footprint.loading ? "Measuring…" : "Measure again"}</Button>}>
         <ReadState as="li" read={footprint} what="how much Kiln uses" />
         {f && f.processes.length === 0 && <li className="border-b border-line px-1 py-4 text-[13px] text-text-2">No Kiln process is running.</li>}
         {f?.processes.map((p) => (
@@ -279,7 +279,7 @@ function FootprintSection() {
               {p.label}
               {p.count > 1 && <span className="figures ml-1.5 text-text-3">×{p.count}</span>}
             </span>
-            <span className="figures text-right text-[12.5px]">{size(p.memory_bytes)}</span>
+            <span className="figures text-right text-[12.5px]" title={p.private_bytes === null ? undefined : `${size(p.memory_bytes)} with what is shared`}>{size(p.private_bytes ?? p.memory_bytes)}</span>
             <span className="figures text-right text-[12.5px] text-text-2">{p.cpu_percent.toFixed(1)}% CPU</span>
           </Row>
         ))}

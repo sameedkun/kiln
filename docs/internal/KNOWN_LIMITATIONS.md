@@ -90,7 +90,9 @@ What Kiln doesn't do, or does only in part, as of 2026-12-26. Bugs are in [issue
 - An app that listens on every network address goes on doing so. Kiln says it, and can't change it.
 - Kiln doesn't read a project's `.env` for its app.
 - An app that couldn't start at sign-in, as its drive wasn't there yet, waits for Start on its page.
-- `kiln footprint` doesn't count the programs an app runs, such as `go`: they aren't Kiln's.
+- `kiln footprint` doesn't count the programs an app runs, such as `go`: they aren't Kiln's. Nor Windows'
+  console hosts, about 0.5 MB for each of Kiln's background programs. OPcache's memory is shared by a PHP's
+  workers, so it is under "With shared" only: about 23 MB once per PHP version, for one Laravel app.
 - A project with an `index.html` at its root is served as files until `[app]` names a command.
 - The app runs with the `PATH` Kiln had when it was started from `kiln app start` last.
 - Run for real on 2026-12-26, each as its own starter or tutorial makes it, on Windows: Django 6.1, FastAPI

@@ -52,7 +52,9 @@ use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, GetNamedPipeClientProcessId, PIPE_READMODE_BYTE,
     PIPE_REJECT_REMOTE_CLIENTS, PIPE_TYPE_BYTE, PIPE_WAIT,
 };
-use windows_sys::Win32::System::ProcessStatus::{K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS};
+use windows_sys::Win32::System::ProcessStatus::{
+    K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX2,
+};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_EXPAND_SZ, REG_SZ, RRF_NOEXPAND,
     RRF_RT_REG_EXPAND_SZ, RRF_RT_REG_SZ, RegCloseKey, RegDeleteKeyValueW, RegDeleteTreeW,
@@ -341,6 +343,20 @@ pub fn connect_pipe(name: &str, timeout: Duration) -> io::Result<File> {
 // Processes
 // ---------------------------------------------------------------------------------------------
 
+/// What a process uses ([`Process::usage`]). Memory is in bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Usage {
+    /// All it has in memory (its working set), with what it shares with other processes.
+    pub memory: u64,
+    /// Its own part of that, as Task Manager shows it: it can be added up over processes.
+    /// `None` on a Windows that doesn't tell.
+    pub private: Option<u64>,
+    /// What it has claimed for itself, in memory or in the page file.
+    pub committed: u64,
+    /// The processor time it has used, kernel plus user.
+    pub cpu: Duration,
+}
+
 /// An open handle to another process, for checking what it is and stopping it.
 ///
 /// Holding the handle pins the process object, so a PID checked through [`Process::image_path`]
@@ -414,9 +430,28 @@ impl Process {
         Ok(PathBuf::from(OsString::from_wide(&buffer)))
     }
 
-    /// Its memory in use (working set, bytes) and the processor time it has used (kernel plus
-    /// user). Query rights are enough ([`Process::open_for_query`]).
-    pub fn usage(&self) -> io::Result<(u64, Duration)> {
+    /// What it uses now. Query rights are enough ([`Process::open_for_query`]).
+    pub fn usage(&self) -> io::Result<Usage> {
+        let [_, _, kernel, user] = self.times()?;
+        // FILETIME counts 100-nanosecond intervals.
+        let cpu = Duration::from_nanos((kernel + user).saturating_mul(100));
+        // SAFETY: all-zero is a valid PROCESS_MEMORY_COUNTERS_EX2 apart from cb, set next.
+        let mut memory: PROCESS_MEMORY_COUNTERS_EX2 = unsafe { std::mem::zeroed() };
+        memory.cb = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS_EX2>()).unwrap_or(0);
+        // SAFETY: valid process handle; the longer struct starts like the one the call names and
+        // is given with its own size.
+        let ok = unsafe {
+            K32GetProcessMemoryInfo(raw(&self.handle), (&raw mut memory).cast(), memory.cb)
+        };
+        if ok != 0 {
+            return Ok(Usage {
+                memory: memory.WorkingSetSize as u64,
+                private: Some(memory.PrivateWorkingSetSize as u64),
+                committed: memory.PagefileUsage as u64,
+                cpu,
+            });
+        }
+        // A Windows from before late 2023 doesn't know the longer struct.
         // SAFETY: all-zero is a valid PROCESS_MEMORY_COUNTERS apart from cb, set next.
         let mut memory: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
         memory.cb = u32::try_from(std::mem::size_of::<PROCESS_MEMORY_COUNTERS>()).unwrap_or(0);
@@ -425,10 +460,12 @@ impl Process {
         if ok == 0 {
             return Err(io::Error::last_os_error());
         }
-        let [_, _, kernel, user] = self.times()?;
-        // FILETIME counts 100-nanosecond intervals.
-        let cpu = Duration::from_nanos((kernel + user).saturating_mul(100));
-        Ok((memory.WorkingSetSize as u64, cpu))
+        Ok(Usage {
+            memory: memory.WorkingSetSize as u64,
+            private: None,
+            committed: memory.PagefileUsage as u64,
+            cpu,
+        })
     }
 
     /// When it was started, by the PC's clock, in 100-nanosecond intervals (a `FILETIME`). Query
@@ -1691,13 +1728,18 @@ mod tests {
             all.iter()
                 .any(|(pid, exe)| *pid == me && exe.eq_ignore_ascii_case(&name))
         );
-        let (memory, cpu) = Process::open_for_query(me)
+        let used = Process::open_for_query(me)
             .unwrap()
             .unwrap()
             .usage()
             .unwrap();
-        assert!(memory > 1 << 20, "{memory}");
-        assert!(cpu < Duration::from_secs(3600));
+        assert!(used.memory > 1 << 20, "{used:?}");
+        assert!(used.committed > 1 << 20, "{used:?}");
+        assert!(used.cpu < Duration::from_secs(3600));
+        // Its own part of what it has in memory: some, and never more than all of it.
+        if let Some(private) = used.private {
+            assert!(private > 1 << 18 && private <= used.memory, "{used:?}");
+        }
     }
 
     #[test]

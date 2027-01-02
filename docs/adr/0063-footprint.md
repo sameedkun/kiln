@@ -22,16 +22,21 @@ it after the install; it only saves downloading again.
 1. **`kiln footprint`** (a read; `footprint.get` through the API) answers with:
    - **processes**, grouped by what they are: Kiln's daemon, app and supervisor, the web
      server, each PHP version's workers, project processes on PHP or Node, and each service
-     with its version. Each group has its count, memory in use (working set) and CPU use,
-     measured over half a second as a share of the whole machine. The command itself isn't
-     counted;
+     with its version. Each group has its count, memory and CPU use, measured over half a
+     second as a share of the whole machine. The command itself isn't counted;
    - **folders**: PHP, Node, Kiln's programs, the services' programs and their data, the
      download cache, the web server's files, logs, Xdebug, and Kiln's settings and history,
      each with its size (links aren't followed);
    - the totals, and the cache's size.
    On Windows it reads processes through `kiln-sys` (a process snapshot, then each process's
    memory and processor time with query-only rights). Elsewhere it lists folders only for now.
-   WebView2's processes, which the app's window uses, are Windows' and aren't counted.
+   **Changed 2026-12-28:** WebView2's processes, which draw the app's window, are counted as
+   "Kiln's app (WebView2)". They are Windows' program, outside Kiln's folders, so they are found
+   by who started them: the app, or one of its own. Leaving them out hid the largest part.
+   Memory is now given twice. `memory_bytes` is the working set, as before, with what processes
+   share in it once for each of them. `private_bytes` is their own part of it, as Task Manager
+   shows it, and is what is shown and added up; `null` on a Windows from before late 2023, which
+   doesn't tell. `committed_bytes` is what they have claimed, in memory or the page file.
 2. **`kiln cache clear`** deletes the download cache's contents and says how much it freed. It
    is the only thing the footprint offers to remove: everything else is installed software or
    the user's data, which have their own commands (`php remove`, `service remove`,
