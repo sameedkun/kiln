@@ -2004,6 +2004,7 @@ amending [ADR 0035](adr/0035-services.md) §8.
 | 2026-12-28 | **0.1.9**: only fixes, all for databases ([I-194](issues.md#i-194) to [I-197](issues.md#i-197)). A snapshot is whole or says that it isn't; a load that was cut off is said, with the way back; Kiln waits for a load before it stops; a dump of a whole PostgreSQL loads again. |
 | 2026-12-28 | **A way back from a newer Kiln** ([ADR 0114](adr/0114-a-copy-before-the-format-changes.md)): before the format of its state changes, Kiln keeps a checked copy, and says so once. `php`, `composer` and `node` never change it. No format has changed; it was tried with a made-up one, on the real setups. A reviewer read it three times: the guide's step could have destroyed the newer records, and shims could have stayed broken. |
 | 2026-12-28 | **The Scenario in three groups at once**, for pull requests in under 20 minutes instead of 34 to 56. Each of its 176 checks runs in exactly one group, which its last job proves. Programs are built once; downloads are kept for pull requests and fresh at night; `main` doesn't repeat what a pull request tested. Most of the time was one new test of two changes to one database: 985 seconds, now 74, with the same cases. |
+| 2027-01-02 | **`kiln footprint` counts the app's window** ([ADR 0063](adr/0063-footprint.md)): its WebView2 processes, and every process' own memory beside what it shares, as Task Manager shows it. Checked against Windows' own counters in a sandbox: the same seven processes and the same figure. |
 
 ## How to update this file
 
