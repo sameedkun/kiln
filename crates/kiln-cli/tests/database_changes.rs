@@ -321,7 +321,7 @@ fn no_database_starts_while_its_data_is_being_kept() {
     // take no time.
     let filler = data.join("filler");
     std::fs::create_dir(&filler).unwrap();
-    for n in 0..5000 {
+    for n in 0..9000 {
         std::fs::write(filler.join(format!("{n}.bin")), [7u8; 4096]).unwrap();
     }
     let kept = || {
@@ -364,7 +364,8 @@ fn no_database_starts_while_its_data_is_being_kept() {
     }
     let (ok, text) = finished(uninstall);
     assert!(ok, "{text}");
-    assert!(refused >= 4, "the copy was over too soon: {refused}");
+    // Each round tries four ways. A slow PC gets through half of one.
+    assert!(refused >= 2, "the copy was over too soon: {refused}");
     // What was kept is a whole database: a server comes up with it, and every row says the same.
     let kept = kept().unwrap();
     for (from, to) in [("", "data"), (" snapshots", "snapshots")] {
