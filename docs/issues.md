@@ -2075,3 +2075,28 @@ commits and PRs.
   another server's, nobody could log in to this one any more. A dump that makes a database the server already has is refused
   before anything is loaded, with the names: it would have stopped half-way.
 - **Tests:** `other_tools.rs`, and the Scenario loads its dump into an empty server.
+
+### I-198: `kiln shutdown` said "stopped" while Kiln was still starting (fixed)
+
+- **Found:** 2027-01-02. The nightly test of the uninstaller had failed twice, on 2026-12-30 and 2027-01-02, and 60 tries of
+  opening the app and stopping Kiln right after left something running in 22.
+- **Cause:** a `kilnd` that doesn't answer yet was taken for none, a `kiln web start` under way wasn't known to anybody, and
+  nobody looked at the end whether anything was left. Had `kilnd` outlived its ten seconds, that was called stopped as well.
+- **Effect:** programs in use while a setup or the uninstaller works on them, so an uninstall can leave its folder behind; and
+  a database could come up while `uninstall --keep-data` copied its folder.
+- **Fix:** [ADR 0117](adr/0117-stopped-means-stopped.md). Its closing sentence is right now too: opening the app starts the web
+  server, not the services.
+- **Tests:** `crates/kiln-cli/tests/shutdown.rs`; `no_database_starts_while_its_data_is_being_kept` on a real MySQL; sixteen rounds
+  with the app in the installer's test.
+- **Read by a reviewer before it was merged.** The first version refused a service's update half-way and left it on the new
+  version with no way back, overlooked a web server that was started as administrator, and cancelled what was under way
+  when it gave up itself.
+- **Not proven:** whether this was the night of 2026-12-30, when the uninstaller wasn't done after 180 s. The test didn't keep
+  how it ended. It does now, with Kiln's log and what was still running.
+
+### I-200: `kiln daemon start` failed on a PC without Kiln's folder (fixed)
+
+- **Found:** 2027-01-02, by the first test that began with nothing at all.
+- **Cause:** Windows answers "a dead network" for a socket in a folder that isn't there, and only "not found" was understood.
+- **Effect:** `kiln daemon start` and `status` as the very first commands failed. The app wasn't affected: it makes the folder.
+- **Test:** every test in `shutdown.rs` begins that way.

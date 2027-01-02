@@ -154,7 +154,7 @@ pub fn wait_until(mut done: impl FnMut() -> bool, timeout: Duration) -> bool {
     true
 }
 
-pub use platform::{create_private_dir, is_ours, spawn_background, terminate};
+pub use platform::{began, create_private_dir, is_ours, may_end, spawn_background, terminate};
 
 /// A background process just started, watched while it comes up.
 #[derive(Debug)]
@@ -276,6 +276,23 @@ mod platform {
         matches!(open_ours(pid, exe), Ok(Some(_)))
     }
 
+    /// When process `pid` began, in the system's own units, while it runs: tells it from another
+    /// one that gets its number later.
+    #[must_use]
+    pub fn began(pid: u32) -> Option<u64> {
+        // Query rights: another program of the user's may run as administrator.
+        let process = Process::open_for_query(pid).ok().flatten()?;
+        // One that has ended can still be opened for as long as somebody has a handle to it.
+        (!process.has_ended().ok()?).then(|| process.started().ok())?
+    }
+
+    /// Whether this program may end `pid`: not one that was started as administrator, unless this one
+    /// was too.
+    #[must_use]
+    pub fn may_end(pid: u32) -> bool {
+        !matches!(Process::open(pid), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
+    }
+
     /// Terminates `pid` if (and only if) it is running `exe`, and waits for it to exit.
     pub fn terminate(pid: u32, exe: &Path, timeout: Duration) -> io::Result<()> {
         let Some(process) = open_ours(pid, exe)? else {
@@ -314,6 +331,26 @@ mod platform {
         // Own process group, so Ctrl+C in the terminal doesn't reach it.
         command.process_group(0);
         command.spawn()
+    }
+
+    /// When process `pid` began, in the system's own units, while it runs: tells it from another
+    /// one that gets its number later. `None` where there is no `/proc`.
+    #[must_use]
+    pub fn began(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the name, which is in brackets and can have anything in it: the state, then 18
+        // others before the time it began. A zombie has ended.
+        let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+        if rest.next()? == "Z" {
+            return None;
+        }
+        rest.nth(18)?.parse().ok()
+    }
+
+    /// Whether this program may end `pid`: known on Windows only.
+    #[must_use]
+    pub fn may_end(_pid: u32) -> bool {
+        true
     }
 
     fn alive(pid: u32) -> bool {

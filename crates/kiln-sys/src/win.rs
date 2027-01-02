@@ -500,6 +500,20 @@ impl Process {
         Ok([ticks(created), ticks(exited), ticks(kernel), ticks(user)])
     }
 
+    /// Whether it has ended, by its exit code: query rights are enough, so it can be asked of a program
+    /// that was started as administrator too ([`Process::open_for_query`]).
+    pub fn has_ended(&self) -> io::Result<bool> {
+        /// What Windows gives for a process that runs (`STILL_ACTIVE`).
+        const RUNS: u32 = 259;
+        let mut code = 0u32;
+        // SAFETY: valid process handle and a valid out pointer.
+        let ok = unsafe { GetExitCodeProcess(raw(&self.handle), &raw mut code) };
+        if ok == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(code != RUNS)
+    }
+
     /// Whether the process is still running.
     pub fn is_running(&self) -> io::Result<bool> {
         Ok(self.wait(Duration::ZERO)?.is_none())

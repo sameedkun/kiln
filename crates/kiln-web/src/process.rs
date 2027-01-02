@@ -81,6 +81,11 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(io::Error) -> WebError {
     move |source| WebError::Io { context, source }
 }
 
+/// A turn to start the web server, which there is none of while Kiln is being stopped (ADR 0117).
+fn to_start() -> Result<kiln_sys::stopping::Starting, WebError> {
+    kiln_sys::stopping::to_start().map_err(io_err("cannot start the web server"))
+}
+
 /// Kiln's Caddy: its executable plus the directory holding its config, PID file and logs.
 #[derive(Debug, Clone)]
 pub struct WebServer {
@@ -143,6 +148,7 @@ impl WebServer {
     /// Writes the config for `config`, validates it with Caddy and starts Caddy in the
     /// background. Returns once every listener accepts connections.
     pub fn start(&self, config: &WebConfig) -> Result<u32, WebError> {
+        let _turn = to_start()?;
         if !self.exe.is_file() {
             return Err(WebError::MissingBinary(self.exe.clone()));
         }
@@ -164,6 +170,7 @@ impl WebServer {
     /// The new config is written and validated while the old server still serves, so sites
     /// go unanswered only from the old server's stop until the new one listens (ADR 0034).
     pub fn restart(&self, config: &WebConfig) -> Result<u32, WebError> {
+        let _turn = to_start()?;
         if !self.exe.is_file() {
             return Err(WebError::MissingBinary(self.exe.clone()));
         }

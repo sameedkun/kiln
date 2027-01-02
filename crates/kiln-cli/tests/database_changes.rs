@@ -311,6 +311,78 @@ fn a_shutdown_waits_for_a_rollback() {
 
 /// A `kiln` that is ended in the middle, as by a PC that goes off, leaves a part of the database.
 /// Kiln says so from then on, and what it held is kept until the user has dealt with it.
+/// A server that starts in the middle of it would leave a copy of two moments (ADR 0117).
+#[test]
+#[ignore = "needs MySQL: see the top of this file"]
+fn no_database_starts_while_its_data_is_being_kept() {
+    let shop = Shop::new();
+    let data = shop.kiln.instance().join("data");
+    // Something to copy for a while, which the server doesn't look at: many files, as a few big ones
+    // take no time.
+    let filler = data.join("filler");
+    std::fs::create_dir(&filler).unwrap();
+    for n in 0..9000 {
+        std::fs::write(filler.join(format!("{n}.bin")), [7u8; 4096]).unwrap();
+    }
+    let kept = || {
+        std::fs::read_dir(shop.kiln.root())
+            .unwrap()
+            .flatten()
+            .map(|e| e.path())
+            .find(|p| p.to_string_lossy().contains("Kiln data ("))
+    };
+    let mut uninstall = shop.kiln.started(&["uninstall", "--yes", "--keep-data"]);
+    while kept().is_none() {
+        assert!(
+            uninstall.try_wait().unwrap().is_none(),
+            "{}",
+            finished(uninstall).1
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    // Its data is being copied now. Everything that could bring the server up, again and again.
+    let mut refused = 0;
+    while data.is_dir() && uninstall.try_wait().unwrap().is_none() {
+        let tries = [
+            vec!["services", "resume"],
+            vec!["services", "up"],
+            vec!["service", "start", &shop.kiln.name],
+            vec!["daemon", "start"],
+        ]
+        .map(|args| shop.kiln.started(&args));
+        for one in tries {
+            let (ok, text) = finished(one);
+            // Once it deletes Kiln's folders there is no Kiln left to ask.
+            if data.is_dir() && uninstall.try_wait().unwrap().is_none() {
+                let no = ["nothing is started", "Kiln was stopped meanwhile"];
+                assert!(!ok && no.iter().any(|no| text.contains(no)), "{text}");
+                refused += 1;
+            }
+            let port = std::net::TcpStream::connect(("127.0.0.1", shop.port));
+            assert!(port.is_err(), "the server is up: {text}");
+        }
+    }
+    let (ok, text) = finished(uninstall);
+    assert!(ok, "{text}");
+    // Each round tries four ways. A slow PC gets through half of one.
+    assert!(refused >= 2, "the copy was over too soon: {refused}");
+    // What was kept is a whole database: a server comes up with it, and every row says the same.
+    let kept = kept().unwrap();
+    for (from, to) in [("", "data"), (" snapshots", "snapshots")] {
+        let from = kept.join(format!("{}{from}", shop.kiln.name));
+        supervised::copy_tree(&from, &shop.kiln.instance().join(to));
+    }
+    let kiln = mysql(Some(&shop.kiln));
+    let port = kiln.port();
+    let again = Shop {
+        kiln,
+        port,
+        first: String::new(),
+        _made: None,
+    };
+    assert_eq!(again.whole("shop"), "second");
+}
+
 #[test]
 #[ignore = "needs MySQL: see the top of this file"]
 fn a_rollback_that_was_cut_off_is_said_and_can_be_put_right() {

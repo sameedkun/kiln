@@ -133,6 +133,7 @@ working name). Start here.
 | [0114](adr/0114-a-copy-before-the-format-changes.md) | Before a newer Kiln changes the format of its state database, it keeps a copy, and an older Kiln runs again on it | accepted |
 | [0115](adr/0115-defining-a-service-in-the-app.md) | Defining a service of the user's own in the app: the form becomes a text that Kiln reads, shows and asks about; a yes is to exactly that, and the page names no file to read | accepted |
 | [0116](adr/0116-one-use-of-a-database-at-a-time.md) | One use of a database at a time: what reads it waits while Kiln fills it, a filling that was cut off is said and can be put right, and a dump has its name only when it is whole | accepted |
+| [0117](adr/0117-stopped-means-stopped.md) | `kiln shutdown` and `uninstall`: nothing starts Kiln meanwhile, and "stopped" is said only once nothing of it runs; the block ends with the process that set it, a setup's too | accepted |
 
 ## Conventions
 

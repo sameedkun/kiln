@@ -55,6 +55,11 @@ fn io_err(context: impl Into<String>) -> impl FnOnce(io::Error) -> SupervisorErr
     move |source| SupervisorError::Io { context, source }
 }
 
+/// A turn to start `what`, which there is none of while Kiln is being stopped (ADR 0117).
+fn to_start(what: &str) -> Result<kiln_sys::stopping::Starting, SupervisorError> {
+    kiln_sys::stopping::to_start().map_err(io_err(format!("cannot start {what}")))
+}
+
 /// `kiln-supervisor` next to the running executable.
 pub fn default_exe() -> io::Result<PathBuf> {
     let me = std::env::current_exe()?;
@@ -169,11 +174,12 @@ impl SupervisorHandle {
     /// Starts the supervisor (or updates a running one) and waits until every worker in
     /// `pools` accepts connections. Returns the supervisor's PID.
     pub fn start(&self, pools: &Pools) -> Result<u32, SupervisorError> {
+        let _turn = to_start(self.what)?;
         if let ProcStatus::Running { pid } = self
             .status()
             .map_err(io_err("cannot read supervisor.pid"))?
         {
-            self.update(pools)?;
+            self.hand_over(pools)?;
             return Ok(pid);
         }
         if !self.exe.is_file() {
@@ -216,6 +222,11 @@ impl SupervisorHandle {
 
     /// Hands the supervisor new pools and waits until all of their workers are listening.
     pub fn update(&self, pools: &Pools) -> Result<(), SupervisorError> {
+        let _turn = to_start(self.what)?;
+        self.hand_over(pools)
+    }
+
+    fn hand_over(&self, pools: &Pools) -> Result<(), SupervisorError> {
         let log_start = fs::metadata(self.log_path()).map_or(0, |m| m.len());
         pools
             .write(&self.pools_path())

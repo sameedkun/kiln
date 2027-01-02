@@ -521,6 +521,19 @@ fn leave(app: &AppHandle) {
     app.exit(0);
 }
 
+/// Notes that this is the app that runs, for who wants to stop it.
+fn write_pid(paths: &kiln_daemon::Paths) -> std::io::Result<kiln_sys::background::PidFile> {
+    let pid = kiln_sys::background::PidFile::new(
+        paths.local.join("app").join("kiln-desktop.pid"),
+        std::env::current_exe()?,
+    );
+    if let Some(dir) = pid.path().parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    pid.write(std::process::id())?;
+    Ok(pid)
+}
+
 /// The PID file uninstall uses to stop the app before the daemon (ADR 0054 §2).
 #[derive(Debug)]
 struct Pid(kiln_sys::background::PidFile);
@@ -756,7 +769,23 @@ fn build_tray(app: &tauri::App, popup: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Held until the PID file is written, so a shutdown that begins meanwhile waits and finds the app.
+/// While Kiln is being stopped or its setup runs there is nothing to show, and the app ends: the setup
+/// opens it again (ADR 0117).
+fn to_start() -> Option<kiln_sys::stopping::Starting> {
+    if let Some(paths) = kiln_daemon::Paths::for_user() {
+        kiln_sys::stopping::watch(&paths.state);
+    }
+    match kiln_sys::stopping::to_start() {
+        Ok(turn) => Some(turn),
+        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => std::process::exit(0),
+        // A lock that can't be had is no reason to show nothing: whatever else is wrong, the app says.
+        Err(_) => None,
+    }
+}
+
 fn main() {
+    let turn = to_start();
     tauri::Builder::default()
         // First: a second start shows the window already open.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -789,7 +818,7 @@ fn main() {
             quit,
             login_item,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let paths = kiln_daemon::Paths::for_user().ok_or("cannot find Kiln's folders")?;
             let kiln = std::env::current_exe()?.with_file_name(KILN_EXE);
             let settings_path = paths.state.join("app.json");
@@ -799,14 +828,8 @@ fn main() {
             // WebView2's profile inside Kiln's folder, so uninstall removes it (ADR 0054 §2).
             let webview_dir = paths.local.join("app").join("webview");
             let bridge = Arc::new(Bridge::new(paths.socket.clone(), kiln));
-            let pid = kiln_sys::background::PidFile::new(
-                paths.local.join("app").join("kiln-desktop.pid"),
-                std::env::current_exe()?,
-            );
-            if let Some(dir) = pid.path().parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            pid.write(std::process::id())?;
+            let pid = write_pid(&paths)?;
+            drop(turn);
             app.manage(Pid(pid));
             app.manage(Shell {
                 bridge: Arc::clone(&bridge),

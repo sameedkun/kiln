@@ -57,6 +57,8 @@ fn pid_of(client: &mut Client) -> Result<u64, String> {
 
 pub fn start() -> Result<(), String> {
     let paths = paths()?;
+    // Until it answers, so a shutdown that comes now finds it (ADR 0117).
+    let _turn = kiln_sys::stopping::to_start().map_err(|e| e.to_string())?;
     if let Some(mut client) = connect(&paths)? {
         say!(
             "Kiln's daemon is already running (PID {}).",
@@ -98,50 +100,153 @@ pub fn start() -> Result<(), String> {
     }
 }
 
-/// Stops the daemon if it runs; `Ok(true)` if it was running. Used by `uninstall` too.
-pub fn stop_quietly() -> Result<bool, String> {
+/// Whether a daemon runs for this user, whether it answers already or not: it holds its lock from
+/// its first moment to its last.
+pub(crate) fn runs() -> bool {
+    paths().is_ok_and(|paths| holds_lock(&paths))
+}
+
+fn holds_lock(paths: &Paths) -> bool {
+    std::fs::File::options()
+        .write(true)
+        .open(&paths.lock)
+        .is_ok_and(|file| matches!(file.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+}
+
+/// The running daemon, waited for if it has only just been started; `None` if there is none.
+fn running(paths: &Paths) -> Result<Option<Client>, String> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let answer = connect(paths);
+        if let Ok(Some(client)) = answer {
+            return Ok(Some(client));
+        }
+        if !holds_lock(paths) {
+            return Ok(None);
+        }
+        if Instant::now() > deadline {
+            return Err(answer.err().unwrap_or_else(|| {
+                "Kiln's daemon runs, but doesn't answer. Ending kilnd in Task Manager helps".into()
+            }));
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Stops the daemon if it runs, and returns its PID then. It is gone when this returns.
+pub fn stop_quietly() -> Result<Option<u32>, String> {
     let paths = paths()?;
-    let Some(mut client) = connect(&paths)? else {
-        return Ok(false);
+    match running(&paths)? {
+        Some(client) => end(&paths, client).map(Some),
+        None => Ok(None),
+    }
+}
+
+/// Waits until the daemon has done what it was asked to, before it is stopped: a job goes on without
+/// it, and would still run from Kiln's files.
+///
+/// # Errors
+/// A job is still running after a minute.
+pub(crate) fn wait_for_jobs() -> Result<(), String> {
+    const FOR_JOBS: Duration = Duration::from_mins(1);
+    let paths = paths()?;
+    let Some(mut client) = running(&paths)? else {
+        return Ok(());
     };
-    let pid = pid_of(&mut client)?;
+    let deadline = Instant::now() + FOR_JOBS;
+    let mut said = false;
+    loop {
+        let jobs = client
+            .call("jobs.list", Value::Null)
+            .map_err(|e| e.to_string())?;
+        let running = running_jobs(&jobs);
+        if running.is_empty() {
+            return Ok(());
+        }
+        for (id, command) in &running {
+            // A command of a project, such as a queue worker: it may have no end of its own.
+            if command.starts_with("run ") {
+                let _ = client.call("jobs.stop", serde_json::json!({ "job": id }));
+            }
+        }
+        let names = running
+            .iter()
+            .map(|(_, command)| format!("`kiln {command}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if Instant::now() > deadline {
+            return Err(format!(
+                "{names} is still running. Nothing was stopped: wait for it and try again"
+            ));
+        }
+        if !said {
+            said = true;
+            say!("Waiting for {names}…");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// The jobs of `jobs.list` that run: number and command.
+fn running_jobs(jobs: &Value) -> Vec<(u64, String)> {
+    jobs.as_array()
+        .into_iter()
+        .flatten()
+        .filter(|job| job["running"] == true)
+        .map(|job| {
+            let words: Vec<&str> = job["args"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .collect();
+            (job["job"].as_u64().unwrap_or_default(), words.join(" "))
+        })
+        .collect()
+}
+
+/// Asks the daemon to end, and waits until its process has: Windows keeps its file locked until
+/// then, and an installer replaces the file next (ADR 0093 §4). One that doesn't is ended.
+fn end(paths: &Paths, mut client: Client) -> Result<u32, String> {
+    let pid = u32::try_from(pid_of(&mut client)?).map_err(|e| e.to_string())?;
+    let began = kiln_sys::background::began(pid);
+    let gone =
+        || !holds_lock(paths) && (began.is_none() || kiln_sys::background::began(pid) != began);
     client
         .call("daemon.shutdown", Value::Null)
         .map_err(|e| e.to_string())?;
     drop(client);
-    let deadline = Instant::now() + WAIT;
-    while connect(&paths)?.is_some() {
-        if Instant::now() > deadline {
-            return Err("Kiln's daemon didn't stop".into());
-        }
-        std::thread::sleep(Duration::from_millis(100));
+    if kiln_sys::background::wait_until(gone, WAIT) {
+        return Ok(pid);
     }
-    // It stops answering a moment before it ends, and Windows keeps its file locked until
-    // then: an installer replaces the file next (ADR 0093 §4).
-    while still_running(pid) && Instant::now() < deadline {
-        std::thread::sleep(Duration::from_millis(50));
+    // It answered by this number just now, and is checked to be a kilnd once more.
+    if let Some(exe) = image_of(pid) {
+        let _ = kiln_sys::background::terminate(pid, &exe, Duration::from_secs(5));
     }
-    Ok(true)
+    if kiln_sys::background::wait_until(gone, Duration::from_secs(2)) {
+        Ok(pid)
+    } else {
+        Err(format!("Kiln's daemon (PID {pid}) didn't stop"))
+    }
 }
 
-/// Whether the daemon with `pid` is still a process.
-#[cfg(windows)]
-fn still_running(pid: u64) -> bool {
-    kiln_sys::win::processes().is_ok_and(|all| {
-        all.iter().any(|(id, name)| {
-            u64::from(*id) == pid && name.eq_ignore_ascii_case(kiln_daemon::EXE_NAME)
-        })
-    })
-}
-
-/// Elsewhere a running program's file can be replaced, so nothing waits for its end.
-#[cfg(not(windows))]
-fn still_running(_pid: u64) -> bool {
-    false
+/// The program of `pid`, if it is a `kilnd`.
+fn image_of(pid: u32) -> Option<PathBuf> {
+    #[cfg(windows)]
+    let image = kiln_sys::win::Process::open_for_query(pid)
+        .ok()??
+        .image_path()
+        .ok()?;
+    #[cfg(not(windows))]
+    let image = std::fs::read_link(format!("/proc/{pid}/exe")).ok()?;
+    image
+        .file_name()
+        .is_some_and(|name| name.eq_ignore_ascii_case(kiln_daemon::EXE_NAME))
+        .then_some(image)
 }
 
 pub fn stop() -> Result<(), String> {
-    if stop_quietly()? {
+    if stop_quietly()?.is_some() {
         // Only mention the web server when there's one to keep running.
         if crate::web::is_running().unwrap_or(false) {
             say!("Kiln's daemon stopped. The web server keeps running; `kiln web stop` stops it.");
@@ -289,6 +394,23 @@ pub fn call(method: &str, params: Option<&str>) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_running_jobs_are_waited_for() {
+        let jobs = serde_json::json!([
+            { "job": 3, "args": ["php", "install", "8.5"], "running": true },
+            { "job": 2, "args": ["run", "shop", "pest"], "running": true },
+            { "job": 1, "args": ["web", "start"], "running": false },
+        ]);
+        assert_eq!(
+            running_jobs(&jobs),
+            [
+                (3, "php install 8.5".to_owned()),
+                (2, "run shop pest".to_owned())
+            ]
+        );
+        assert_eq!(running_jobs(&Value::Null), []);
+    }
 
     #[test]
     fn uptime_reads_naturally() {

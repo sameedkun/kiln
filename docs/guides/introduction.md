@@ -38,8 +38,8 @@ get a name and HTTPS as well, and Kiln keeps them running.
 The web server is [Caddy](https://caddyserver.com). PHP, Node, databases and the rest are the usual
 programs from their own publishers. Kiln downloads each one when you ask for it.
 
-Quitting the app doesn't stop your sites. `kiln shutdown` stops everything, and opening Kiln brings it
-all back.
+Quitting the app doesn't stop your sites. `kiln shutdown` stops everything. Opening Kiln starts your
+sites again, and `kiln services resume` your services.
 
 ## What it isn't
 

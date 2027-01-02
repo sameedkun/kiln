@@ -60,6 +60,7 @@ mod service;
 mod service_update;
 mod services_up;
 mod share;
+mod shutdown;
 mod site_app;
 mod site_doctor;
 mod snapshot;
@@ -472,9 +473,10 @@ enum Command {
         all: bool,
     },
     /// Stop everything that runs from Kiln's programs: the app, the daemon, the web server
-    /// and PHP, and the services. Nothing is marked stopped, so the next start brings it all
-    /// back (`kiln services resume`, or opening the app). Installers run this before
-    /// replacing Kiln's files (ADR 0093).
+    /// and PHP, and the services. Fails, and names what still runs, if something does. Nothing
+    /// is marked stopped: opening the app starts the web server and PHP again, and
+    /// `kiln services resume` the services. Installers run this before replacing Kiln's files
+    /// (ADR 0093, 0117).
     Shutdown,
     /// Remove Kiln: stop it, undo every system change (newest first), delete its folders.
     /// Always shows the full plan first; your projects and other tools are never touched.
@@ -1022,9 +1024,8 @@ enum ServicesAction {
     },
     /// Stop every service. Their data stays.
     Down,
-    /// Start again what should be running, after its supervisor stopped on its own (a crash
-    /// or a reboot). Kiln's daemon runs this; it starts nothing that was stopped.
-    #[command(hide = true)]
+    /// Start the services again that ran when Kiln was stopped (`kiln shutdown`), crashed or
+    /// the PC was restarted. Starts none that you had stopped. Kiln's daemon runs this too.
     Resume,
 }
 
@@ -1701,6 +1702,10 @@ fn main() -> ExitCode {
 
 fn kiln_main() -> ExitCode {
     quiet_on_closed_output();
+    // Before anything else: a command that began before Kiln was stopped starts nothing after it.
+    if let Some(state) = kiln_state::default_state_dir() {
+        kiln_sys::stopping::watch(&state);
+    }
     own_service::look();
     let cli = Cli::parse();
     out::start(cli.json, cli.confirmed);
@@ -1991,7 +1996,7 @@ fn run(command: Command) -> Result<(), String> {
             ..uninstall::Options::default()
         }),
         Command::History { all } => history::history(all),
-        Command::Shutdown => uninstall::shutdown(),
+        Command::Shutdown => shutdown::shutdown(),
         Command::Uninstall { options } => uninstall::uninstall(options),
         Command::Service { action } => run_service(action),
         Command::Db {

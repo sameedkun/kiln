@@ -54,10 +54,33 @@ function Running { @(Get-Process -Name $programs -ErrorAction SilentlyContinue |
 function RunningIn($folder) { @(Running | Where-Object { $_.StartsWith("$folder\", 'OrdinalIgnoreCase') }) }
 function MailTotal { (Invoke-RestMethod "http://127.0.0.1:$($script:http)/api/v1/messages" -TimeoutSec 5).total }
 function OnUserPath($folder = $shims) { ([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') -contains $folder }
-# The uninstaller copies itself to TEMP and returns at once, so wait for what it does last.
+# What there is to see when stopping or uninstalling fails: Kiln's own log of it, what still runs, and
+# what is left in its folder.
+function Evidence {
+    $log = Join-Path $local 'logs\shutdown.log'
+    "-- shutdown.log"
+    if (Test-Path $log) { Get-Content $log -Tail 40 } else { 'there is none' }
+    "-- running"
+    Get-CimInstance Win32_Process | Where-Object { $_.Name -match '^(kiln|Un_|Au_|php|postgres|mailpit|uninstall)' } |
+        ForEach-Object { "$($_.ProcessId) (of $($_.ParentProcessId)) since $($_.CreationDate.ToString('HH:mm:ss')) $($_.CommandLine)" }
+    "-- in $installed at $(Get-Date -Format 'HH:mm:ss')"
+    Get-ChildItem $installed -ErrorAction SilentlyContinue | ForEach-Object { "$($_.Name) $($_.Length)" }
+}
+# The uninstaller copies itself to TEMP and returns at once: how it ended, that copy knows.
 function Uninstall($arguments) {
+    try { Uninstall-Now $arguments }
+    catch { throw "$_`n$((Evidence) -join "`n")" }
+}
+function Uninstall-Now($arguments) {
     Silent (Join-Path $installed 'uninstall.exe') $arguments
-    Wait-For 'the uninstaller done' { -not (Test-Path (Join-Path $installed 'uninstall.exe')) } 180
+    $copy = Get-Process -Name 'Un_?', 'Au_' -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($copy) {
+        $null = $copy.Handle
+        if (-not $copy.WaitForExit(180000)) { throw 'the uninstaller still runs after 180 s' }
+        # 2: it gave up itself, as when Kiln couldn't be stopped.
+        if ($copy.ExitCode) { throw "the uninstaller ended with $($copy.ExitCode)" }
+    }
+    Wait-For 'the uninstaller done' { -not (Test-Path (Join-Path $installed 'uninstall.exe')) } 10
     Wait-For "$installed gone" { -not (Test-Path $installed) } 10
     # After the folder it still removes the shortcuts, then the Apps & features entry; an
     # install started before it ends would lose its own.
@@ -130,6 +153,29 @@ Check 'the same setup again stops Kiln first, and the service comes back' {
     if (OnUserPath $installed) { throw 'the upgrade put kiln back on the user PATH' }
     Run "$installed\kiln.exe" path on --yes | Out-Null
     if (-not (OnUserPath $installed)) { throw 'kiln path on did not put it back' }
+}
+
+# Kiln said "stopped" while kilnd or the web server was still being started (ADR 0117).
+Check 'stopped right after it was opened, sixteen times: nothing of Kiln runs, then or later' {
+    # Opening Kiln starts the web server too, if there is one.
+    Run "$installed\kiln.exe" web install | Out-Null
+    $seen = 0
+    foreach ($round in 0..15) {
+        $wait = 100 + $round * 200
+        Start-Process (Join-Path $installed 'kiln-desktop.exe') -ArgumentList '--background'
+        Start-Sleep -Milliseconds $wait
+        $out = & "$installed\kiln.exe" shutdown 2>&1 | Out-String
+        $code = $LASTEXITCODE
+        if ($out -match 'daemon|web server \(PID') { $seen++ }
+        foreach ($later in 0, 700) {
+            Start-Sleep -Milliseconds $later
+            $left = @(Get-Process -Name 'kiln', 'kiln-*', 'kilnd', 'php-cgi' -ErrorAction SilentlyContinue)
+            if ($code -or $left) { throw "opened for $wait ms, $later ms after: exit $code, running: $($left.Name -join ', ')`n$out`n$((Evidence) -join "`n")" }
+        }
+    }
+    if ($seen -lt 4) { throw "Kiln was up in only $seen of the rounds: nothing was tried" }
+    Run "$installed\kiln.exe" services resume | Out-Null
+    if ((MailTotal) -ne 1) { throw 'the service did not come back with its mail' }
 }
 
 Write-Host '== Kiln updates itself (ADR 0096)'

@@ -6,6 +6,7 @@ pub mod background;
 mod identity;
 mod replace;
 pub mod session;
+pub mod stopping;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 pub mod win;

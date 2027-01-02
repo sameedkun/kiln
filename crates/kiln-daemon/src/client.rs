@@ -35,6 +35,8 @@ impl Client {
     pub fn connect(path: &Path) -> Result<Self, ClientError> {
         let stream = transport::connect(path).map_err(|e| match e.kind() {
             io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused => ClientError::NotRunning,
+            // Without Kiln's folder, as on a new PC, Windows speaks of a dead network.
+            _ if path.parent().is_some_and(|folder| !folder.is_dir()) => ClientError::NotRunning,
             _ => ClientError::Io(e),
         })?;
         stream.set_read_timeout(Some(Duration::from_secs(60)))?;
