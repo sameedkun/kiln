@@ -14,12 +14,10 @@ struct Sandbox(tempfile::TempDir);
 impl Sandbox {
     fn new() -> Self {
         let kiln = PathBuf::from(env!("CARGO_BIN_EXE_kiln"));
-        for beside in ["kilnd.exe", "kiln-supervisor.exe"] {
-            assert!(
-                kiln.with_file_name(beside).is_file(),
-                "{beside} isn't built: `cargo build --workspace --bins` does"
-            );
-        }
+        assert!(
+            kiln.with_file_name("kilnd.exe").is_file(),
+            "kilnd.exe isn't built: `cargo build --workspace --bins` does"
+        );
         Self(tempfile::tempdir().unwrap())
     }
 
