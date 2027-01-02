@@ -756,7 +756,18 @@ fn build_tray(app: &tauri::App, popup: bool) -> tauri::Result<()> {
     Ok(())
 }
 
+/// Held until the PID file is written, so a shutdown that begins meanwhile waits and finds the app.
+/// While Kiln is being stopped or its setup runs there is nothing to show, and the app ends: the setup
+/// opens it again (ADR 0117).
+fn to_start() -> kiln_sys::stopping::Starting {
+    if let Some(paths) = kiln_daemon::Paths::for_user() {
+        kiln_sys::stopping::watch(&paths.state);
+    }
+    kiln_sys::stopping::to_start().unwrap_or_else(|_| std::process::exit(0))
+}
+
 fn main() {
+    let turn = to_start();
     tauri::Builder::default()
         // First: a second start shows the window already open.
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -789,7 +800,7 @@ fn main() {
             quit,
             login_item,
         ])
-        .setup(|app| {
+        .setup(move |app| {
             let paths = kiln_daemon::Paths::for_user().ok_or("cannot find Kiln's folders")?;
             let kiln = std::env::current_exe()?.with_file_name(KILN_EXE);
             let settings_path = paths.state.join("app.json");
@@ -807,6 +818,7 @@ fn main() {
                 std::fs::create_dir_all(dir)?;
             }
             pid.write(std::process::id())?;
+            drop(turn);
             app.manage(Pid(pid));
             app.manage(Shell {
                 bridge: Arc::clone(&bridge),

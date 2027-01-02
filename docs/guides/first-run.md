@@ -64,4 +64,5 @@ services.
 
 - **Closing the window** leaves Kiln in the tray.
 - **Quit** closes the app only. Your sites and services keep running.
-- **To stop everything,** run `kiln shutdown`. Opening Kiln brings it all back.
+- **To stop everything,** run `kiln shutdown`. Opening Kiln starts your sites again, and `kiln services resume` your
+  services.

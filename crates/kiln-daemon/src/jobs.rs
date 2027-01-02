@@ -152,6 +152,22 @@ pub fn run(
     run_stoppable(kiln, args, confirmed, limit, None, on_event)
 }
 
+/// Has `child` end when this program does, for what changes nothing, a read or a preview: nobody
+/// waits for its answer then, and it would still run from Kiln's files (ADR 0117). Not for a change,
+/// which has to be whole, nor for what starts a program that stays.
+fn ends_with_us(child: &std::process::Child) {
+    #[cfg(windows)]
+    {
+        static OURS: std::sync::OnceLock<Option<kiln_sys::win::KillOnCloseJob>> =
+            std::sync::OnceLock::new();
+        if let Some(ours) = OURS.get_or_init(|| kiln_sys::win::KillOnCloseJob::new().ok()) {
+            let _ = ours.assign(child);
+        }
+    }
+    #[cfg(not(windows))]
+    let _ = child;
+}
+
 /// [`run`], which `stop` can end early.
 pub fn run_stoppable(
     kiln: &Path,
@@ -184,6 +200,9 @@ pub fn run_stoppable(
         Ok(child) => child,
         Err(e) => return Outcome::error(&format!("cannot run {}: {e}", kiln.display()), None),
     };
+    if !confirmed {
+        ends_with_us(&child);
+    }
     let stdout = child.stdout.take();
     // Drained on its own thread, so a chatty standard error can't stall standard output.
     let stderr = child.stderr.take().map(|mut err| {

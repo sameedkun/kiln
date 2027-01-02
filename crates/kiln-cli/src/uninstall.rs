@@ -398,58 +398,6 @@ fn keep_data(data: &[(PathBuf, u64)]) -> Result<PathBuf, String> {
     Ok(kept)
 }
 
-/// `kiln shutdown` (ADR 0093 §4): everything that runs from Kiln's programs stops, and what
-/// should run stays as it was, so an installer can replace the files and start it all again.
-pub fn shutdown() -> Result<(), String> {
-    stop_everything()?;
-    say!(
-        "Kiln is stopped; nothing was marked stopped. Opening the app, or `kiln services resume`, starts it again."
-    );
-    Ok(())
-}
-
-/// Stops what Kiln runs: the daemon first, so it doesn't restart what is stopped next.
-fn stop_everything() -> Result<(), String> {
-    // An installer comes this way too: a rollback cut off is a database that has lost a part.
-    crate::loading::wait_for_all(crate::loading::FOR_SHUTDOWN);
-    // The app first: it would start the daemon again (ADR 0054 §2).
-    if let Some(pid) = crate::app::stop_quietly()? {
-        say!("Stopped Kiln's app (PID {pid}).");
-    }
-    if crate::daemon::stop_quietly()? {
-        say!("Stopped Kiln's daemon.");
-    }
-    if let Some(pid) = crate::web::server()?.stop().map_err(|e| e.to_string())? {
-        say!("Stopped the web server (PID {pid}).");
-    }
-    // Whichever copy of Kiln started them: an installed Kiln takes over from a build in
-    // `target`, whose supervisors would hold the ports (ADR 0093 §4).
-    if let Some(pid) = crate::pool::supervisor()?
-        .of_any_copy()
-        .stop()
-        .map_err(|e| e.to_string())?
-    {
-        say!("Stopped the PHP workers (supervisor PID {pid}).");
-    }
-    // One that was still taking its snapshot has begun to load since.
-    crate::loading::wait_for_all(std::time::Duration::from_mins(1));
-    if let Some(pid) = crate::service::supervisor()?
-        .of_any_copy()
-        .stop()
-        .map_err(|e| e.to_string())?
-    {
-        say!("Stopped the services (supervisor PID {pid}).");
-    }
-    if let Some(pid) = crate::site_app::supervisor()?
-        .of_any_copy()
-        .stop()
-        .map_err(|e| e.to_string())?
-    {
-        say!("Stopped projects' own apps (supervisor PID {pid}).");
-    }
-    Ok(())
-}
-
 /// Databases are the user's work: never deleted without being asked ([ADR 0036] §9).
 ///
 /// [ADR 0036]: ../../../docs/adr/0036-service-framework.md
@@ -484,8 +432,9 @@ pub fn uninstall(options: Options) -> Result<(), String> {
         return Ok(());
     }
 
-    // 1. Stop.
-    stop_everything()?;
+    // 1. Stop. Nothing starts Kiln until this has ended: a database that came up while its data is
+    // copied would leave a copy of two moments (ADR 0117).
+    let _stopped = crate::shutdown::everything()?;
     // Their data out of Kiln's folder while nothing writes to it, before anything is undone:
     // a copy that fails stops uninstall with nothing changed.
     if options.keep_data && !keep_files && !plan.service_data.is_empty() {

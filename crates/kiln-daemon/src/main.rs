@@ -49,6 +49,26 @@ fn while_the_session_lasts(every: Duration, mut look: impl FnMut()) {
     }
 }
 
+/// Becomes the daemon of this user: its lock and its socket. A shutdown that begins meanwhile waits
+/// until the API listens, and finds it (ADR 0117).
+fn begin(paths: &Paths, log: &Log) -> Result<(File, Listener), ExitCode> {
+    let refused = |why: String| {
+        log.line(&format!("not started: {why}"));
+        ExitCode::FAILURE
+    };
+    kiln_sys::stopping::watch(&paths.state);
+    let _turn = kiln_sys::stopping::to_start().map_err(|e| refused(e.to_string()))?;
+    let lock = lock(paths)
+        .map_err(|e| refused(format!("cannot take {}: {e}", paths.lock.display())))?
+        .ok_or_else(|| {
+            log.line("not started: another kilnd is already running for this user");
+            ExitCode::from(ALREADY_RUNNING)
+        })?;
+    let listener = Listener::bind(&paths.socket)
+        .map_err(|e| refused(format!("cannot listen on {}: {e}", paths.socket.display())))?;
+    Ok((lock, listener))
+}
+
 fn main() -> ExitCode {
     let Some(paths) = Paths::for_user() else {
         return ExitCode::FAILURE;
@@ -56,29 +76,9 @@ fn main() -> ExitCode {
     let log = Arc::new(Log::new(paths.log.clone()));
     // The user's own services (ADR 0110), where kiln looks for them.
     kiln_services::defined::look_in(paths.state.join("services"));
-    let _lock = match lock(&paths) {
-        Ok(Some(file)) => file,
-        Ok(None) => {
-            log.line("not started: another kilnd is already running for this user");
-            return ExitCode::from(ALREADY_RUNNING);
-        }
-        Err(e) => {
-            log.line(&format!(
-                "not started: cannot take {}: {e}",
-                paths.lock.display()
-            ));
-            return ExitCode::FAILURE;
-        }
-    };
-    let listener = match Listener::bind(&paths.socket) {
-        Ok(listener) => listener,
-        Err(e) => {
-            log.line(&format!(
-                "not started: cannot listen on {}: {e}",
-                paths.socket.display()
-            ));
-            return ExitCode::FAILURE;
-        }
+    let (_lock, listener) = match begin(&paths, &log) {
+        Ok(begun) => begun,
+        Err(code) => return code,
     };
     log.line(&format!(
         "started: kilnd {} (PID {}), API on {}",

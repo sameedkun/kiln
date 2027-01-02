@@ -22,6 +22,38 @@ Var FreshInstall ; 1: no Kiln was in this folder before
   ${EndIf}
 !macroend
 
+; A line in Kiln's own log of its shutdowns, if it has a folder for it: a silent setup shows its
+; steps to nobody.
+!macro KILN_NOTE TEXT
+  Push $8
+  ClearErrors
+  FileOpen $8 "$LOCALAPPDATA\Kiln\logs\shutdown.log" a
+  ${IfNot} ${Errors}
+    FileSeek $8 0 END
+    FileWrite $8 "setup: ${TEXT}$\r$\n"
+    FileClose $8
+  ${EndIf}
+  ClearErrors
+  Pop $8
+!macroend
+
+; `kiln shutdown`, its exit code in $0. It gets this program's number: until this has ended,
+; however it does, nothing starts Kiln in the folder it works on (ADR 0117). An older kiln doesn't
+; look at it.
+!macro KILN_SHUTDOWN
+  System::Call 'kernel32::GetCurrentProcessId() i .r0'
+  System::Call 'kernel32::SetEnvironmentVariable(t "KILN_SETUP_PID", t "$0")'
+  nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
+  Pop $0
+  System::Call 'kernel32::SetEnvironmentVariable(t "KILN_SETUP_PID", i 0)'
+  !insertmacro KILN_NOTE "kiln shutdown ended with $0"
+!macroend
+
+; The files are in place: Kiln may start again.
+!macro KILN_MAY_START
+  Delete "$APPDATA\Kiln\locks\setup"
+!macroend
+
 ; Before files are copied: an earlier Kiln in this folder stops.
 !macro NSIS_HOOK_PREINSTALL
   StrCpy $FreshInstall 1
@@ -29,8 +61,7 @@ Var FreshInstall ; 1: no Kiln was in this folder before
   ${If} ${FileExists} "$INSTDIR\kiln.exe"
     StrCpy $FreshInstall 0
     DetailPrint "Stopping Kiln..."
-    nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
-    Pop $0
+    !insertmacro KILN_SHUTDOWN
     ; "error" means kiln.exe couldn't start at all (a broken install): carry on and repair it.
     ${If} $0 != "0"
     ${AndIf} $0 != "error"
@@ -52,6 +83,7 @@ Var FreshInstall ; 1: no Kiln was in this folder before
 ; After files are copied, on a PC that already uses Kiln: a copy running from another folder
 ; (a build in target) stops too, then the services that should run start from this one.
 !macro NSIS_HOOK_POSTINSTALL
+  !insertmacro KILN_MAY_START
   ${If} ${FileExists} "$APPDATA\Kiln\state.db"
     nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
     Pop $0
@@ -96,8 +128,7 @@ Var FreshInstall ; 1: no Kiln was in this folder before
     ${EndIf}
   ${ElseIf} ${FileExists} "$INSTDIR\kiln.exe"
     DetailPrint "Stopping Kiln..."
-    nsExec::ExecToLog '"$INSTDIR\kiln.exe" shutdown'
-    Pop $0
+    !insertmacro KILN_SHUTDOWN
     ${If} $0 != "0"
     ${AndIf} $0 != "error"
       MessageBox MB_ICONSTOP "Kiln is still running and couldn't be stopped, so nothing was removed. Quit Kiln and try again." /SD IDOK

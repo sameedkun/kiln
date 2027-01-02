@@ -905,6 +905,14 @@ Stop every service. Their data stays.
 kiln services down [OPTIONS]
 ```
 
+#### `kiln services resume`
+
+Start the services again that ran when Kiln was stopped (`kiln shutdown`), crashed or the PC was restarted. Starts none that you had stopped. Kiln's daemon runs this too.
+
+```text
+kiln services resume [OPTIONS]
+```
+
 ### `kiln db`
 
 Open a database service's client on an instance (`kiln db mysql-8.4 [database]`), or dump and restore its data as portable .sql files.
@@ -1579,7 +1587,7 @@ kiln state info [OPTIONS]
 
 ### `kiln shutdown`
 
-Stop everything that runs from Kiln's programs: the app, the daemon, the web server and PHP, and the services. Nothing is marked stopped, so the next start brings it all back (`kiln services resume`, or opening the app). Installers run this before replacing Kiln's files.
+Stop everything that runs from Kiln's programs: the app, the daemon, the web server and PHP, and the services. Fails, and names what still runs, if something does. Nothing is marked stopped: opening the app starts the web server and PHP again, and `kiln services resume` the services. Installers run this before replacing Kiln's files (0117).
 
 ```text
 kiln shutdown [OPTIONS]

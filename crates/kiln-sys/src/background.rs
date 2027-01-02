@@ -154,7 +154,7 @@ pub fn wait_until(mut done: impl FnMut() -> bool, timeout: Duration) -> bool {
     true
 }
 
-pub use platform::{create_private_dir, is_ours, spawn_background, terminate};
+pub use platform::{began, create_private_dir, is_ours, spawn_background, terminate};
 
 /// A background process just started, watched while it comes up.
 #[derive(Debug)]
@@ -276,6 +276,15 @@ mod platform {
         matches!(open_ours(pid, exe), Ok(Some(_)))
     }
 
+    /// When process `pid` began, in the system's own units, while it runs: tells it from another
+    /// one that gets its number later.
+    #[must_use]
+    pub fn began(pid: u32) -> Option<u64> {
+        let process = Process::open(pid).ok().flatten()?;
+        // One that has ended can still be opened for as long as somebody has a handle to it.
+        process.is_running().ok()?.then(|| process.started().ok())?
+    }
+
     /// Terminates `pid` if (and only if) it is running `exe`, and waits for it to exit.
     pub fn terminate(pid: u32, exe: &Path, timeout: Duration) -> io::Result<()> {
         let Some(process) = open_ours(pid, exe)? else {
@@ -314,6 +323,20 @@ mod platform {
         // Own process group, so Ctrl+C in the terminal doesn't reach it.
         command.process_group(0);
         command.spawn()
+    }
+
+    /// When process `pid` began, in the system's own units, while it runs: tells it from another
+    /// one that gets its number later. `None` where there is no `/proc`.
+    #[must_use]
+    pub fn began(pid: u32) -> Option<u64> {
+        let stat = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
+        // After the name, which is in brackets and can have anything in it: the state, then 18
+        // others before the time it began. A zombie has ended.
+        let mut rest = stat.rsplit_once(')')?.1.split_whitespace();
+        if rest.next()? == "Z" {
+            return None;
+        }
+        rest.nth(18)?.parse().ok()
     }
 
     fn alive(pid: u32) -> bool {

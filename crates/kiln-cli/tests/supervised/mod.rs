@@ -118,6 +118,8 @@ impl Kiln {
             .args(args)
             .env("APPDATA", self.root().join("Roaming"))
             .env("LOCALAPPDATA", self.root().join("Local"))
+            // Where `uninstall --keep-data` keeps it.
+            .env("USERPROFILE", self.root())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         command

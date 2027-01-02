@@ -5,7 +5,7 @@
 //! [ADR 0022]: ../../../docs/adr/0022-linux-php-runtimes-and-fpm.md
 //! [ADR 0036]: ../../../docs/adr/0036-service-framework.md
 
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -20,7 +20,8 @@ use crate::reconcile::{Launcher, Worker};
 /// outlive the supervisor.
 #[derive(Debug)]
 pub struct PhpCgiLauncher {
-    errors: File,
+    /// Every PHP's errors. They come through pipes, so the log is rotated while they run.
+    errors: RotatingLog,
     #[cfg(windows)]
     job: kiln_sys::win::KillOnCloseJob,
 }
@@ -29,10 +30,7 @@ impl PhpCgiLauncher {
     /// Worker stderr (PHP start-up errors) is appended to `error_log`.
     pub fn new(error_log: &Path) -> io::Result<Self> {
         Ok(Self {
-            errors: OpenOptions::new()
-                .create(true)
-                .append(true)
-                .open(error_log)?,
+            errors: RotatingLog::open(error_log)?,
             #[cfg(windows)]
             job: kiln_sys::win::KillOnCloseJob::new()?,
         })
@@ -59,10 +57,12 @@ impl PhpCgiLauncher {
             .current_dir(pool.program.parent().unwrap_or_else(|| Path::new(".")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(self.errors.try_clone()?);
+            .stderr(Stdio::piped());
         #[cfg(target_os = "linux")]
         kiln_sys::linux::terminate_with_parent(&mut command);
-        Ok(Box::new(FpmMaster(command.spawn()?)))
+        let mut child = command.spawn()?;
+        let _ = pump_output(&mut child, &self.errors);
+        Ok(Box::new(FpmMaster(child)))
     }
 }
 
@@ -236,41 +236,54 @@ impl Launcher for PhpCgiLauncher {
             .current_dir(pool.program.parent().unwrap_or_else(|| Path::new(".")))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(self.errors.try_clone()?);
+            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             const CREATE_NO_WINDOW: u32 = 0x0800_0000;
             command.creation_flags(CREATE_NO_WINDOW);
         }
-        let child = command.spawn()?;
+        let mut child = command.spawn()?;
+        let errors = pump_output(&mut child, &self.errors);
         #[cfg(windows)]
         if let Err(e) = self.job.assign(&child) {
             // Never run a worker that could outlive the supervisor.
-            let mut child = child;
             let _ = child.kill();
             let _ = child.wait();
             return Err(e);
         }
-        Ok(Box::new(ChildWorker(child)))
+        Ok(Box::new(ChildWorker { child, errors }))
     }
 }
 
-struct ChildWorker(Child);
+struct ChildWorker {
+    child: Child,
+    /// What copies its errors into their log.
+    errors: Vec<JoinHandle<()>>,
+}
+
+/// How long a PHP's last words get to reach their log: others wait to be looked after, and something
+/// it started may hold its pipe open for as long as it likes.
+const ERRORS_DRAIN: std::time::Duration = std::time::Duration::from_millis(100);
 
 impl Worker for ChildWorker {
     fn exit_status(&mut self) -> Option<bool> {
-        match self.0.try_wait() {
-            Ok(None) => None,
-            Ok(Some(status)) => Some(status.success()),
+        let ended = match self.child.try_wait() {
+            Ok(None) => return None,
+            Ok(Some(status)) => status.success(),
             // The handle is unusable: treat the worker as gone, and as a failure.
-            Err(_) => Some(false),
+            Err(_) => false,
+        };
+        // Why it failed is there by the time somebody is told that it did.
+        if !ended {
+            logfile::drain(&mut self.errors, ERRORS_DRAIN);
         }
+        Some(ended)
     }
 
     fn stop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
+        let _ = self.child.kill();
+        let _ = self.child.wait();
     }
 }
 
@@ -630,6 +643,54 @@ mod tests {
         let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
         let text = wait_for(&log, "failed");
         assert!(text.contains("processed"), "{text}");
+        worker.stop();
+    }
+
+    /// It was rotated only when the supervisor started, and grew without limit while it ran (I-199).
+    #[test]
+    fn phps_errors_are_bounded_while_it_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("php-errors.log");
+        let mut launcher = PhpCgiLauncher::new(&log).unwrap();
+        launcher.errors = RotatingLog::with_limit(&log, 4096).unwrap();
+        // Stands in for a php-cgi that never stops complaining. It gets `-b` and the rest as well.
+        let noisy = dir
+            .path()
+            .join(if cfg!(windows) { "noisy.cmd" } else { "noisy" });
+        let text = if cfg!(windows) {
+            "@for /L %%n in (1,1,400) do @echo PHP Warning: number %%n of a great many lines 1>&2\r\n@ping -n 60 127.0.0.1 >nul\r\n"
+        } else {
+            "#!/bin/sh\nn=1\nwhile [ $n -le 400 ]; do echo \"PHP Warning: number $n of a great many lines\" 1>&2; n=$((n+1)); done\nsleep 60\n"
+        };
+        std::fs::write(&noisy, text).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&noisy, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let pool = PoolSpec {
+            id: "8.5.1".into(),
+            kind: PoolKind::Cgi,
+            program: noisy,
+            ini: PathBuf::new(),
+            fpm_config: None,
+            program_spec: None,
+            workers: vec![WorkerSpec {
+                port: 0,
+                max_requests: 0,
+            }],
+        };
+        let mut worker = launcher.launch(&pool, &pool.workers[0]).unwrap();
+        wait_for(&log, "number 400 ");
+        assert!(worker.exit_status().is_none(), "it still runs");
+        for file in [
+            log.clone(),
+            logfile::older(&log, 1),
+            logfile::older(&log, 2),
+        ] {
+            let bytes = std::fs::metadata(&file).unwrap().len();
+            assert!((1..8192).contains(&bytes), "{}: {bytes}", file.display());
+        }
         worker.stop();
     }
 
