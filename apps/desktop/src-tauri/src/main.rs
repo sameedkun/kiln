@@ -521,6 +521,19 @@ fn leave(app: &AppHandle) {
     app.exit(0);
 }
 
+/// Notes that this is the app that runs, for who wants to stop it.
+fn write_pid(paths: &kiln_daemon::Paths) -> std::io::Result<kiln_sys::background::PidFile> {
+    let pid = kiln_sys::background::PidFile::new(
+        paths.local.join("app").join("kiln-desktop.pid"),
+        std::env::current_exe()?,
+    );
+    if let Some(dir) = pid.path().parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    pid.write(std::process::id())?;
+    Ok(pid)
+}
+
 /// The PID file uninstall uses to stop the app before the daemon (ADR 0054 §2).
 #[derive(Debug)]
 struct Pid(kiln_sys::background::PidFile);
@@ -815,14 +828,7 @@ fn main() {
             // WebView2's profile inside Kiln's folder, so uninstall removes it (ADR 0054 §2).
             let webview_dir = paths.local.join("app").join("webview");
             let bridge = Arc::new(Bridge::new(paths.socket.clone(), kiln));
-            let pid = kiln_sys::background::PidFile::new(
-                paths.local.join("app").join("kiln-desktop.pid"),
-                std::env::current_exe()?,
-            );
-            if let Some(dir) = pid.path().parent() {
-                std::fs::create_dir_all(dir)?;
-            }
-            pid.write(std::process::id())?;
+            let pid = write_pid(&paths)?;
             drop(turn);
             app.manage(Pid(pid));
             app.manage(Shell {
