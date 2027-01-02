@@ -10,8 +10,11 @@ use std::time::{Duration, Instant};
 use kiln_sys::background::{self, ProcStatus};
 use kiln_sys::stopping::Stopping;
 
-/// How long it waits for what is being started: a database gets a minute to come up.
-const FOR_STARTS: Duration = Duration::from_secs(90);
+/// How long it waits for a change that is under way.
+const FOR_A_CHANGE: Duration = Duration::from_mins(1);
+/// How long it waits for what is being started: a database gets a minute to come up, and its
+/// supervisor three quarters of one to stop if it doesn't.
+const FOR_STARTS: Duration = Duration::from_mins(2);
 /// How long what was told to stop gets to be gone.
 const TO_BE_GONE: Duration = Duration::from_secs(15);
 /// The setup that runs `kiln shutdown`, by its process number: nothing starts Kiln until it ends.
@@ -55,20 +58,29 @@ fn stop_all() -> Result<Stopping, String> {
     // An installer comes this way too: a rollback cut off is a database that has lost a part.
     crate::loading::wait_for_all(crate::loading::FOR_SHUTDOWN);
     let state = kiln_state::default_state_dir().ok_or("cannot determine the state directory")?;
-    let stopping = kiln_sys::stopping::stop(&state, FOR_STARTS, &mut || {
+    // First what is under way ends by itself. While a job waits for its turn nothing is locked, or
+    // it would be refused half-way.
+    crate::daemon::wait_for_jobs()?;
+    crate::lock::for_shutdown(&state, FOR_A_CHANGE, &mut |who| {
+        told(&format!("Waiting for {who}…"));
+    })?;
+    let mut stopping = kiln_sys::stopping::stop(&state, FOR_STARTS, &mut || {
         told("Waiting for what Kiln is starting…");
     })
     .map_err(|e| match e.kind() {
         std::io::ErrorKind::TimedOut => format!("{e}. Nothing was stopped; try again in a minute"),
         _ => format!("cannot keep Kiln from being started meanwhile: {e}"),
     })?;
+    // Those that came since: they are turned away, or change nothing of Kiln's.
+    crate::daemon::wait_for_jobs()?;
     let mut ran = running();
     // The app first: it would start the daemon again (ADR 0054 §2).
     if let Some(pid) = crate::app::stop_quietly()? {
         told(&format!("Stopped Kiln's app (PID {pid})."));
+        ran.extend(commands_of(pid));
     }
     // Then the daemon, so it doesn't restart what is stopped next.
-    if let Some(pid) = crate::daemon::stop_with_its_jobs()? {
+    if let Some(pid) = crate::daemon::stop_quietly()? {
         // Its repairs go on without it. They can't start anything now, and end soon.
         ran.extend(commands_of(pid));
         told(&format!("Stopped Kiln's daemon (PID {pid})."));
@@ -90,6 +102,9 @@ fn stop_all() -> Result<Stopping, String> {
     stop(crate::service::supervisor()?, "the services")?;
     stop(crate::site_app::supervisor()?, "projects' own apps")?;
     all_gone(&ran)?;
+    stopping
+        .done()
+        .map_err(|e| format!("Kiln is stopped, but that can't be written down: {e}"))?;
     Ok(stopping)
 }
 
@@ -161,7 +176,15 @@ fn all_gone(ran: &[One]) -> Result<(), String> {
         if Instant::now() >= until {
             let mut names: Vec<String> = left
                 .iter()
-                .map(|one| format!("{} (PID {})", one.what, one.pid))
+                .map(|one| {
+                    // It was started in an administrator's terminal, and only from one can it be ended.
+                    let admin = if background::may_end(one.pid) {
+                        ""
+                    } else {
+                        ", as administrator"
+                    };
+                    format!("{} (PID {}{admin})", one.what, one.pid)
+                })
                 .collect();
             if daemon {
                 names.push("Kiln's daemon".to_owned());
@@ -176,22 +199,22 @@ fn all_gone(ran: &[One]) -> Result<(), String> {
     }
 }
 
-/// The `kiln` commands that `daemon`, which has just ended, had started.
+/// The `kiln` commands that `program`, the app or the daemon, had started before it ended just now.
 #[cfg(windows)]
-fn commands_of(daemon: u32) -> Vec<One> {
+fn commands_of(program: u32) -> Vec<One> {
     let parents = kiln_sys::win::process_parents().unwrap_or_default();
     kiln_sys::win::processes()
         .unwrap_or_default()
         .into_iter()
         .filter(|(pid, name)| {
-            name.eq_ignore_ascii_case("kiln.exe") && parents.get(pid) == Some(&daemon)
+            name.eq_ignore_ascii_case("kiln.exe") && parents.get(pid) == Some(&program)
         })
-        .filter_map(|(pid, _)| One::of("a command of Kiln's daemon", pid))
+        .filter_map(|(pid, _)| One::of("a kiln command", pid))
         .collect()
 }
 
 #[cfg(not(windows))]
-fn commands_of(_daemon: u32) -> Vec<One> {
+fn commands_of(_program: u32) -> Vec<One> {
     Vec::new()
 }
 

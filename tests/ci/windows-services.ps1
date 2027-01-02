@@ -2507,7 +2507,7 @@ if (Runs 'sites') {
 Say '== Two changes to one database, on a MySQL Kiln runs'
 Check 'tests/database_changes.rs (ADR 0116): two changes to one database at once, and one that is cut off, on a MySQL Kiln runs' {
     $env:KILN_TEST_MYSQL = (Get-ChildItem "$env:LOCALAPPDATA\Kiln\services\bin\mysql" -Directory | Select-Object -First 1).FullName
-    Run-Built 'database_changes' 7
+    Run-Built 'database_changes' 8
 }
 }
 

@@ -161,7 +161,7 @@ Check 'stopped right after it was opened, sixteen times: nothing of Kiln runs, t
     Run "$installed\kiln.exe" web install | Out-Null
     $seen = 0
     foreach ($round in 0..15) {
-        $wait = 100 + $round * 90
+        $wait = 100 + $round * 200
         Start-Process (Join-Path $installed 'kiln-desktop.exe') -ArgumentList '--background'
         Start-Sleep -Milliseconds $wait
         $out = & "$installed\kiln.exe" shutdown 2>&1 | Out-String

@@ -142,16 +142,16 @@ pub fn stop_quietly() -> Result<Option<u32>, String> {
     }
 }
 
-/// [`stop_quietly`], once what it was asked to do is done: such a job goes on without it, and would
-/// still run from Kiln's files.
+/// Waits until the daemon has done what it was asked to, before it is stopped: a job goes on without
+/// it, and would still run from Kiln's files.
 ///
 /// # Errors
-/// A job is still running after a minute. The daemon runs on then.
-pub(crate) fn stop_with_its_jobs() -> Result<Option<u32>, String> {
+/// A job is still running after a minute.
+pub(crate) fn wait_for_jobs() -> Result<(), String> {
     const FOR_JOBS: Duration = Duration::from_mins(1);
     let paths = paths()?;
     let Some(mut client) = running(&paths)? else {
-        return Ok(None);
+        return Ok(());
     };
     let deadline = Instant::now() + FOR_JOBS;
     let mut said = false;
@@ -161,7 +161,7 @@ pub(crate) fn stop_with_its_jobs() -> Result<Option<u32>, String> {
             .map_err(|e| e.to_string())?;
         let running = running_jobs(&jobs);
         if running.is_empty() {
-            return end(&paths, client).map(Some);
+            return Ok(());
         }
         for (id, command) in &running {
             // A command of a project, such as a queue worker: it may have no end of its own.
@@ -176,7 +176,7 @@ pub(crate) fn stop_with_its_jobs() -> Result<Option<u32>, String> {
             .join(", ");
         if Instant::now() > deadline {
             return Err(format!(
-                "Kiln isn't stopped: {names} is still running. Wait for it and try again"
+                "{names} is still running. Nothing was stopped: wait for it and try again"
             ));
         }
         if !said {

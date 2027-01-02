@@ -2088,15 +2088,11 @@ commits and PRs.
   server, not the services.
 - **Tests:** `crates/kiln-cli/tests/shutdown.rs`; `no_database_starts_while_its_data_is_being_kept` on a real MySQL; sixteen rounds
   with the app in the installer's test.
+- **Read by a reviewer before it was merged.** The first version refused a service's update half-way and left it on the new
+  version with no way back, overlooked a web server that was started as administrator, and cancelled what was under way
+  when it gave up itself.
 - **Not proven:** whether this was the night of 2026-12-30, when the uninstaller wasn't done after 180 s. The test didn't keep
   how it ended. It does now, with Kiln's log and what was still running.
-
-### I-199: PHP's error log grew without limit while PHP ran (fixed)
-
-- **Found:** 2027-01-02, when Kiln's use of disk was measured.
-- **Cause:** PHP wrote to the file itself, and Windows doesn't rename a file in use. It was rotated only when the supervisor started.
-- **Fix:** its errors come through a pipe, as services' output does (ADR 0092): at most 30 MB, with two older files.
-- **Test:** `phps_errors_are_bounded_while_it_runs`.
 
 ### I-200: `kiln daemon start` failed on a PC without Kiln's folder (fixed)
 

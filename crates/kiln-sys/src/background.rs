@@ -154,7 +154,7 @@ pub fn wait_until(mut done: impl FnMut() -> bool, timeout: Duration) -> bool {
     true
 }
 
-pub use platform::{began, create_private_dir, is_ours, spawn_background, terminate};
+pub use platform::{began, create_private_dir, is_ours, may_end, spawn_background, terminate};
 
 /// A background process just started, watched while it comes up.
 #[derive(Debug)]
@@ -280,9 +280,17 @@ mod platform {
     /// one that gets its number later.
     #[must_use]
     pub fn began(pid: u32) -> Option<u64> {
-        let process = Process::open(pid).ok().flatten()?;
+        // Query rights: another program of the user's may run as administrator.
+        let process = Process::open_for_query(pid).ok().flatten()?;
         // One that has ended can still be opened for as long as somebody has a handle to it.
-        process.is_running().ok()?.then(|| process.started().ok())?
+        (!process.has_ended().ok()?).then(|| process.started().ok())?
+    }
+
+    /// Whether this program may end `pid`: not one that was started as administrator, unless this one
+    /// was too.
+    #[must_use]
+    pub fn may_end(pid: u32) -> bool {
+        !matches!(Process::open(pid), Err(e) if e.kind() == io::ErrorKind::PermissionDenied)
     }
 
     /// Terminates `pid` if (and only if) it is running `exe`, and waits for it to exit.
@@ -337,6 +345,12 @@ mod platform {
             return None;
         }
         rest.nth(18)?.parse().ok()
+    }
+
+    /// Whether this program may end `pid`: known on Windows only.
+    #[must_use]
+    pub fn may_end(_pid: u32) -> bool {
+        true
     }
 
     fn alive(pid: u32) -> bool {

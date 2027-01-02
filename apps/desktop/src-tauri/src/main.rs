@@ -759,11 +759,16 @@ fn build_tray(app: &tauri::App, popup: bool) -> tauri::Result<()> {
 /// Held until the PID file is written, so a shutdown that begins meanwhile waits and finds the app.
 /// While Kiln is being stopped or its setup runs there is nothing to show, and the app ends: the setup
 /// opens it again (ADR 0117).
-fn to_start() -> kiln_sys::stopping::Starting {
+fn to_start() -> Option<kiln_sys::stopping::Starting> {
     if let Some(paths) = kiln_daemon::Paths::for_user() {
         kiln_sys::stopping::watch(&paths.state);
     }
-    kiln_sys::stopping::to_start().unwrap_or_else(|_| std::process::exit(0))
+    match kiln_sys::stopping::to_start() {
+        Ok(turn) => Some(turn),
+        Err(e) if e.kind() == std::io::ErrorKind::ResourceBusy => std::process::exit(0),
+        // A lock that can't be had is no reason to show nothing: whatever else is wrong, the app says.
+        Err(_) => None,
+    }
 }
 
 fn main() {

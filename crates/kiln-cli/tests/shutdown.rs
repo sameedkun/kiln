@@ -120,6 +120,47 @@ fn nothing_starts_until_the_setup_ends_and_a_setup_that_crashed_locks_nobody_out
     assert!(ok, "{text}");
 }
 
+/// Cut in half, an update of a service would leave it on a version with no way back.
+#[test]
+fn a_change_that_is_under_way_ends_first() {
+    let sandbox = Sandbox::new();
+    std::fs::create_dir_all(sandbox.state()).unwrap();
+    let change = std::fs::File::create(sandbox.state().join("kiln.lock")).unwrap();
+    change.lock().unwrap();
+    let shutdown = sandbox.started(&["shutdown"]);
+    std::thread::sleep(Duration::from_millis(1500));
+    // It waits, and nothing is refused meanwhile: the change may still have to start something.
+    let (ok, text) = sandbox.run(&["daemon", "start"]);
+    assert!(ok, "{text}");
+    drop(change);
+    let (ok, text) = finished(shutdown);
+    assert!(ok && text.contains("Waiting for a kiln command"), "{text}");
+    assert!(!sandbox.daemon_runs(), "{text}");
+}
+
+/// It would only be refused half-way.
+#[test]
+fn a_change_that_waited_while_kiln_was_stopped_changes_nothing() {
+    let sandbox = Sandbox::new();
+    let locks = sandbox.state().join("locks");
+    std::fs::create_dir_all(&locks).unwrap();
+    // A shutdown has both.
+    let change = std::fs::File::create(sandbox.state().join("kiln.lock")).unwrap();
+    change.lock().unwrap();
+    let stopping = std::fs::File::create(locks.join("stopping.lock")).unwrap();
+    stopping.lock().unwrap();
+    let folder = sandbox.0.path().join("sites");
+    std::fs::create_dir(&folder).unwrap();
+    let park = ["park", folder.to_str().unwrap()];
+    let (ok, text) = sandbox.run(&park);
+    assert!(!ok && text.contains("nothing was changed"), "{text}");
+    drop((change, stopping));
+    let (_, sites) = sandbox.run(&["--json", "sites"]);
+    assert!(sites.contains("\"parked\":[]"), "{sites}");
+    let (ok, text) = sandbox.run(&park);
+    assert!(ok, "and again it does: {text}");
+}
+
 #[test]
 fn a_shutdown_that_is_killed_blocks_nothing() {
     let sandbox = Sandbox::new();

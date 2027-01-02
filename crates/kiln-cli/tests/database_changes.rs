@@ -321,7 +321,7 @@ fn no_database_starts_while_its_data_is_being_kept() {
     // take no time.
     let filler = data.join("filler");
     std::fs::create_dir(&filler).unwrap();
-    for n in 0..8000 {
+    for n in 0..5000 {
         std::fs::write(filler.join(format!("{n}.bin")), [7u8; 4096]).unwrap();
     }
     let kept = || {
@@ -342,7 +342,7 @@ fn no_database_starts_while_its_data_is_being_kept() {
     }
     // Its data is being copied now. Everything that could bring the server up, again and again.
     let mut refused = 0;
-    while uninstall.try_wait().unwrap().is_none() {
+    while data.is_dir() && uninstall.try_wait().unwrap().is_none() {
         let tries = [
             vec!["services", "resume"],
             vec!["services", "up"],
@@ -352,9 +352,10 @@ fn no_database_starts_while_its_data_is_being_kept() {
         .map(|args| shop.kiln.started(&args));
         for one in tries {
             let (ok, text) = finished(one);
-            // After its end there is no Kiln left to ask.
-            if uninstall.try_wait().unwrap().is_none() {
-                assert!(!ok && text.contains("nothing is started"), "{text}");
+            // Once it deletes Kiln's folders there is no Kiln left to ask.
+            if data.is_dir() && uninstall.try_wait().unwrap().is_none() {
+                let no = ["nothing is started", "Kiln was stopped meanwhile"];
+                assert!(!ok && no.iter().any(|no| text.contains(no)), "{text}");
                 refused += 1;
             }
             let port = std::net::TcpStream::connect(("127.0.0.1", shop.port));

@@ -6,8 +6,9 @@
 //! counted. Locks go with the process that holds them, however it ends, so a shutdown that crashes
 //! leaves nothing behind.
 //!
-//! A command may have begun before a shutdown and come to its start after it. Each shutdown is
-//! counted, and a program that saw another count when it began ([`watch`]) starts nothing.
+//! A command may have begun before a shutdown and come to its start after it. Each shutdown that
+//! stopped Kiln is counted, and a program that saw another count when it began ([`watch`]) starts
+//! nothing. One that gave up isn't: what was under way goes on.
 //!
 //! [ADR 0117]: ../../../docs/adr/0117-stopped-means-stopped.md
 
@@ -87,6 +88,20 @@ pub fn to_start() -> io::Result<Starting> {
     }
 }
 
+/// Whether somebody is stopping Kiln now, or has since this program began. Never of the one that does.
+#[must_use]
+pub fn stopped_meanwhile() -> bool {
+    WATCHED.get().is_some_and(|watched| {
+        !STOPS_IT.load(Ordering::SeqCst)
+            && (stops(&watched.dir) != watched.stops || is_stopped_now(&watched.dir))
+    })
+}
+
+fn is_stopped_now(dir: &Path) -> bool {
+    open(&dir.join(STOPPING))
+        .is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
+}
+
 fn turn(dir: &Path, seen: Option<u64>, stops_it: bool) -> io::Result<Starting> {
     const NOW: &str = "Kiln is being stopped, so nothing is started. Try again when that is done";
     if stops_it {
@@ -137,6 +152,8 @@ fn setup_runs(note: &Path) -> bool {
 #[derive(Debug)]
 pub struct Stopping {
     dir: PathBuf,
+    /// Kiln is stopped, and this shutdown counts.
+    done: bool,
     /// Both locks, alone.
     _held: [File; 2],
 }
@@ -176,20 +193,31 @@ pub fn stop(state: &Path, most: Duration, waiting: &mut dyn FnMut()) -> io::Resu
     };
     let stopping = alone(STOPPING)?;
     let starting = alone(STARTING)?;
-    let stopping = Stopping {
-        dir,
-        _held: [stopping, starting],
-    };
-    // At its beginning and at its end: a program that begins in between has seen neither.
-    stopping.count()?;
     STOPS_IT.store(true, Ordering::SeqCst);
-    Ok(stopping)
+    Ok(Stopping {
+        dir,
+        done: false,
+        _held: [stopping, starting],
+    })
 }
 
 impl Stopping {
+    /// Kiln is stopped: what began before this, or begins before this ends, starts nothing of it.
+    ///
+    /// # Errors
+    /// It can't be written down.
+    pub fn done(&mut self) -> io::Result<()> {
+        self.count()?;
+        self.done = true;
+        Ok(())
+    }
+
     fn count(&self) -> io::Result<()> {
         let next = stops(&self.dir).unwrap_or(0).wrapping_add(1);
-        std::fs::write(self.dir.join(STOPS), next.to_string())
+        // Swapped in whole: a program that begins now reads it without a lock.
+        let aside = self.dir.join("stops.new");
+        std::fs::write(&aside, next.to_string())?;
+        crate::rename_replace(&aside, &self.dir.join(STOPS))
     }
 
     /// Nothing starts Kiln until process `pid`, its setup, has ended either.
@@ -206,9 +234,10 @@ impl Stopping {
 impl Drop for Stopping {
     fn drop(&mut self) {
         // An uninstall has deleted the folder: then there is nothing to count either.
-        if self.dir.is_dir() {
+        if self.done && self.dir.is_dir() {
             let _ = self.count();
         }
+        STOPS_IT.store(false, Ordering::SeqCst);
     }
 }
 
@@ -237,7 +266,7 @@ mod tests {
         let dir = dir_in(state.path());
         let before = stops(&dir);
         drop(turn(&dir, before, false).unwrap());
-        let stopping = {
+        let mut stopping = {
             let mut stopping = None;
             assert!(soon(|| {
                 stopping = stop(state.path(), Duration::ZERO, &mut || {}).ok();
@@ -245,8 +274,11 @@ mod tests {
             }));
             stopping.unwrap()
         };
-        let during = stops(&dir);
         assert!(text(turn(&dir, before, false)).contains("is being stopped"));
+        assert!(is_stopped_now(&dir));
+        stopping.done().unwrap();
+        // An uninstall goes on for a while: one that begins now has seen the new count.
+        let during = stops(&dir);
         assert!(text(turn(&dir, during, false)).contains("is being stopped"));
         drop(stopping);
         // Both that began before its end stay away; one that begins now doesn't.
@@ -280,6 +312,22 @@ mod tests {
         assert!(!waiter.is_finished());
         drop(starting);
         assert_eq!(waiter.join().unwrap().unwrap(), dir);
+    }
+
+    /// Something didn't stop, so Kiln still runs: who was told to wait and try again may go on.
+    #[test]
+    fn a_shutdown_that_gave_up_cancels_nothing() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = dir_in(state.path());
+        let before = stops(&dir);
+        let mut stopping = None;
+        assert!(soon(|| {
+            stopping = stop(state.path(), Duration::ZERO, &mut || {}).ok();
+            stopping.is_some()
+        }));
+        assert!(turn(&dir, before, false).is_err());
+        drop(stopping);
+        assert!(soon(|| turn(&dir, before, false).is_ok()));
     }
 
     #[test]

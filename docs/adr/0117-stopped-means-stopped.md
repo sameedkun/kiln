@@ -20,31 +20,34 @@ database's folder while the server came up on it: a copy of two moments, called 
 
 ## Decision
 
-1. **Starting and stopping have a lock each**, in `%APPDATA%\Kiln\locks`.
+1. **What is under way ends first.** The daemon's jobs are waited for, and the shutdown takes the change lock: a service
+   between two versions, cut off there, would have no way back. After a minute it gives up, names the command, and has
+   stopped nothing. A change that waited for its turn meanwhile is refused before it begins. Commands of a project that
+   the app runs (`kiln run`) are stopped. Reads and previews end with the daemon.
+2. **Starting and stopping have a lock each**, in `%APPDATA%\Kiln\locks`.
    - Whoever starts something in the background has a share of the first until it can be found: its PID is written, or it
      listens. That is in `SupervisorHandle::start` and `update`, `WebServer::start` and `restart`, `kiln daemon start`,
      `kilnd` itself and the app, so the login item, a repair by `kilnd`, a job and a terminal all pass it.
    - A shutdown takes the second lock, which turns newcomers away, and then the first one alone. Now nobody is starting
      anything. It keeps both until it ends, and an uninstall until the folders are gone.
-2. **A command that began before a shutdown starts nothing after it.** Each shutdown is counted, at its beginning and its end.
-   A program notes the count as it begins, and is refused when it is another one by the time it wants to start something.
-   A count and no time of day: a clock that is set back would lock Kiln out.
-3. **While a setup replaces files, nothing starts either.** The setup gives `kiln shutdown` its process number in
+3. **A command that began before a shutdown starts nothing after it.** Each shutdown that stopped Kiln is counted. A program
+   notes the count as it begins, and is refused when it is another one by the time it wants to start something. A shutdown
+   that gave up cancels nothing. A count and no time of day: a clock that is set back would lock Kiln out.
+4. **While a setup replaces files, nothing starts either.** The setup gives `kiln shutdown` its process number in
    `KILN_SETUP_PID`, which an older Kiln doesn't look at. The note is over when the setup deletes it, when that process has
    ended, or after half an hour.
-4. **"Stopped" is checked.** What runs is noted first, from Kiln's own records: the supervisors, every program they run, the
+5. **"Stopped" is checked.** What runs is noted first, from Kiln's own records: the supervisors, every program they run, the
    web server. After stopping, all of it has to be gone, and nothing that serves may run from Kiln's folder: PHP workers,
    the web server, services. `kilnd` is known by its lock, which it holds from its first moment to its last. What is still
-   there after 15 seconds is named, and the exit code is 1.
-5. **Jobs end first.** The daemon's running jobs are waited for, up to a minute. Commands of a project (`kiln run`) are
-   stopped. Reads and previews end with the daemon.
+   there after 15 seconds is named, and the exit code is 1. So is a web server that was started in an administrator's
+   terminal: an ordinary `kiln shutdown` can't end it, and used to overlook it.
 
 ## Nobody is locked out
 
 - The system lets go of a process' locks however it ends. A shutdown that is killed blocks nothing.
 - A setup that is killed, hangs or never cleans up blocks for as long as its process lives, and never for longer than half
   an hour. Another program with its number isn't taken for it, as the time it began is noted too.
-- Without the count's file, or with one that can't be read, nothing is refused.
+- The count is swapped in whole. Whatever it is, a program that begins after the shutdown sees the same one again.
 
 ## What isn't stopped
 
@@ -53,9 +56,15 @@ moves such a `kiln.exe` aside (ADR 0096 §5), and it carries on.
 
 ## Alternatives
 
-- **Only the change lock (`kiln.lock`).** A shutdown would wait for every change, such as Composer in a new project, and
-  `kilnd`, the app and `kiln app start` don't take it.
+- **Only the change lock (`kiln.lock`).** `kilnd`, the app and `kiln app start` don't take it, and it is let go while Composer
+  runs in a new project.
 - **Ending whatever is found.** A database that is ended hard has to recover, and a change that is cut off is half made.
+
+## Not covered
+
+- After `kiln uninstall` has deleted Kiln's folders, its programs are there for a moment longer, until the uninstaller deletes
+  them too. Nothing blocks a start in that moment: where that would be written is gone.
+- The first update from 0.1.9 or older runs that Kiln's `shutdown`.
 
 ## Consequences
 

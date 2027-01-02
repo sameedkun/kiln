@@ -181,10 +181,15 @@ fn update_one(record: &ServiceRecord, to: &str) -> Result<(), String> {
             "{} didn't start on {to}, nor on {} again; its data is still there, and `kiln service logs {}` says why",
             record.name, record.version, record.name
         ),
-        Err(e) => format!(
-            "{} didn't start on {to}, and couldn't be put back on {}: {e}",
-            record.name, record.version
-        ),
+        Err(e) => {
+            // Nothing can be started. Its record says the old version all the same: with the new one
+            // it would come up on that later, with no earlier version to go back to.
+            let _ = store.put_service(record);
+            format!(
+                "{} didn't start on {to}. It is on {} again, and not started: {e}",
+                record.name, record.version
+            )
+        }
     })
 }
 
